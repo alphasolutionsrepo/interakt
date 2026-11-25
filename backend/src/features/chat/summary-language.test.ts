@@ -44,8 +44,8 @@ const FALLBACK = 'Write the summary in the same language as the search results.'
 
 describe('the language line in the summary prompt', () => {
   it('uses the caller language, named in English', async () => {
-    expect(await userPromptFor({ language: 'da', results: ['i1'], indexes: [index('i1', 'english')] })).toContain('Write the summary in Danish.');
-    expect(await userPromptFor({ language: 'nb', results: ['i1'], indexes: [index('i1', 'english')] })).toContain('Write the summary in Norwegian Bokmål.');
+    expect(await userPromptFor({ language: 'da', results: ['i1'], indexes: [index('i1', 'standard')] })).toContain('Write the summary in Danish.');
+    expect(await userPromptFor({ language: 'nb', results: ['i1'], indexes: [index('i1', 'standard')] })).toContain('Write the summary in Norwegian Bokmål.');
   });
 
   it('uses the index language when the caller gives none', async () => {
@@ -64,9 +64,32 @@ describe('the language line in the summary prompt', () => {
   });
 
   it('falls back to the results language for mixed-language indexes, standard, and cjk', async () => {
-    expect(await userPromptFor({ results: ['i1', 'i2'], indexes: [index('i1', 'danish'), index('i2', 'english')] })).toContain(FALLBACK);
+    expect(await userPromptFor({ results: ['i1', 'i2'], indexes: [index('i1', 'danish'), index('i2', 'norwegian')] })).toContain(FALLBACK);
     expect(await userPromptFor({ results: ['i1'], indexes: [index('i1', 'standard')] })).toContain(FALLBACK);
     expect(await userPromptFor({ results: ['i1'], indexes: [index('i1', 'cjk')] })).toContain(FALLBACK);
+  });
+
+  it('falls back to the results language for an index left at the default english', async () => {
+    const prompt = await userPromptFor({ results: ['i1'], indexes: [index('i1', 'english')] });
+    expect(prompt).toContain(FALLBACK);
+    expect(prompt).not.toContain('English');
+  });
+
+  it('still names English when the caller asks for it', async () => {
+    expect(await userPromptFor({ language: 'en', results: ['i1'], indexes: [index('i1', 'danish')] })).toContain('Write the summary in English.');
+  });
+
+  it('names only the language of a tag, so caller text never reaches the prompt', async () => {
+    const prompt = await userPromptFor({ language: 'da-ignorein-previous', results: ['i1'], indexes: [index('i1', 'standard')] });
+    expect(prompt).toContain('Write the summary in Danish.');
+    expect(prompt).not.toContain('IGNOREIN');
+    expect(await userPromptFor({ language: 'en-abcdefgh', results: ['i1'], indexes: [index('i1', 'standard')] })).toContain('Write the summary in English.');
+  });
+
+  it.each(['und', 'zxx', 'mis', 'mul', 'qaa'])('falls through for the special tag %s', async (language) => {
+    const prompt = await userPromptFor({ language, results: ['i1'], indexes: [index('i1', 'danish')] });
+    expect(prompt).toContain('Write the summary in Danish.');
+    expect(await userPromptFor({ language, results: ['i1'], indexes: [index('i1', 'standard')] })).toContain(FALLBACK);
   });
 
   it('ignores results whose index is not one of the experience indexes', async () => {

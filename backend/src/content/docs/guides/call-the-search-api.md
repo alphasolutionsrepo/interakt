@@ -58,7 +58,7 @@ The display configuration is included so your frontend can format result cards c
 
 ## Choose the language of the AI summary
 
-`POST /api/v1/summarize` takes an optional `language`, a language tag such as `da`, `nb`, `en` or `de-DE`. The summary is written in that language:
+`POST /api/v1/summarize` takes an optional `language`, a language tag such as `da`, `nb`, `en` or `de-DE`. The summary is written in that language; only the language part of the tag is used, so `de-DE` and `de` are the same:
 
 ```json
 {
@@ -68,7 +68,7 @@ The display configuration is included so your frontend can format result cards c
 }
 ```
 
-Without `language`, the summary is written in the language of the index the results came from, when all the results come from indexes set to the same language (an index set to *Standard* or *CJK* has none). Otherwise the model matches the language of the search results. An invalid tag is refused with a 400.
+Without `language`, the summary is written in the language of the index the results came from, when all the results come from indexes set to the same language (an index set to *English*, *Standard* or *CJK* names none: the summary then follows the language of its results, which gives English for English pages). Otherwise the model matches the language of the search results. An invalid tag is refused with a 400.
 
 ## Where to find the full request and response shape
 

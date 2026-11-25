@@ -7,15 +7,21 @@
  * "sitecore xm cloud" over Danish pages gets an English answer. In order:
  *  1. the caller's `language` tag (the page knows its visitor's language);
  *  2. the language of the experience's own indexes that the results came from,
- *     when they all share one real language;
+ *     when they all share one real language (the default 'english' does not count);
  *  3. otherwise the model is told to match the search results.
  */
 
 import { ES_LANGUAGES } from '@/features/search/providers/elasticsearch/elasticsearch.constants';
 import { languageNameFromTag } from '@/shared/utils/language-tag';
 
-/** Index languages that name no language: general text processing, and the mixed CJK analyzer */
-const NOT_A_LANGUAGE = new Set(['standard', 'cjk']);
+/**
+ * Index languages that name no language for the summary: general text processing, the
+ * mixed CJK analyzer, and 'english', which is the default of every new index whether or
+ * not anyone chose it, so it must not force English over pages in another language
+ * (English pages still get English from "the same language as the search results").
+ * A caller's `language: 'en'` still names English explicitly.
+ */
+const NOT_A_LANGUAGE = new Set(['standard', 'cjk', 'english']);
 
 interface ResultWithIndex {
   index: { id: string };

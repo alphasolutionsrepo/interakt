@@ -5,6 +5,7 @@
  * every path that loads an experience with its indexes. Real queries on real Postgres (PGlite).
  */
 
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
@@ -37,9 +38,9 @@ afterAll(() => testDb.close());
 const languages = (indexes: Array<{ searchIndex: { name: string; language?: string } }>) =>
   Object.fromEntries(indexes.map((i) => [i.searchIndex.name, i.searchIndex.language]));
 
-describe('experience indexes carry their language', () => {
-  const expected = { 'dk-pans': 'danish', 'std-pans': 'english' };
+const expected = { 'dk-pans': 'danish', 'std-pans': 'english' };
 
+describe('experience indexes carry their language', () => {
   it('when loaded by id', async () => {
     expect(languages((await repository.getSearchExperienceWithIndexes(experienceId))!.indexes)).toEqual(expected);
   });
@@ -50,5 +51,16 @@ describe('experience indexes carry their language', () => {
 
   it('when the indexes are listed', async () => {
     expect(languages(await repository.getSearchExperienceIndexes(experienceId) as never)).toEqual(expected);
+  });
+
+  it('when the experience is created with its indexes', async () => {
+    const [danish] = await testDb.db.select().from(searchIndex).where(eq(searchIndex.name, 'dk-pans'));
+    const [plain] = await testDb.db.select().from(searchIndex).where(eq(searchIndex.name, 'std-pans'));
+    const created = await repository.createSearchExperienceWithIndexes(
+      { name: 'Shop 2', slug: 'shop-2', searchConfig: {}, aiConfig: {}, toolsConfig: {}, createdBy: U } as never,
+      [{ searchIndexId: danish.id }, { searchIndexId: plain.id }] as never
+    );
+
+    expect(languages(created.indexes as never)).toEqual(expected);
   });
 });

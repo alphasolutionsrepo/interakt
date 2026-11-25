@@ -24,4 +24,16 @@ describe('language tags from callers', () => {
     expect(languageNameFromTag('xx_1')).toBeNull();
     expect(languageNameFromTag('zz')).toBeNull();
   });
+
+  it('names only the language, never the rest of the caller tag', () => {
+    expect(languageNameFromTag('da-ignorein-previous')).toBe('Danish');
+    expect(languageNameFromTag('en-abcdefgh')).toBe('English');
+    expect(languageNameFromTag('da-DK-u-ca-gregory')).toBe('Danish');
+    expect(languageNameFromTag('de-DE')).toBe('German');
+  });
+
+  it.each(['und', 'zxx', 'mis', 'mul', 'qaa', 'qtz', 'und-DE'])('gives no name for %s, which names no language', (tag) => {
+    expect(isLanguageTag(tag)).toBe(true);
+    expect(languageNameFromTag(tag)).toBeNull();
+  });
 });
