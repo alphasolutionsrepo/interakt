@@ -27,12 +27,12 @@ import { createSummaryStream } from './summary-stream';
 const index = (id: string, language: string) => ({ searchIndex: { id, language } });
 const result = (indexId: string) => ({ id: `r-${indexId}`, index: { id: indexId, name: 'whatever the caller says' }, fields: { title: 'Stekepande' } });
 
-async function userPromptFor(opts: { language?: string; results: string[]; indexes: Array<ReturnType<typeof index>> }) {
+async function userPromptFor(opts: { language?: string; results: string[]; indexes: Array<ReturnType<typeof index>>; maxResultsForContext?: number }) {
   const experience = {
     id: 'e1',
     slug: 'shop',
     indexes: opts.indexes,
-    aiConfig: { providerId: null, modelId: null, summary: { enabled: true, maxTokens: 100 } },
+    aiConfig: { providerId: null, modelId: null, summary: { enabled: true, maxTokens: 100, maxResultsForContext: opts.maxResultsForContext } },
   } as never;
   const request = { query: 'sitecore xm cloud', results: opts.results.map(result), language: opts.language } as never;
   const reader = createSummaryStream(experience, request).getReader();
@@ -90,6 +90,12 @@ describe('the language line in the summary prompt', () => {
     const prompt = await userPromptFor({ language, results: ['i1'], indexes: [index('i1', 'danish')] });
     expect(prompt).toContain('Write the summary in Danish.');
     expect(await userPromptFor({ language, results: ['i1'], indexes: [index('i1', 'standard')] })).toContain(FALLBACK);
+  });
+
+  it('follows the results the model reads, not those cut off after maxResultsForContext', async () => {
+    // Two Danish results are read; the Norwegian one after them is cut, so it doesn't make the set mixed
+    const prompt = await userPromptFor({ results: ['i1', 'i1', 'i2'], indexes: [index('i1', 'danish'), index('i2', 'norwegian')], maxResultsForContext: 2 });
+    expect(prompt).toContain('Write the summary in Danish.');
   });
 
   it('ignores results whose index is not one of the experience indexes', async () => {
