@@ -48,9 +48,9 @@ export function resolveSummaryLanguage(input: {
 
   const languageById = new Map(input.indexes.map((i) => [i.searchIndex.id, i.searchIndex.language ?? null]));
   const languages = new Set<string | null>();
-  for (const result of input.results) {
-    if (languageById.has(result.index.id)) languages.add(languageById.get(result.index.id) ?? null);
-  }
+  // A result from anything else (an external index, or an id the caller made up) has no
+  // known language, so it makes the set mixed rather than letting one index decide
+  for (const result of input.results) languages.add(languageById.get(result.index.id) ?? null);
   if (languages.size !== 1) return null;
 
   const [only] = [...languages];

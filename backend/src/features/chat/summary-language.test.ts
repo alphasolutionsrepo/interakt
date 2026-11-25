@@ -104,8 +104,11 @@ describe('the language line in the summary prompt', () => {
     expect(prompt).not.toContain('Danish');
   });
 
-  it('answers from the known index when other results come from unknown ones', async () => {
-    expect(await userPromptFor({ results: ['i1', 'not-ours'], indexes: [index('i1', 'danish')] })).toContain('Write the summary in Danish.');
+  it('follows the results when some come from an index with no known language, such as an external one', async () => {
+    // An external source's results may be in another language; one Danish index must not decide for them
+    const prompt = await userPromptFor({ results: ['i1', 'external-1'], indexes: [index('i1', 'danish')] });
+    expect(prompt).toContain(FALLBACK);
+    expect(prompt).not.toContain('Danish');
   });
 
   it('never puts the caller string in the prompt, and falls back for an unknown tag', async () => {
