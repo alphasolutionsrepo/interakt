@@ -15,6 +15,7 @@ import {
   MAX_QUERY_UNDERSTANDING_TIMEOUT_MS,
 } from './search-experience.types';
 
+import { isLanguageTag, LANGUAGE_TAG_MAX_LENGTH } from '@/shared/utils/language-tag';
 import { z } from '@/shared/validation/zod';
 
 // ============================================================================
@@ -317,6 +318,11 @@ export const summarizeAPIRequestSchema = z.object({
   })).min(1, 'At least one result is required').max(50),
   totalResults: z.number().int().min(0).optional(),
   instruction: z.string().max(500).optional(),
+  language: z
+    .string()
+    .max(LANGUAGE_TAG_MAX_LENGTH)
+    .refine(isLanguageTag, 'Must be a language tag such as "da", "nb" or "de-DE"')
+    .optional(),
 });
 
 // ============================================================================

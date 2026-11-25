@@ -48,6 +48,7 @@ import { createSummaryStream } from './summary-stream';
 const experience = {
   id: 'exp-1',
   slug: 'shop',
+  indexes: [],
   aiConfig: { providerId: null, modelId: null, summary: { enabled: true, maxTokens: 500 } },
 } as never;
 const request = { query: 'jeans', results: [{ id: 'p1', index: { id: 'i', name: 'i' }, fields: { name: 'Jeans' } }] } as never;

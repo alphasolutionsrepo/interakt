@@ -56,6 +56,20 @@ Same as the widget, but as raw JSON:
 
 The display configuration is included so your frontend can format result cards consistently with whatever the widget would render.
 
+## Choose the language of the AI summary
+
+`POST /api/v1/summarize` takes an optional `language`, a language tag such as `da`, `nb`, `en` or `de-DE`. The summary is written in that language:
+
+```json
+{
+  "query": "stekepande",
+  "results": [{ "id": "p1", "index": { "id": "<index id>", "name": "products" }, "fields": { "title": "Stekepande i støpejern" } }],
+  "language": "nb"
+}
+```
+
+Without `language`, the summary is written in the language of the index the results came from, when all the results come from indexes set to the same language (an index set to *Standard* or *CJK* has none). Otherwise the model matches the language of the search results. An invalid tag is refused with a 400.
+
 ## Where to find the full request and response shape
 
 The exact JSON shape evolves. Two living references that are always current:

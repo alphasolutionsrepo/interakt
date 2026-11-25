@@ -34,7 +34,7 @@ import { createSummaryStream } from './summary-stream';
 import { markAdminCaller, publicRoute } from '@/shared/api/public-route';
 import { PUBLIC_FAILURE_MESSAGE } from '@/shared/api/response';
 
-const experience = { id: 'exp-1', slug: 'shop', aiConfig: { providerId: null, modelId: null, summary: { enabled: true, maxTokens: 500 } } } as never;
+const experience = { id: 'exp-1', slug: 'shop', indexes: [], aiConfig: { providerId: null, modelId: null, summary: { enabled: true, maxTokens: 500 } } } as never;
 const request = { query: 'linen', results: [{ id: 'p1', index: { id: 'i', name: 'i' }, fields: { name: 'Linen shirt' } }] } as never;
 
 /** The error event the stream sends, read as the widget reads it */

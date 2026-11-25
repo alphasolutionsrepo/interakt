@@ -452,6 +452,9 @@ components:
         instruction:
           type: string
           maxLength: 500
+        language:
+          type: string
+          maxLength: 50
       required:
         - query
         - results

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Summarize API: optional `language` (a tag such as `da`, `nb` or `de-DE`) sets the language the AI summary is written in. Without it, the summary is written in the language of the results' index when they share one, so a keyword query over Danish pages no longer gets an English summary.
 - Search widget `summaryTrigger` option: `'pause'` (default) or `'button'`, which shows an AI summary button above the results.
 - `SearchDropinUI.shortcutLabel()`: the search widget's open shortcut as the visitor's keyboard shows it (`⌘K` or `Ctrl+K`), for a host's own search button.
 - `CLIENT_IP_SOURCE` setting: where Interakt reads a client's address for per-client rate limits: `forwarded-for:N` (N proxies in front of Interakt add to `X-Forwarded-For`), `header:<name>` for an edge's own header such as `CF-Connecting-IP` or `X-Azure-SocketIP`, or `none`. Unset, it uses `forwarded-for:<TRUSTED_PROXY_HOPS>`, so `TRUSTED_PROXY_HOPS` (the number of proxies in front of Interakt, default 1) keeps working as the fallback. Requests without a usable address share one count at 10 times the per-client limit.

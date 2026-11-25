@@ -36,6 +36,18 @@ import type {
 import { createLogger } from '@/shared/logger/logger';
 import { matchesExperienceSearch } from '@/shared/utils/experience-search';
 
+/** The index details every experience loader returns with each of its indexes */
+const INDEX_SUMMARY_COLUMNS = {
+  id: searchIndex.id,
+  name: searchIndex.name,
+  displayName: searchIndex.displayName,
+  description: searchIndex.description,
+  searchType: searchIndex.searchType,
+  searchProvider: searchIndex.searchProvider,
+  language: searchIndex.language,
+  isActive: searchIndex.isActive,
+};
+
 const logger = createLogger('search-experience-repository');
 
 // ============================================================================
@@ -114,15 +126,7 @@ export async function createSearchExperienceWithIndexes(
       const indexesWithDetails = await Promise.all(
         createdIndexes.map(async (sei) => {
           const [idx] = await tx
-            .select({
-              id: searchIndex.id,
-              name: searchIndex.name,
-              displayName: searchIndex.displayName,
-              description: searchIndex.description,
-              searchType: searchIndex.searchType,
-              searchProvider: searchIndex.searchProvider,
-              isActive: searchIndex.isActive,
-            })
+            .select(INDEX_SUMMARY_COLUMNS)
             .from(searchIndex)
             .where(eq(searchIndex.id, sei.searchIndexId));
 
@@ -248,15 +252,7 @@ export async function getSearchExperienceWithIndexes(
         aiDescription: searchExperienceIndexes.aiDescription,
         createdAt: searchExperienceIndexes.createdAt,
         // Search index fields
-        searchIndex: {
-          id: searchIndex.id,
-          name: searchIndex.name,
-          displayName: searchIndex.displayName,
-          description: searchIndex.description,
-          searchType: searchIndex.searchType,
-          searchProvider: searchIndex.searchProvider,
-          isActive: searchIndex.isActive,
-        },
+        searchIndex: INDEX_SUMMARY_COLUMNS,
       })
       .from(searchExperienceIndexes)
       .innerJoin(searchIndex, eq(searchExperienceIndexes.searchIndexId, searchIndex.id))
@@ -320,15 +316,7 @@ export async function getSearchExperienceByAccessToken(
         sortOrder: searchExperienceIndexes.sortOrder,
         aiDescription: searchExperienceIndexes.aiDescription,
         createdAt: searchExperienceIndexes.createdAt,
-        searchIndex: {
-          id: searchIndex.id,
-          name: searchIndex.name,
-          displayName: searchIndex.displayName,
-          description: searchIndex.description,
-          searchType: searchIndex.searchType,
-          searchProvider: searchIndex.searchProvider,
-          isActive: searchIndex.isActive,
-        },
+        searchIndex: INDEX_SUMMARY_COLUMNS,
       })
       .from(searchExperienceIndexes)
       .innerJoin(searchIndex, eq(searchExperienceIndexes.searchIndexId, searchIndex.id))
@@ -661,15 +649,7 @@ export async function getSearchExperienceIndexes(
         sortOrder: searchExperienceIndexes.sortOrder,
         aiDescription: searchExperienceIndexes.aiDescription,
         createdAt: searchExperienceIndexes.createdAt,
-        searchIndex: {
-          id: searchIndex.id,
-          name: searchIndex.name,
-          displayName: searchIndex.displayName,
-          description: searchIndex.description,
-          searchType: searchIndex.searchType,
-          searchProvider: searchIndex.searchProvider,
-          isActive: searchIndex.isActive,
-        },
+        searchIndex: INDEX_SUMMARY_COLUMNS,
       })
       .from(searchExperienceIndexes)
       .innerJoin(searchIndex, eq(searchExperienceIndexes.searchIndexId, searchIndex.id))
