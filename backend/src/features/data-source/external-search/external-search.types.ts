@@ -95,6 +95,12 @@ export interface ExternalSearchResult {
   took: number;
   unappliedFilters: UnappliedClause[];
   unappliedSort: UnappliedClause[];
+  /**
+   * Filter value types the engine refused as sent and accepted on a second try (field name
+   * → 'text' | 'number'), for the caller to save on the fields. Never has a field whose type
+   * was set by hand. Absent when no retry was needed.
+   */
+  learnedValueTypes?: Record<string, string>;
 }
 
 export interface ExternalConnectorCapabilities {

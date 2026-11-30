@@ -8,6 +8,7 @@ import type {
 
 // The cache module itself, not the search-experience barrel, which imports this service back
 import { resolveConnectionSecret, resolveExternalConnection } from './external-search/external-connection';
+import type { ExternalConnection } from './external-search/external-search.types';
 import { discoverSitecoreFields, sampleSitecore } from './external-search/connectors/sitecore-search.connector';
 import { FixedFilterError, sitecoreFixedFilters } from './external-search/connectors/sitecore-search.request';
 import { ExternalSearchError } from './external-search/external-search.types';
@@ -180,12 +181,48 @@ export async function performHealthCheck(id: string): Promise<HealthCheckResult>
     lastHealthCheckAt: new Date(),
     ...(result.documentCount !== undefined && { documentCount: result.documentCount }),
     ...(result.storageSizeBytes !== undefined && { storageSizeBytes: result.storageSizeBytes }),
-    ...(result.schema && {
-      schema: mergeOperatorFieldEdits(ds.schema as DataSourceSchema | null, result.schema) as never,
-    }),
   });
 
+  // The schema is merged under the row lock, over what is stored NOW rather than what the check
+  // read when it started: a value type a search learned, or an edit an operator saved, while the
+  // check ran is kept.
+  const discovered = result.schema;
+  if (discovered) {
+    await repository.updateSchemaLocked(id, (current) => mergeOperatorFieldEdits(current, discovered));
+  }
+
   return result;
+}
+
+/**
+ * Save the value types a Sitecore search learned by resending a refused filter value as the
+ * other type, so later searches send it right the first time. A type set by hand
+ * (`valueTypeLocked`) is never changed. Best-effort: the search it came from already has its
+ * answer, so a failure is logged and not thrown.
+ *
+ * @param types - field name → 'text' | 'number'
+ */
+export async function saveLearnedValueTypes(id: string, types: Record<string, string>): Promise<void> {
+  try {
+    // Under a row lock, so a concurrent save or an admin edit of the schema can't be lost
+    const saved = await repository.updateSchemaLocked(id, (schema) => {
+      if (!schema?.fields) return null;
+      let changed = false;
+      const fields = schema.fields.map((f) => {
+        const learned = types[f.name];
+        if (!learned || f.valueTypeLocked || f.valueType === learned) return f;
+        changed = true;
+        return { ...f, valueType: learned as DataSourceField['valueType'], valueTypeLearned: true };
+      });
+      return changed ? { ...schema, fields } : null;
+    });
+    if (saved) logger.info('Saved filter value types learned from a search', { dataSourceId: id, fields: Object.keys(types) });
+  } catch (err) {
+    logger.warn('Could not save learned filter value types (non-fatal)', {
+      dataSourceId: id,
+      error: err instanceof Error ? err.message : 'Unknown error',
+    });
+  }
 }
 
 /**
@@ -233,7 +270,8 @@ export function mergeOperatorFieldEdits(
  * Inference is a guess (is this prose? is that a facet?), so for a field the operator
  * already has, their curation wins: label, role, description and every capability flag.
  * Only what was measured — type, value type and profile — is refreshed. A value type set
- * by hand (`valueTypeLocked`: Sitecore may return a number attribute as text) is kept. A
+ * by hand (`valueTypeLocked`: Sitecore may return a number attribute as text) is kept, and so
+ * is one a search learned from Sitecore refusing the other type (`valueTypeLearned`). A
  * field missing from this
  * sample is kept, since a sample can simply not contain it; new fields are added.
  */
@@ -248,7 +286,7 @@ function mergeSampledSchema(previous: DataSourceField[], discovered: DataSourceS
       ...curated,
       type: measured.type,
       ...(measured.providerType && { providerType: measured.providerType }),
-      ...(measured.valueType && !curated.valueTypeLocked && { valueType: measured.valueType }),
+      ...(measured.valueType && !curated.valueTypeLocked && !curated.valueTypeLearned && { valueType: measured.valueType }),
       ...(measured.profile && { profile: measured.profile }),
     };
   });
@@ -374,20 +412,32 @@ async function checkExternalIndexHealth(
   }
 
   // Step 1: Connectivity check. Sitecore's discover endpoint only answers a real
-  // query, so it is probed with one instead of a bare HEAD/GET.
-  const connectivityResult = config.provider === 'sitecore_search'
-    ? await probeSitecore(config, now)
-    : await probeExternalConnection(config, now);
+  // query, so it is probed with one instead of a bare HEAD/GET. Its connection (and so its
+  // key) is looked up once here and used by every later step.
+  let sitecore: ExternalConnection | undefined;
+  let connectivityResult: HealthCheckResult;
+  if (config.provider === 'sitecore_search') {
+    try {
+      sitecore = await resolveExternalConnection('Sitecore Search', config);
+    } catch (err) {
+      return { status: 'error', message: `Cannot query Sitecore Search: ${err instanceof Error ? err.message : 'Unknown error'}`, checkedAt: now };
+    }
+    connectivityResult = await probeSitecore(sitecore, now);
+  } else {
+    connectivityResult = await probeExternalConnection(config, now);
+  }
   if (connectivityResult.status !== 'healthy') {
     return connectivityResult;
   }
 
   // The probe above sends no credentials. Stats and discovery do, so a secret the vault
-  // can't give makes the source unhealthy now (Sitecore resolved it in its probe).
-  try {
-    await resolveConnectionSecret(config.connection);
-  } catch (err) {
-    return { status: 'error', message: err instanceof Error ? err.message : 'Unknown error', checkedAt: now };
+  // can't give makes the source unhealthy now (Sitecore resolved it with its connection).
+  if (!sitecore) {
+    try {
+      await resolveConnectionSecret(config.connection);
+    } catch (err) {
+      return { status: 'error', message: err instanceof Error ? err.message : 'Unknown error', checkedAt: now };
+    }
   }
 
   // Step 2: Fetch index statistics (best-effort)
@@ -409,9 +459,12 @@ async function checkExternalIndexHealth(
   // Step 3: Try to discover schema (best-effort, doesn't affect health status)
   let schema: DataSourceSchema | undefined;
   let schemaNote = '';
+  // Sitecore: the total profiling's sample reported, sent with the same fixed filters as the count below
+  let profiledTotal: number | undefined;
   try {
     logger.info('Attempting schema discovery', { provider: config.provider, indexName: config.connection.indexName });
-    const discovered = await discoverExternalSchema(config, storedFields);
+    const discovered = await discoverExternalSchema(config, storedFields, sitecore);
+    profiledTotal = discovered.sampleTotal;
     if (discovered.fields.length > 0) {
       schema = {
         fields: discovered.fields,
@@ -433,16 +486,20 @@ async function checkExternalIndexHealth(
     });
   }
 
-  // Step 4 (Sitecore): count with the fixed filters, sent as the types searches will use:
-  // the schema as it's about to be saved (stored types this sample didn't see are kept).
+  // Step 4 (Sitecore): the count. Profiling's sample was sent with the fixed filters, as the
+  // types searches will use, so its total is the count; only when profiling didn't run or
+  // failed is the count its own request, sent the same way: the schema as it's about to be
+  // saved (stored types this sample didn't see are kept).
   // Every search makes this request, so its fixed filters being refused, by Sitecore (HTTP
   // 400) or by Interakt (one it can't translate), makes the source unhealthy. Any other
   // failure (no fixed filters, a 503, a timeout) only loses the count: the probe already
   // showed the connection works.
-  if (config.provider === 'sitecore_search') {
+  if (sitecore && profiledTotal !== undefined) {
+    documentCount = profiledTotal;
+    statsNote = ` — ${profiledTotal.toLocaleString()} docs`;
+  } else if (sitecore) {
     try {
-      const connection = await resolveExternalConnection('Sitecore Search', config);
-      const sample = await sampleSitecore(connection, 1, { fields: typesForSearches(storedFields, schema) });
+      const sample = await sampleSitecore(sitecore, 1, { fields: typesForSearches(storedFields, schema) });
       documentCount = sample.total;
       statsNote = ` — ${sample.total.toLocaleString()} docs`;
     } catch (err) {
@@ -527,13 +584,12 @@ async function probeExternalConnection(
  * Run a one-item Sitecore query: proves the endpoint, widget and key together. Without
  * the fixed filters, so one written with the wrong type can't stop discovery from running.
  */
-async function probeSitecore(config: ExternalSearchIndexConfig, now: string): Promise<HealthCheckResult> {
+async function probeSitecore(connection: ExternalConnection, now: string): Promise<HealthCheckResult> {
   try {
-    const connection = await resolveExternalConnection('Sitecore Search', config);
     await sampleSitecore(connection, 1, { withoutFixedFilters: true });
     return {
       status: 'healthy',
-      message: `Sitecore Search widget '${config.connection.indexName}' is reachable`,
+      message: `Sitecore Search widget '${connection.indexName}' is reachable`,
       checkedAt: now,
     };
   } catch (err) {
@@ -664,6 +720,8 @@ interface DiscoveredSchema {
   fields: DataSourceField[];
   capabilities?: DataSourceCapabilities;
   discoveredFrom?: DataSourceSchema['discoveredFrom'];
+  /** Sitecore: the total its profiling sample reported (absent when profiling didn't run or failed) */
+  sampleTotal?: number;
 }
 
 /**
@@ -681,8 +739,9 @@ function typesForSearches(
 async function discoverExternalSchema(
   config: ExternalSearchIndexConfig,
   storedFields?: DataSourceField[],
+  sitecore?: ExternalConnection,
 ): Promise<DiscoveredSchema> {
-  const discovered = await discoverExternalFields(config, storedFields);
+  const discovered = await discoverExternalFields(config, storedFields, sitecore);
   if (discovered.fields.length === 0) return discovered;
 
   // Profiling is a second read against the index, so it is strictly best-effort: a field
@@ -692,13 +751,14 @@ async function discoverExternalSchema(
   if (sampleSize === 0) return discovered;
 
   try {
-    const documents = await fetchDocumentSample(config, sampleSize, typesForSearches(storedFields, discovered) ?? []);
+    const { documents, total } = await fetchDocumentSample(config, sampleSize, typesForSearches(storedFields, discovered) ?? [], sitecore);
     if (documents.length === 0) {
       logger.warn('Field profiling skipped — no documents sampled', { provider: config.provider });
-      return discovered;
+      return { ...discovered, sampleTotal: total };
     }
     return {
       ...discovered,
+      sampleTotal: total,
       fields: profileFields(discovered.fields, documents, new Date().toISOString()),
     };
   } catch (err) {
@@ -713,6 +773,7 @@ async function discoverExternalSchema(
 async function discoverExternalFields(
   config: ExternalSearchIndexConfig,
   storedFields?: DataSourceField[],
+  sitecore?: ExternalConnection,
 ): Promise<DiscoveredSchema> {
   switch (config.provider) {
     case 'elasticsearch':
@@ -720,7 +781,7 @@ async function discoverExternalFields(
     case 'azure_ai_search':
       return discoverAzureAISearchSchema(config);
     case 'sitecore_search': {
-      const connection = await resolveExternalConnection('Sitecore Search', config);
+      const connection = sitecore ?? await resolveExternalConnection('Sitecore Search', config);
       return { fields: await discoverSitecoreFields(connection, storedFields), discoveredFrom: 'sample' };
     }
     default:
@@ -739,23 +800,30 @@ async function discoverExternalFields(
  * the sort field favours, and a null rate measured on a biased sample is worse than no
  * null rate at all.
  */
-/** @param fields - the fields just discovered, so Sitecore fixed filter values are sent as their type */
+/**
+ * @param fields - the fields just discovered, so Sitecore fixed filter values are sent as their type
+ * @param sitecore - the Sitecore connection the health check already resolved
+ * @returns the documents, and for Sitecore the total the sample reported (it matches the
+ *   source's fixed filters, so it is the source's document count)
+ */
 async function fetchDocumentSample(
   config: ExternalSearchIndexConfig,
   sampleSize: number,
   fields: DataSourceField[],
-): Promise<Record<string, unknown>[]> {
+  sitecore?: ExternalConnection,
+): Promise<{ documents: Record<string, unknown>[]; total?: number }> {
   switch (config.provider) {
     case 'elasticsearch':
-      return sampleElasticsearchDocuments(config, sampleSize);
+      return { documents: await sampleElasticsearchDocuments(config, sampleSize) };
     case 'azure_ai_search':
-      return sampleAzureAISearchDocuments(config, sampleSize);
+      return { documents: await sampleAzureAISearchDocuments(config, sampleSize) };
     case 'sitecore_search': {
-      const connection = await resolveExternalConnection('Sitecore Search', config);
-      return (await sampleSitecore(connection, sampleSize, { fields })).items;
+      const connection = sitecore ?? await resolveExternalConnection('Sitecore Search', config);
+      const sample = await sampleSitecore(connection, sampleSize, { fields });
+      return { documents: sample.items, total: sample.total };
     }
     default:
-      return [];
+      return { documents: [] };
   }
 }
 

@@ -24,6 +24,7 @@ import { EXTERNAL_REQUEST_TIMEOUT_MS, ExternalSearchError } from '../external-se
 import {
   buildSitecoreRequest,
   mapSitecoreResponse,
+  otherValueTypes,
   sitecoreSettings,
   type SitecoreFieldTypes,
   type SitecoreRequestInput,
@@ -32,6 +33,7 @@ import {
 import type { DataSourceField } from '@/db/schema/data-sources.schema';
 import type { FilterClause } from '@/features/search/search.types';
 import { connectFailure, fetchOnSameServer } from '@/shared/http/same-server-fetch';
+import { createLogger } from '@/shared/logger/logger';
 import { inferFieldRole } from '@/shared/utils/field-roles';
 
 
@@ -42,6 +44,7 @@ import { inferFieldRole } from '@/shared/utils/field-roles';
 // ============================================================================
 
 const SITECORE = 'Sitecore Search';
+const logger = createLogger('sitecore-search');
 
 interface SitecoreCall {
   json: unknown;
@@ -113,6 +116,20 @@ async function callSitecore(
   return { json: answer.json, took: Date.now() - start, unapplied };
 }
 
+/**
+ * The types to resend a refused request with, when Sitecore refused a filter value's
+ * type (HTTP 400): the same value as the other type. Nothing for any other failure.
+ */
+function retryWithOtherTypes(
+  error: unknown,
+  connection: ExternalConnection,
+  input: SitecoreRequestInput,
+): ReturnType<typeof otherValueTypes> {
+  if (!(error instanceof ExternalSearchError) || error.status !== 400) return undefined;
+  const clauses = [...sitecoreSettings(connection).fixedFilters, ...(input.filters ?? [])];
+  return otherValueTypes(error.message, clauses, input.fieldTypes);
+}
+
 // ============================================================================
 // CONNECTOR
 // ============================================================================
@@ -129,7 +146,7 @@ export const sitecoreSearchConnector: ExternalSearchConnector = {
   ): Promise<ExternalSearchResult> {
     // Sitecore rejects limit 0 ("under minimum allowed value 1"), which a facet-only
     // request (enumerate, facet values) asks for: fetch one item and drop it.
-    const call = await callSitecore(connection, {
+    const input: SitecoreRequestInput = {
       query: request.query,
       offset: request.offset,
       limit: Math.max(request.limit, 1),
@@ -138,7 +155,31 @@ export const sitecoreSearchConnector: ExternalSearchConnector = {
       sort: request.sort,
       fields: request.selectFields,
       fieldTypes: fields ? sitecoreFieldTypes(fields) : undefined,
-    });
+    };
+
+    let call: SitecoreCall;
+    let learned: Record<string, string> | undefined;
+    try {
+      call = await callSitecore(connection, input);
+    } catch (error) {
+      const retry = retryWithOtherTypes(error, connection, input);
+      if (!retry) throw error;
+      try {
+        call = await callSitecore(connection, { ...input, fieldTypes: retry.fieldTypes });
+      } catch (retryError) {
+        // One retry only; the caller gets the first refusal, as before the retry existed
+        logger.warn('Sitecore filter retry with the other value type failed', {
+          fields: Object.keys(retry.changed),
+          error: retryError instanceof Error ? retryError.message : String(retryError),
+        });
+        throw error;
+      }
+      // A type set by hand is the operator's call: it's used for this search, not reported
+      const locked = new Set((fields ?? []).filter((f) => f.valueTypeLocked).map((f) => f.name));
+      const entries = Object.entries(retry.changed).filter(([name]) => !locked.has(name));
+      learned = entries.length > 0 ? Object.fromEntries(entries) : undefined;
+      logger.info('Sitecore filter value type learned from a retry', { fields: Object.keys(retry.changed) });
+    }
 
     const mapped = mapSitecoreResponse(call.json, connection.indexName, request.offset);
     return {
@@ -147,6 +188,7 @@ export const sitecoreSearchConnector: ExternalSearchConnector = {
       took: call.took,
       unappliedFilters: call.unapplied,
       unappliedSort: [],
+      ...(learned && { learnedValueTypes: learned }),
     };
   },
 };
