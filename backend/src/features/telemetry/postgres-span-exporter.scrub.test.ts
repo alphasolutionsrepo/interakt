@@ -90,3 +90,44 @@ describe('a span that keeps content', () => {
     expect(String((row.attributes as Record<string, unknown>)['alpha.v2.step.retry_log'])).toContain('Basic 12-pack');
   });
 });
+
+describe("a failed span that may not keep content, recorded without the tracing utilities", () => {
+  const time: [number, number] = [1_762_400_000, 0];
+  const echo = 'Failed to parse query [jane.doe@example.org AND (order 48213]';
+  const row = async (spanId: string) => {
+    const rows = await testDb.db.select({ status: otelSpans.statusMessage, events: otelSpans.events, attributes: otelSpans.attributes, id: otelSpans.spanId }).from(otelSpans);
+    return rows.find((r) => r.id === spanId)!;
+  };
+
+  it("is stored with the span's own query replaced in the status message, exception message and stack", async () => {
+    const span = failedSpan({
+      spanId: 'd'.repeat(16),
+      attributes: { 'alpha.telemetry.content_recorded': false, 'alpha.search.query': 'jane.doe@example.org AND (order 48213' },
+    });
+    (span as unknown as { status: unknown }).status = { code: 2, message: echo };
+    (span as unknown as { events: unknown[] }).events = [{ name: 'exception', time, attributes: { 'exception.message': echo, 'exception.stacktrace': `Error: ${echo}\n    at x (y.ts:1:1)`, 'exception.type': 'Error' } }];
+
+    await new Promise<void>((resolve) => new PostgresSpanExporter().export([span], () => resolve()));
+
+    const stored = await row('d'.repeat(16));
+    expect(stored.status).toBe('Failed to parse query [redacted:query]');
+    expect(JSON.stringify(stored.events)).toContain('Failed to parse query [redacted:query]');
+    expect(JSON.stringify(stored)).not.toMatch(/jane|48213/i);
+    expect(stored.events[0].attributes).toMatchObject({ 'exception.type': 'Error' });
+    expect(stored.attributes).toMatchObject({ 'alpha.content_redacted': true });
+  });
+
+  it('control: a span that keeps content stores the failure as written, unmarked', async () => {
+    const span = failedSpan({
+      spanId: 'e'.repeat(16),
+      attributes: { 'alpha.telemetry.content_recorded': true, 'alpha.search.query': 'jane.doe@example.org AND (order 48213' },
+    });
+    (span as unknown as { status: unknown }).status = { code: 2, message: echo };
+
+    await new Promise<void>((resolve) => new PostgresSpanExporter().export([span], () => resolve()));
+
+    const stored = await row('e'.repeat(16));
+    expect(stored.status).toBe(echo);
+    expect(stored.attributes).not.toHaveProperty('alpha.content_redacted');
+  });
+});

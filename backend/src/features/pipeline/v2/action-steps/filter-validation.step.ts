@@ -13,6 +13,8 @@
  * via the chain factory).
  */
 
+import { reasonFields } from '@/features/telemetry/log-content';
+import { inputsOfRequest } from '@/features/telemetry/redact-visitor-text';
 import { createLogger } from '@/shared/logger/logger';
 import { validateFilters } from '../param-validation';
 import type { ActionStep, ActionStepContext, ActionStepDeps, ActionStepResult } from './action-step.types';
@@ -70,7 +72,8 @@ export class FilterValidationStep implements ActionStep {
       logger.info('Filter validation applied corrections', {
         toolSlug: ctx.action.toolSlug,
         dropped: filterResult.droppedFilters.length,
-        summary: filterResult.summary,
+        // The reason names the value the visitor typed ("Value "x" not found ..."): below 'full' telemetry it is logged without it
+        ...reasonFields('summary', filterResult.summary, ctx.turnContext?.experienceId, { inputs: inputsOfRequest(params as { query?: unknown; filters?: unknown }) }),
       });
 
       return {

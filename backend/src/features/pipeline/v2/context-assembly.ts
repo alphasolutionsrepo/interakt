@@ -32,6 +32,7 @@ import type { ToolParameterSchema } from '@/features/ai-service/ai-service.types
 import type { DataSourceField } from '@/db/schema/data-sources.schema';
 import { buildDataContext, type DataContextSource, type DataContextLimits } from './data-context';
 import { lookupFindsByName } from '@/features/tools/tools.registry';
+import { noteVisitorInputs } from '@/features/telemetry/redact-visitor-text';
 
 const logger = createLogger('v2:context-assembly');
 
@@ -286,6 +287,9 @@ async function loadSession(
     );
 
     if (existing && existing.session.status === 'active') {
+      // A provider's error can echo every message it was sent, so the visitor's earlier
+      // messages (newest first) are known to the turn's failure records too
+      noteVisitorInputs({ query: existing.messages.filter((m) => m.role === 'user').map((m) => m.content).reverse().slice(0, 9) });
       return existing;
     }
 

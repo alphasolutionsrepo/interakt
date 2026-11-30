@@ -31,27 +31,35 @@ export function traceChat<T>(
       kind: SpanKind.CLIENT,
       experienceId: options.experienceId,
       attributes: {
-        [ATTR.AI_PROVIDER_KEY]: config.providerKey,
-        [ATTR.AI_MODEL_KEY]: config.modelKey,
-        [ATTR.AI_OPERATION]: 'chat',
+        ...modelCall(config, 'chat'),
         [ATTR.AI_STREAMING]: false,
         [ATTR.AI_HAS_TOOLS]: options.hasTools,
         ...(options.feature && { 'alpha.ai.feature': options.feature }),
       },
     },
     async (span): Promise<T> => {
-      if (logContent && options.messages && options.messages.length > 0) {
-        span.addEvent('ai.messages_sent', {
-          messages: serializeMessages(options.messages),
-          count: options.messages.length,
-        });
-      }
+      recordMessagesSent(span, logContent, options.messages);
       return fn(span);
     }
   );
 }
 
 const MSG_CONTENT_LIMIT = 6000; // chars per message — long enough for system prompts with tool listings
+
+/** Which provider and model a call went to, and what kind of call it was */
+function modelCall(config: ResolvedProviderConfig, operation: 'text' | 'chat' | 'embedding') {
+  return {
+    [ATTR.AI_PROVIDER_KEY]: config.providerKey,
+    [ATTR.AI_MODEL_KEY]: config.modelKey,
+    [ATTR.AI_OPERATION]: operation,
+  };
+}
+
+/** The messages sent to the AI, as a span event: only when full content logging is enabled */
+function recordMessagesSent(span: Span, logContent: boolean, messages?: ChatMessage[]): void {
+  if (!logContent || !messages || messages.length === 0) return;
+  span.addEvent('ai.messages_sent', { messages: serializeMessages(messages), count: messages.length });
+}
 
 function serializeMessages(messages: ChatMessage[]): string {
   return JSON.stringify(
@@ -84,22 +92,16 @@ export async function* traceStreamChat(
     {
       name: 'ai.stream_chat',
       kind: SpanKind.CLIENT,
+      experienceId: options.experienceId,
       attributes: {
-        [ATTR.AI_PROVIDER_KEY]: config.providerKey,
-        [ATTR.AI_MODEL_KEY]: config.modelKey,
-        [ATTR.AI_OPERATION]: 'chat',
+        ...modelCall(config, 'chat'),
         [ATTR.AI_STREAMING]: true,
         [ATTR.AI_HAS_TOOLS]: options.hasTools,
       },
     },
     async function* (span) {
       // Record messages sent to the AI (only when full content logging is enabled)
-      if (logContent && options.messages && options.messages.length > 0) {
-        span.addEvent('ai.messages_sent', {
-          messages: serializeMessages(options.messages),
-          count: options.messages.length,
-        });
-      }
+      recordMessagesSent(span, logContent, options.messages);
 
       let firstChunkSeen = false;
       const startMs = Date.now();
@@ -140,16 +142,16 @@ export async function* traceStreamChat(
  */
 export function traceGenerateText<T>(
   config: ResolvedProviderConfig,
-  fn: (span: Span) => Promise<T>
+  fn: (span: Span) => Promise<T>,
+  options?: { experienceId?: string }
 ): Promise<T> {
   return withSpan(
     {
       name: 'ai.generate_text',
       kind: SpanKind.CLIENT,
+      experienceId: options?.experienceId,
       attributes: {
-        [ATTR.AI_PROVIDER_KEY]: config.providerKey,
-        [ATTR.AI_MODEL_KEY]: config.modelKey,
-        [ATTR.AI_OPERATION]: 'text',
+        ...modelCall(config, 'text'),
       },
     },
     fn
@@ -162,16 +164,15 @@ export function traceGenerateText<T>(
 export function traceGenerateEmbeddings<T>(
   config: ResolvedProviderConfig,
   fn: (span: Span) => Promise<T>,
-  options?: { feature?: string }
+  options?: { feature?: string; experienceId?: string }
 ): Promise<T> {
   return withSpan(
     {
       name: 'ai.generate_embeddings',
       kind: SpanKind.CLIENT,
+      experienceId: options?.experienceId,
       attributes: {
-        [ATTR.AI_PROVIDER_KEY]: config.providerKey,
-        [ATTR.AI_MODEL_KEY]: config.modelKey,
-        [ATTR.AI_OPERATION]: 'embedding',
+        ...modelCall(config, 'embedding'),
         ...(options?.feature && { [ATTR.AI_EMBEDDING_FEATURE]: options.feature }),
       },
     },

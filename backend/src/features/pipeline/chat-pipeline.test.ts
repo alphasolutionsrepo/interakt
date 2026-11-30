@@ -53,6 +53,7 @@ vi.mock('@/features/sessions/summarization.service', () => ({ summarizeSession: 
 vi.mock('@/features/feature-switches/feature-switches.service', async () => (await import('@/shared/test/feature-switches-stub')).featureSwitchesService);
 vi.mock('@/features/user-memories/memory-extraction.service', () => ({ extractMemoriesFromSession: mocks.extractMemoriesFromSession }));
 
+import { currentVisitorInputs } from '@/features/telemetry/redact-visitor-text';
 import { getAnalyticsSourceContext } from '@/features/analytics/analytics-source-context';
 
 import { runChatPipeline } from './chat-pipeline';
@@ -351,5 +352,26 @@ describe('runChatPipeline model choice', () => {
       const result = await runChatPipeline({ experience: makeExperience(), message: 'Search for red shoes', onEvent: vi.fn() });
       expect(result.responseText).toBe('I found some red shoes for you!');
     });
+  });
+});
+
+describe('runChatPipeline and what the visitor typed', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.chat.mockReset();
+    mocks.addMessages.mockReset().mockResolvedValue(undefined);
+    mocks.getSessionWithWindow.mockResolvedValue(null);
+    featureSwitchesStub.reset();
+  });
+
+  it("puts the visitor's message and the experience in scope for every model call of the turn", async () => {
+    let seen: ReturnType<typeof currentVisitorInputs> | undefined;
+    mocks.chat.mockImplementation(async () => { seen = currentVisitorInputs(); throw new Error('provider down'); });
+
+    // The turn answers with its fallback when the model fails, so it resolves
+    await runChatPipeline({ experience: makeExperience(), message: 'jane.doe@example.org order 48213', onEvent: vi.fn() }).catch(() => undefined);
+
+    expect(seen?.query).toEqual(['jane.doe@example.org order 48213']);
+    expect(seen?.experienceId).toBe('exp-1');
   });
 });
