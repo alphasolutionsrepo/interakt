@@ -130,7 +130,7 @@ Same fields as the wizard, reorganised:
 - **AI provider & model** — provider/model selection.
 - **Session management** — max context messages.
 - **Access control** — origins, rate limits.
-- **Observability** — telemetry detail level (Off / Metadata / Full).
+- **Observability** — telemetry detail level (Off / Metadata / Full). Below Full, what a visitor typed is left out of traces and logs, also from error messages: it shows as `[redacted:query]` (search text) or `[redacted:value]` (a filter value). Set Full to see exact text.
 
 Save with the button at the top.
 

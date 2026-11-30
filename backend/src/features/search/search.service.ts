@@ -43,7 +43,8 @@ import {
     type SearchProvider,
 } from './providers';
 import { normalizeSearchResponse } from './response.normalizer';
-import { contentForLog } from '@/features/telemetry/log-content';
+import { contentForLog, reasonFields, redactedForStorage } from '@/features/telemetry/log-content';
+import { inputsOfRequest, runWithVisitorInputs } from '@/features/telemetry/redact-visitor-text';
 
 const logger = createLogger('search-service');
 
@@ -175,7 +176,17 @@ function getAnalyticsSource(options?: SearchOptions): AnalyticsSourceType {
  * @param options - Optional analytics and context options
  * @returns Normalized search response
  */
-export async function search(
+export function search(
+    identifier: SearchIndexIdentifier,
+    request: SearchRequest,
+    options?: SearchOptions
+): Promise<SearchResponse> {
+    // What the visitor typed is known to everything below, so a failure that repeats it
+    // (an engine's parse error) is recorded without it when the experience may not keep it
+    return runWithVisitorInputs(inputsOfRequest(request), () => runSearch(identifier, request, options));
+}
+
+async function runSearch(
     identifier: SearchIndexIdentifier,
     request: SearchRequest,
     options?: SearchOptions
@@ -222,7 +233,8 @@ export async function search(
                     validatedRequest.query,
                     searchType,
                     context,
-                    searchIndex!
+                    searchIndex!,
+                    experienceId
                 );
                 if (queryEmbedding) {
                     embeddingDurationMs = Date.now() - embeddingStartTime;
@@ -313,7 +325,7 @@ export async function search(
         logger.debug('Search failed', {
             identifier,
             ...contentForLog({ query: request.query }, undefined, { maxChars: 50 }),
-            error: error instanceof Error ? error.message : 'Unknown error',
+            ...reasonFields('error', error instanceof Error ? error.message : 'Unknown error', experienceId, { error }),
         });
 
         // Fire-and-forget analytics tracking for failures
@@ -340,7 +352,7 @@ export async function search(
             embeddingDurationMs,
             success: false,
             errorCode: error instanceof SearchError ? error.code : 'UNKNOWN_ERROR',
-            errorMessage: failureMessage(error),
+            errorMessage: redactedForStorage(failureMessage(error), experienceId, { error }).text,
         }, experienceId);
 
         if (error instanceof SearchError) {
@@ -462,7 +474,8 @@ async function getQueryEmbedding(
     query: string,
     searchType: SearchType,
     context: SearchContext,
-    searchIndex: SearchIndexComplete
+    searchIndex: SearchIndexComplete,
+    experienceId?: string
 ): Promise<number[] | undefined> {
     // Only needed for semantic or hybrid search
     if (searchType !== 'semantic' && searchType !== 'hybrid') {
@@ -485,6 +498,7 @@ async function getQueryEmbedding(
             modelId: searchIndex.aiModelId,
             dimensions: context.embedding.dimensions || undefined,
             feature: 'search_query',
+            experienceId,
         });
 
         return embedding;
@@ -749,7 +763,7 @@ export async function autocomplete(
         logger.debug('Autocomplete failed', {
             identifier,
             ...contentForLog({ query }, undefined, { maxChars: 20 }),
-            error: error instanceof Error ? error.message : 'Unknown error',
+            ...reasonFields('error', error instanceof Error ? error.message : 'Unknown error', undefined, { error, inputs: { query } }),
         });
 
         // Already says what's wrong (the index isn't there or isn't ready), as for a search
@@ -840,7 +854,7 @@ export async function getDocumentById(
             identifier,
             // Find Record passes what the visitor named, so the id follows the same rule as a query
             ...contentForLog({ documentId }),
-            error: error instanceof Error ? error.message : 'Unknown error',
+            ...reasonFields('error', error instanceof Error ? error.message : 'Unknown error', undefined, { error, inputs: { query: documentId } }),
         });
 
         if (error instanceof SearchError) {

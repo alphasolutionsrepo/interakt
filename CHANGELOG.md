@@ -107,6 +107,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Security
 
+- Below Full telemetry, error and reason text no longer repeats what a visitor typed. A search engine's parse error or a refused filter value in a trace, a log line, an analytics event or the tool-error record keeps its wording and the engine's name, with the visitor's text replaced by `[redacted:query]` (the search query) or `[redacted:value]` (a filter value), and the record is marked (`contentRedacted` on log lines, `alpha.content_redacted` on spans). Set the experience to Full to see the exact text. Model calls made for an experience with telemetry Off no longer record a trace span.
 - Public experience routes apply the experience's allowed origins and rate limits through one shared check.
 - Server calls to addresses an admin sets (AI providers, external search sources, data source checks, MCP servers, web search) follow redirects only on the same server. A redirect to another server stops the call and names that server.
 - zod 4, for a security fix in validation. Requests are checked as before, except numbers that JSON can't carry exactly (infinity, whole numbers above 2^53), which are now rejected.

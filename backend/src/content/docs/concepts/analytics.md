@@ -81,6 +81,8 @@ Traces may contain what visitors typed. If they type personal information into a
 - **Settings → Analytics data** clears recorded data.
 - Retention beyond that is configured at the database by the operator.
 
+Below Full, error text keeps its wording but not the visitor's words. When a search engine's error or a refused filter repeats what was typed, traces, logs and analytics show `[redacted:query]` in place of the search text and `[redacted:value]` in place of a filter value (for example `Failed to parse query [redacted:query]`). Those records carry a `contentRedacted` marker, and the field names, error codes, engine names and timings stay. Set the experience to Full to see the exact text.
+
 ## Common gotchas
 
 - **Findings or Conversations look old.** They come from the nightly refresh. Use **Refresh now** on the Overview or in Settings for fresh ones.

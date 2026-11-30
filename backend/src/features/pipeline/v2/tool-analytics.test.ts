@@ -1,6 +1,6 @@
 // src/features/pipeline/v2/tool-analytics.test.ts
 
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('@/shared/logger/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
@@ -11,6 +11,7 @@ vi.mock('@/features/analytics', () => ({
   trackToolExecution: (...args: unknown[]) => trackToolExecution(...args),
 }));
 
+import { clearAllTelemetryOverrides, initializeTelemetryConfig, setExperienceTelemetryOverride } from '@/features/telemetry/telemetry.config';
 import { withAnalyticsSource } from '@/features/analytics/analytics-source-context';
 
 import { withToolAnalytics, toolCategoryFor, summariseInput } from './tool-analytics';
@@ -179,5 +180,33 @@ describe('where a tool call came from', () => {
     await wrapped('tool-1', 'catalog-search', {});
 
     expect(trackToolExecution.mock.calls.map(([event]) => event.source)).toEqual(['admin_test', 'api']);
+  });
+});
+
+describe('withToolAnalytics, a failure that repeats what the visitor typed', () => {
+  const echo = { success: false, data: null, error: 'Failed to parse query [jane-doe-48213 AND (]; "red-48213" is not a valid value for color' };
+  const params = { query: 'jane-doe-48213 AND (', filters: [{ field: 'color', operator: 'eq', value: 'red-48213' }] };
+  const run = async (experienceId: string) => {
+    const context = { ...turnContext(), experienceId } as TurnContext;
+    await withToolAnalytics(vi.fn().mockResolvedValue(echo), context, 'turn-req-1')('tool-1', 'catalog-search', params);
+    return trackToolExecution.mock.calls[0][0];
+  };
+  beforeEach(() => {
+    initializeTelemetryConfig().enabled = true;
+    setExperienceTelemetryOverride('exp-metadata', 'metadata');
+    setExperienceTelemetryOverride('exp-full', 'full');
+  });
+  afterEach(() => {
+    clearAllTelemetryOverrides();
+    initializeTelemetryConfig().enabled = false;
+  });
+
+  it('is stored with the query and the value replaced at metadata telemetry', async () => {
+    const event = await run('exp-metadata');
+    expect(event.errorMessage).toBe('Failed to parse query [redacted:query]; [redacted:value] is not a valid value for color');
+  });
+
+  it('is stored as written at full telemetry', async () => {
+    expect((await run('exp-full')).errorMessage).toBe(echo.error);
   });
 });

@@ -264,7 +264,7 @@ export async function generateText(
             span.setAttribute(ATTR.AI_OUTPUT_TOKENS, result.usage.outputTokens);
             span.setAttribute(ATTR.AI_TOTAL_TOKENS, result.usage.totalTokens);
             return result;
-        });
+        }, { experienceId: options?.experienceId });
 
         const durationMs = Date.now() - startTime;
 
@@ -826,7 +826,7 @@ export async function generateEmbeddings(
                 });
             },
           });
-        }, { feature: options?.feature });
+        }, { feature: options?.feature, experienceId: options?.experienceId });
 
         const durationMs = Date.now() - startTime;
 

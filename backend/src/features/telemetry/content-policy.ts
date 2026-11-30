@@ -17,6 +17,7 @@ import type { Context } from '@opentelemetry/api';
 import type { ReadableSpan, Span, SpanProcessor, TimedEvent } from '@opentelemetry/sdk-trace-base';
 
 import { ATTR, CONTENT_ATTRIBUTES, CONTENT_EVENTS } from './attribute-keys';
+import { redactVisitorText, visitorInputsFromAttributes } from './redact-visitor-text';
 import { shouldLogContent } from './telemetry.config';
 
 /** How long a trace's decision is kept for steps that start late */
@@ -96,4 +97,37 @@ export function storableSpanData(
 
 function withoutContentAttributes<T extends Record<string, unknown>>(attributes: T): T {
   return Object.fromEntries(Object.entries(attributes).filter(([key]) => !CONTENT_ATTRIBUTES.has(key))) as T;
+}
+
+/**
+ * A span's failure text (status message, exception events) as it may be stored. Where the
+ * span may not keep content, the visitor's words the span itself holds (its query, a tool's
+ * input) are replaced by placeholders: a backstop for failures recorded without going
+ * through withSpan. `attributes` are the span's own, before content was dropped.
+ */
+export function storableFailureText(
+  attributes: Record<string, unknown>,
+  statusMessage: string | undefined,
+  events: TimedEvent[],
+): { statusMessage: string | undefined; events: TimedEvent[]; redacted: boolean } {
+  if (attributes[ATTR.CONTENT_RECORDED] === true) return { statusMessage, events, redacted: false };
+  const inputs = visitorInputsFromAttributes(attributes);
+  let redacted = false;
+  const redact = (text: string): string => {
+    const out = redactVisitorText(text, inputs);
+    redacted ||= out !== text;
+    return out;
+  };
+  return {
+    statusMessage: statusMessage === undefined ? undefined : redact(statusMessage),
+    events: events.map((event) => {
+      if (event.name !== 'exception' || !event.attributes) return event;
+      const mapped = { ...event.attributes };
+      for (const key of ['exception.message', 'exception.stacktrace']) {
+        if (typeof mapped[key] === 'string') mapped[key] = redact(mapped[key] as string);
+      }
+      return { ...event, attributes: mapped };
+    }),
+    redacted,
+  };
 }

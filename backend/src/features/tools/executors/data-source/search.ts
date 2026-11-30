@@ -10,6 +10,8 @@
 import * as searchService from '@/features/search/search.service';
 import * as dataSourceService from '@/features/data-source/data-source.service';
 import { trackSearch } from '@/features/analytics';
+import { redactedError, redactedForStorage, redactionMarker } from '@/features/telemetry/log-content';
+import { inputsOfRequest, type VisitorInputs } from '@/features/telemetry/redact-visitor-text';
 import { AppError } from '@/shared/errors/app-error';
 import { failureLevel } from '@/shared/errors/to-app-error';
 import { getAnalyticsSourceContext } from '@/features/analytics/analytics-source-context';
@@ -188,6 +190,12 @@ async function executeExternalSearch(
     }
   }
 
+  // What the visitor typed (through the model): failure and reason texts that repeat it are
+  // logged and stored without it when the experience may not keep it
+  const { getExperienceContext } = await import('@/features/search/search.service');
+  const ctx = getExperienceContext();
+  const visitorInputs = inputsOfRequest({ query, filters: input.filters });
+
   const requested = buildFilterClauses(input.filters);
   const merged = mergeDefaultFilters(config.defaultFilters, requested);
   const sorting = mergeDefaultSort(config.defaultSort, buildSortClauses(input.sort));
@@ -250,7 +258,13 @@ async function executeExternalSearch(
     const sort = sorting.fromDefault ? { fixed: sorting.sort } : { requested: sorting.sort };
     const includeFields = [...(sentFields.selectFields ?? []), ...(sentFields.highlightFields ?? [])];
     const refused = !!refusedRequest(error, { query, filters: requested, sort: sort.requested, includeFields }, schemaFields ?? [], { filters: merged.appliedDefaults, sort: sort.fixed });
-    logger[refused ? 'warn' : failureLevel(error, 'warn')]('External source search failed', { dataSourceId: source.dataSourceId, provider: source.provider, err: error });
+    const logged = redactedError(error, ctx?.experienceId, visitorInputs);
+    logger[refused ? 'warn' : failureLevel(error, 'warn')]('External source search failed', {
+      dataSourceId: source.dataSourceId,
+      provider: source.provider,
+      err: logged.error,
+      ...(logged.redacted && redactionMarker(ctx?.experienceId)),
+    });
     result = { success: false, error: error instanceof Error ? error.message : String(error) };
   }
 
@@ -259,13 +273,11 @@ async function executeExternalSearch(
   // A search that failed over a default that can't apply has said so in its one line; what
   // else was dropped (the model's own filter or sort) is still logged here.
   const saidInFailure = result.success ? [] : unappliedDefaults(merged.appliedDefaults, unappliedFilters);
-  logUnapplied(unappliedFilters.filter((u) => !saidInFailure.includes(u)), unappliedSort);
+  logUnapplied(unappliedFilters.filter((u) => !saidInFailure.includes(u)), unappliedSort, ctx?.experienceId, visitorInputs);
   result = annotateResult(result, merged.appliedDefaults, sorting, unappliedFilters, unappliedSort);
 
   // Fire-and-forget analytics tracking for external searches
   const durationMs = Date.now() - startTime;
-  const { getExperienceContext } = await import('@/features/search/search.service');
-  const ctx = getExperienceContext();
   const resultData = result.data as { results?: unknown[]; totalCount?: number } | undefined;
 
   trackSearch({
@@ -284,7 +296,7 @@ async function executeExternalSearch(
     resultsReturned: resultData?.results?.length ?? 0,
     durationMs,
     success: result.success,
-    errorMessage: result.success ? undefined : result.error,
+    errorMessage: result.success || result.error === undefined ? undefined : redactedForStorage(result.error, ctx?.experienceId, { inputs: visitorInputs }).text,
   }, ctx?.experienceId);
 
   return result;
@@ -298,11 +310,26 @@ async function executeExternalSearch(
  * Log anything the provider could not express. The result payload carries this to the
  * model; the log is for the operator debugging why a filter had no effect.
  */
-function logUnapplied(unappliedFilters: UnappliedClause[], unappliedSort: UnappliedClause[]): void {
+function logUnapplied(
+  unappliedFilters: UnappliedClause[],
+  unappliedSort: UnappliedClause[],
+  experienceId: string | undefined,
+  inputs: VisitorInputs,
+): void {
   if (unappliedFilters.length === 0 && unappliedSort.length === 0) return;
+  // A reason can repeat the value the visitor sent ("'x' is not a number value for 'price'")
+  let redacted = false as boolean;
+  const line = (u: UnappliedClause) => {
+    const said = redactedForStorage(`${u.field}: ${u.reason}`, experienceId, { inputs });
+    redacted ||= said.redacted;
+    return said.text;
+  };
+  const filters = unappliedFilters.map(line);
+  const sort = unappliedSort.map(line);
   logger.warn('External search could not apply part of the request', {
-    unappliedFilters: unappliedFilters.map(u => `${u.field}: ${u.reason}`),
-    unappliedSort: unappliedSort.map(u => `${u.field}: ${u.reason}`),
+    unappliedFilters: filters,
+    unappliedSort: sort,
+    ...(redacted && redactionMarker(experienceId)),
   });
 }
 

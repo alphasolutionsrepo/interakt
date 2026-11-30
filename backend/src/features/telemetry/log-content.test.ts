@@ -9,7 +9,8 @@ import { trace } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ATTR } from './attribute-keys';
-import { contentForLog, mayLogContent } from './log-content';
+import { contentForLog, mayLogContent, reasonFields, redactedError, redactedForStorage, redactionMarker } from './log-content';
+import { runWithVisitorInputs } from './redact-visitor-text';
 import {
   clearAllTelemetryOverrides,
   initializeTelemetryConfig,
@@ -81,5 +82,69 @@ describe('mayLogContent without an experience', () => {
 
   it('keeps the words when an admin asked for a full trace (playground)', () => {
     expect(runWithTelemetryLevel('full', () => mayLogContent())).toBe(true);
+  });
+});
+
+describe('failure and reason text', () => {
+  const text = 'Failed to parse query [can I defer my exam]';
+  const inputs = { query: 'can I defer my exam' };
+
+  it('keeps the wording and replaces the visitor text below full telemetry', () => {
+    expect(redactedForStorage(text, 'exp-metadata', { inputs })).toEqual({ text: 'Failed to parse query [redacted:query]', redacted: true });
+    expect(redactedForStorage(text, 'exp-off', { inputs }).text).toBe('Failed to parse query [redacted:query]');
+  });
+
+  it('keeps the text as written at full telemetry', () => {
+    expect(redactedForStorage(text, 'exp-full', { inputs })).toEqual({ text, redacted: false });
+  });
+
+  it('reports redacted only when something was replaced', () => {
+    expect(redactedForStorage('all shards failed', 'exp-metadata', { inputs })).toEqual({ text: 'all shards failed', redacted: false });
+  });
+
+  it('uses the inputs in scope as well as those passed', async () => {
+    await runWithVisitorInputs({ query: 'exam' }, async () => {
+      expect(redactedForStorage('no hits for exam in red', 'exp-metadata', { inputs: { filterValues: ['red'] } }).text).toBe('no hits for [redacted:query] in [redacted:value]');
+    });
+  });
+
+  it('puts the marker next to a redacted field only', () => {
+    expect(reasonFields('error', text, 'exp-metadata', { inputs })).toEqual({
+      error: 'Failed to parse query [redacted:query]',
+      contentRedacted: true,
+      redactionReason: 'telemetry level metadata',
+    });
+    expect(reasonFields('error', text, 'exp-off', { inputs })).toMatchObject({ redactionReason: 'telemetry level off' });
+    expect(reasonFields('error', text, 'exp-full', { inputs })).toEqual({ error: text });
+    expect(reasonFields('error', 'all shards failed', 'exp-metadata', { inputs })).toEqual({ error: 'all shards failed' });
+  });
+
+  it('names the level in the marker', () => {
+    expect(redactionMarker('exp-metadata')).toEqual({ contentRedacted: true, redactionReason: 'telemetry level metadata' });
+  });
+
+  it('redacts an error and its causes, keeping its name, and leaves an unrelated one alone', () => {
+    const error = new TypeError(text, { cause: new Error(`engine: ${text}`) });
+    const { error: logged, redacted } = redactedError(error, 'exp-metadata', inputs);
+    expect(redacted).toBe(true);
+    expect(logged).toBeInstanceOf(Error);
+    expect((logged as Error).name).toBe('TypeError');
+    expect((logged as Error).message).toBe('Failed to parse query [redacted:query]');
+    expect(((logged as Error).cause as Error).message).toBe('engine: Failed to parse query [redacted:query]');
+    expect((logged as Error).stack).not.toContain('defer');
+  });
+
+  it('keeps the fields of the error (status, provider) when it redacts the words', () => {
+    const error = Object.assign(new Error(text), { status: 400, provider: 'Elasticsearch' });
+    expect(redactedError(error, 'exp-metadata', inputs).error).toMatchObject({ status: 400, provider: 'Elasticsearch', message: 'Failed to parse query [redacted:query]' });
+  });
+
+  it('redacts an error and its causes, then leaves an unrelated one alone', () => {
+    const error = new TypeError(text, { cause: new Error(`engine: ${text}`) });
+    const { error: logged } = redactedError(error, 'exp-metadata', inputs);
+
+    const plain = new Error('all shards failed');
+    expect(redactedError(plain, 'exp-metadata', inputs)).toEqual({ error: plain, redacted: false });
+    expect(redactedError(error, 'exp-full', inputs)).toEqual({ error, redacted: false });
   });
 });
