@@ -135,7 +135,8 @@ async function runExperienceSearch(
       const externalFields = await loadExternalFields(external);
       // Field names, sort and fields the visitor sent that no index here knows are the visitor's
       // own words (an engine's error repeats them): redacted like a value. Known names stay.
-      const unknown = await unknownFieldNames(publicRequest, indexes, externalFields);
+      // Only worked out when it can matter: below Full, and the request names fields.
+      const unknown = shouldLogContent(experience.id) ? [] : await unknownFieldNames(publicRequest, indexes, externalFields);
       return runWithVisitorInputs({ filterValues: unknown }, () => searchSources(experience, publicRequest, options, indexes, external, externalFields, span));
     }
   );
@@ -224,12 +225,6 @@ async function unknownFieldNames(
   indexes: Array<SearchExperienceIndex & { searchIndex: { id: string } }>,
   externalFields: Map<string, DataSourceField[]>,
 ): Promise<string[]> {
-  const known = new Set<string>();
-  for (const fields of externalFields.values()) for (const f of fields) known.add(f.name);
-  for (const idx of indexes) {
-    const index = await searchIndexService.getSearchIndexById(idx.searchIndexId);
-    for (const f of index?.fields ?? []) known.add(f.fieldName);
-  }
   const named: string[] = [];
   const walk = (clauses: unknown[] | undefined, depth = 0) => {
     for (const c of (clauses ?? []).slice(0, 200)) {
@@ -240,6 +235,13 @@ async function unknownFieldNames(
   };
   walk(request.filters);
   named.push(...(request.sort ?? []).map((s) => s.field), ...(request.facets ?? []).map((f) => f.field), ...(request.includeFields ?? []), ...(request.excludeFields ?? []));
+  if (named.length === 0) return [];
+  const known = new Set<string>();
+  for (const fields of externalFields.values()) for (const f of fields) known.add(f.name);
+  for (const idx of indexes) {
+    const index = await searchIndexService.getSearchIndexById(idx.searchIndexId);
+    for (const f of index?.fields ?? []) known.add(f.fieldName);
+  }
   // A sub-field of a known one ("title.keyword") is known too
   const isKnown = (name: string) => known.has(name) || known.has(name.split('.')[0]);
   return [...new Set(named.filter((n) => typeof n === 'string' && n.length > 0 && !isKnown(n)))];

@@ -186,6 +186,32 @@ describe('visitorInputsFromAttributes', () => {
   });
 });
 
+describe('other ways a message writes the same text', () => {
+  it('URL-encoded, with %20 or + for spaces', () => {
+    expect(redactVisitorText('GET /search?q=red%20running%20shoes failed', { query: 'red running shoes' })).toBe(`GET /search?q=${Q} failed`);
+    expect(redactVisitorText('GET /search?q=red+running+shoes failed', { query: 'red running shoes' })).toBe(`GET /search?q=${Q} failed`);
+    expect(redactVisitorText('q=caf%C3%A9%40example.org', { filterValues: ['café@example.org'] })).toBe(`q=${V}`);
+  });
+
+  it('whitespace collapsed by the engine, or in the input', () => {
+    expect(redactVisitorText('bad value [john smith@example.com]', { query: 'john  smith@example.com' })).toBe(`bad value ${Q}`);
+    expect(redactVisitorText('bad value [john   smith@example.com]', { query: 'john smith@example.com' })).toBe(`bad value ${Q}`);
+    expect(redactVisitorText('q=john%20smith', { query: 'john   smith' })).toBe(`q=${Q}`);
+  });
+
+  it('finds a cut-short echo after characters whose lowercase is longer or different', () => {
+    // 'İ'.toLowerCase() is two characters: positions taken from a lowercased copy would shift
+    const text = 'İstanbul straße cafe-48213-and-more';
+    expect(redactVisitorText(`İİİ failed on "İstanbul straße cafe-4…" today`, { query: text })).toBe(`İİİ failed on ${Q} today`);
+    expect(redactVisitorText('Failed at STRAßE-48213-long-echo…', { query: 'straße-48213-long-echo-and-more' })).toBe(`Failed at ${Q}`);
+  });
+
+  it('applies the minimum length to every message of a conversation alike', () => {
+    expect(redactVisitorText('ok then, a book', { query: ['ok', 'hello world'] })).toBe('ok then, a book');
+    expect(redactVisitorText('failed near [ok]', { query: ['ok'] })).toBe(`failed near ${Q}`);
+  });
+});
+
 describe('bounds and failing safe', () => {
   const timed = <T>(fn: () => T): { out: T; ms: number } => { const t = Date.now(); const out = fn(); return { out, ms: Date.now() - t }; };
 

@@ -32,7 +32,7 @@ import type { GetDocumentResult } from '../search-engine-provider.interface';
 import { getSearchClient, checkAzureHealth } from './azure-client';
 import { AZURE_DOCUMENT_KEY } from './azure-constants';
 import { buildAzureSearchOptions, type AzureSearchOptions } from './query-builders';
-import { failureText } from '../search-engine-provider.interface';
+import { logSearchFailure, failedDocumentLookup } from '../search-engine-provider.interface';
 import { contentForLog, redactedLogFields } from '@/features/telemetry/log-content';
 
 const logger = createLogger('azure-search-provider');
@@ -216,13 +216,7 @@ export class AzureSearchProvider implements SearchProvider {
         try {
             return await runSearchWithFallbacks();
         } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            // Passed on: whoever answers the caller logs it
-            logger.debug('Azure search failed', redactedLogFields({
-                indexName: context.indexName,
-                searchType,
-                error: errorMessage,
-            }, undefined, { error }));
+            const errorMessage = logSearchFailure(logger, 'Azure search failed', { indexName: context.indexName, searchType }, error);
 
             if (error instanceof SearchError) {
                 throw error;
@@ -430,10 +424,7 @@ export class AzureSearchProvider implements SearchProvider {
             if ((error as { statusCode?: number } | null)?.statusCode === 404) {
                 return { found: false };
             }
-            const message = failureText(error, 'Get document failed');
-            // The search service turns it into a failure, and whoever answers logs it
-            logger.debug('Azure getDocument failed', { indexName, ...contentForLog({ documentId }), ...redactedLogFields({ error: message }, undefined, { error }) });
-            return { found: false, error: message, cause: error };
+            return failedDocumentLookup(logger, 'Azure getDocument failed', { indexName, documentId }, error, 'Get document failed');
         }
     }
 

@@ -22,8 +22,9 @@ vi.mock('@/features/data-source/data-source.service', () => ({
 }));
 const external = vi.hoisted(() => ({ searchExternalSource: vi.fn() }));
 vi.mock('@/features/data-source/external-search/external-search.service', () => external);
+const indexLookups = vi.hoisted(() => ({ count: 0 }));
 vi.mock('@/features/search-index/search-index.service', () => ({
-  getSearchIndexById: vi.fn(async () => ({
+  getSearchIndexById: vi.fn(async () => (indexLookups.count++, {
     id: 'idx', name: 'products', isActive: true, status: 'active', searchType: 'lexical', searchProvider: 'elasticsearch',
     fields: [{ fieldName: 'price', fieldType: 'float', isIndexed: true, isMapped: true, isFacetable: false, isSearchable: false, includeInResponse: true, isSystemField: false, transformConfig: null }],
   })),
@@ -110,5 +111,25 @@ describe('a managed index that repeats a sort or field name no index has', () =>
     echo();
     await failing(experienceAt('exp-full', 'managed'), request);
     expect(String(tracked[0]?.errorMessage)).toContain(SORT);
+  });
+});
+
+describe('looking up the index fields to tell known names from the visitor\'s', () => {
+  const lookups = async (experienceId: string, request: Parameters<typeof executeExperienceSearch>[1]) => {
+    engine.search.mockResolvedValue({ hits: [], total: { value: 0, relation: 'eq' }, took: 1 });
+    indexLookups.count = 0;
+    await executeExperienceSearch(experienceAt(experienceId, 'managed'), request, { source: 'api' });
+    return indexLookups.count;
+  };
+  const withSort = { query: 'shirts', sort: [{ field: 'price', direction: 'asc' as const }] };
+
+  it('is one more lookup for a request that names fields below Full, and none for a plain query', async () => {
+    const plain = await lookups('exp-metadata', { query: 'shirts' });
+    expect(await lookups('exp-metadata', withSort)).toBe(plain + 1);
+  });
+
+  it('is not made at full, whatever the request names', async () => {
+    const plain = await lookups('exp-full', { query: 'shirts' });
+    expect(await lookups('exp-full', withSort)).toBe(plain);
   });
 });

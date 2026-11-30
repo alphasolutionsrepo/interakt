@@ -97,12 +97,22 @@ function flatten(values: unknown[]): string[] {
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-/** The text as written raw, and as a JSON string holds it (once and twice escaped) */
+/**
+ * The text as it may be written in a message: raw, as a JSON string holds it (once and twice
+ * escaped), and URL-encoded (%20, and + for a space), also with runs of whitespace collapsed
+ */
 function spellings(text: string): string[] {
-  const once = JSON.stringify(text).slice(1, -1);
-  const twice = JSON.stringify(once).slice(1, -1);
-  return [...new Set([text, once, twice])].sort((a, b) => b.length - a.length);
+  const forms = new Set<string>();
+  for (const variant of new Set([text, text.replace(/\s+/g, ' ')])) {
+    const once = JSON.stringify(variant).slice(1, -1);
+    const encoded = encodeURIComponent(variant);
+    forms.add(variant).add(once).add(JSON.stringify(once).slice(1, -1)).add(encoded).add(encoded.replace(/%20/g, '+'));
+  }
+  return [...forms].sort((x, y) => y.length - x.length);
 }
+
+/** A pattern body for a text, matching its whitespace as any run of whitespace */
+const looseWhitespace = (escaped: string) => escaped.replace(/\s+/g, '\\s+');
 
 /**
  * The message with every occurrence of the visitor's inputs replaced by its placeholder:
@@ -128,7 +138,7 @@ function redact(message: string, inputs: VisitorInputs): string {
   for (const { text, placeholder: written } of found) {
     const placeholder = marker(written);
     for (const spelling of spellings(text)) {
-      const body = escapeRegExp(spelling);
+      const body = looseWhitespace(escapeRegExp(spelling));
       // [text], "text", 'text' (also as escaped inside JSON): the wrapper goes too
       out = out.replace(new RegExp(`\\[${body}\\]|\\\\?"${body}\\\\?"|\\\\?'${body}\\\\?'`, 'gi'), placeholder);
       if (text.length >= MIN_BARE_LENGTH) out = out.replace(new RegExp(body, 'gi'), placeholder);
@@ -144,21 +154,26 @@ function redact(message: string, inputs: VisitorInputs): string {
  */
 function redactCutShortEcho(message: string, text: string, placeholder: string): string {
   if (text.length <= MIN_TRUNCATED_PREFIX) return message;
-  const lower = message.toLowerCase();
-  const head = text.slice(0, MIN_TRUNCATED_PREFIX).toLowerCase();
-  const wanted = text.toLowerCase();
+  // Positions come from matching the original message, never from a lowercased copy of it:
+  // a character whose lowercase is longer ('İ') would shift every later position
+  const same = (a: string, b: string) => a === b || a.toLowerCase() === b.toLowerCase();
+  const finder = new RegExp(escapeRegExp(text.slice(0, MIN_TRUNCATED_PREFIX)), 'gi');
   let out = '';
   let from = 0;
-  for (let at = lower.indexOf(head, from); at !== -1; at = lower.indexOf(head, from)) {
-    let end = at + MIN_TRUNCATED_PREFIX;
-    while (end < lower.length && end - at < wanted.length - 1 && lower[end] === wanted[end - at]) end++;
-    const ellipsis = ELLIPSES.find((e) => lower.startsWith(e, end));
-    if (!ellipsis) { out += message.slice(from, at + 1); from = at + 1; continue; }
+  for (let found = finder.exec(message); found !== null; found = finder.exec(message)) {
+    const at = found.index;
+    if (at < from) continue;
+    let end = at + found[0].length;
+    let taken = MIN_TRUNCATED_PREFIX;
+    while (end < message.length && taken < text.length - 1 && same(message[end], text[taken])) { end++; taken++; }
+    const ellipsis = ELLIPSES.find((e) => message.startsWith(e, end));
+    if (!ellipsis) continue;
     const open = at > from && '["\''.includes(message[at - 1]) ? 1 : 0;
     const after = end + ellipsis.length;
     const close = after < message.length && ']"\''.includes(message[after]) ? 1 : 0;
     out += message.slice(from, at - open) + placeholder;
     from = after + close;
+    finder.lastIndex = from;
   }
   return out + message.slice(from);
 }
