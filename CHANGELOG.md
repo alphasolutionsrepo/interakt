@@ -42,6 +42,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Azure AI Search: a new index starts on English, so its prose fields use `en.microsoft` instead of `standard.lucene`. A field's own Azure analyzer name is now sent to Azure and applies from the index's next reindex.
 - Create, import and a language change answer 400 for a language outside the engine's list, naming the language and the engine. Custom stop words are for Elasticsearch indexes: the admin shows them as not available on Azure AI Search, the API answers 400 when one is added there, and an import onto Azure leaves them out with a warning.
 - Search widget: the AI summary starts once the visitor pauses for about a second after their last keystroke or filter click, so one summary is written per search instead of one per keystroke. Results update 300 ms after the last keystroke. Enter on a highlighted result without a link starts the summary at once.
 - Search experiences count AI summaries against their own per-visitor limit, `summaryPerMinute` (default 30, or the experience's `searchPerMinute` when that is lower). Searches, autocomplete and document reads keep `searchPerMinute`. In rate limit settings, `summaryPerMinute` replaces `chatPerMinute`; requests that still send `chatPerMinute` are accepted.

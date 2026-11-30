@@ -88,11 +88,11 @@ export function supportsCustomStopWords(provider: string | null | undefined): bo
     return !isAzure(provider);
 }
 
-/** Shown wherever custom stop words are disabled. */
 /** One plain line under the language picker, on every screen that shows it */
 export const INDEX_LANGUAGE_HINT =
     'Picks the language analyzer for your content.';
 
+/** Shown wherever custom stop words are disabled. */
 export const CUSTOM_STOP_WORDS_UNSUPPORTED_REASON =
     "Azure AI Search can't use your own stop words together with autocomplete. Common words in the index's language, such as \"og\" or \"the\", are already ignored.";
 
