@@ -107,11 +107,13 @@ function flatten(values: unknown[]): string[] {
 
 /**
  * The text as it may be written in a message: raw, as a JSON string holds it (once and twice
- * escaped), and URL-encoded (%20, and + for a space), also with runs of whitespace collapsed
+ * escaped), URL-encoded (%20, and + for a space), and with each ' doubled as an OData filter
+ * quotes it; each also with runs of whitespace collapsed
  */
 function spellings(text: string): string[] {
   const forms = new Set<string>();
-  for (const variant of new Set([text, text.replace(/\s+/g, ' ')])) {
+  const doubled = text.replace(/'/g, "''");
+  for (const variant of new Set([text, text.replace(/\s+/g, ' '), doubled, doubled.replace(/\s+/g, ' ')])) {
     const once = JSON.stringify(variant).slice(1, -1);
     const encoded = encodeURIComponent(variant);
     forms.add(variant).add(once).add(JSON.stringify(once).slice(1, -1)).add(encoded).add(encoded.replace(/%20/g, '+'));

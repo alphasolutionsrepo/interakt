@@ -14,3 +14,11 @@ describe('redactVisitorText, overlapping inputs', () => {
     expect(out).toContain('was refused');
   });
 });
+
+describe('redactVisitorText, OData-quoted values', () => {
+  it('redacts a value the engine echoes with its apostrophe doubled', () => {
+    const out = redactVisitorText(`Invalid expression: rating eq 'O''Brien' is not a number`, { filterValues: ["O'Brien"] });
+    expect(out).not.toContain('Brien');
+    expect(out).toContain('is not a number');
+  });
+});
