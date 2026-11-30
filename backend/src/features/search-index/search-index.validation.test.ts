@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { createSearchIndexSchema } from './search-index.validation';
+import { createSearchIndexSchema, searchIndexExportSchema } from './search-index.validation';
 
 const valid = { name: 'products', displayName: 'Products', searchType: 'lexical' as const };
 
@@ -58,5 +58,15 @@ describe('createSearchIndexSchema language', () => {
 
   it('takes the same language on the engine that has it', () => {
     expect(createSearchIndexSchema.safeParse({ ...valid, searchProvider: 'elasticsearch', language: 'cjk' }).success).toBe(true);
+  });
+});
+
+describe('searchIndexExportSchema', () => {
+  const languageOf = searchIndexExportSchema.shape.searchIndex.shape.language;
+
+  it('caps the language at 50 characters, as create and update do', () => {
+    expect(languageOf.safeParse('danish').success).toBe(true);
+    expect(languageOf.safeParse('x'.repeat(50)).success).toBe(true);
+    expect(languageOf.safeParse('x'.repeat(51)).success).toBe(false);
   });
 });

@@ -267,7 +267,7 @@ export const searchIndexExportSchema = z.object({
         numberOfShards: z.number().optional(),
         numberOfReplicas: z.number().optional(),
         refreshInterval: z.string().optional(),
-        language: z.string(),
+        language: z.string().max(50),
         synonyms: z.array(z.string()),
         stopWords: z.array(z.string()),
         analyzerConfig: z.record(z.string(), z.unknown()).optional(),
