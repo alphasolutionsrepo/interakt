@@ -13,6 +13,7 @@ import * as searchService from '@/features/search/search.service';
 import * as searchIndexService from '@/features/search-index/search-index.service';
 import * as dataSourceService from '@/features/data-source/data-source.service';
 import { getConnector } from '@/features/data-source/external-search/external-search.service';
+import { searchAndLearn } from '@/features/data-source/external-search/search-and-learn';
 import {
   resolveDataSource,
   logger,
@@ -186,12 +187,13 @@ async function enumerateFromExternalSource(
   }
 
   try {
-    const result = await connector.search(
+    const result = await searchAndLearn(
+      connector,
+      source.dataSourceId,
       source,
       { query: '*', offset: 0, limit: 0, facets: [{ field, size: maxValues }] },
       fields,
     );
-    if (result.learnedValueTypes) await dataSourceService.saveLearnedValueTypes(source.dataSourceId, result.learnedValueTypes);
     const buckets = result.facets?.find((f) => f.field === field)?.buckets ?? [];
     return {
       success: true,

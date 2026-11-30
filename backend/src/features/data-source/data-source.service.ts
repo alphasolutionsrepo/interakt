@@ -199,21 +199,19 @@ export async function performHealthCheck(id: string): Promise<HealthCheckResult>
  */
 export async function saveLearnedValueTypes(id: string, types: Record<string, string>): Promise<void> {
   try {
-    const ds = await repository.getDataSourceById(id);
-    const schema = ds?.schema as DataSourceSchema | null | undefined;
-    if (!schema?.fields) return;
-
-    let changed = false;
-    const fields = schema.fields.map((f) => {
-      const learned = types[f.name];
-      if (!learned || f.valueTypeLocked || f.valueType === learned) return f;
-      changed = true;
-      return { ...f, valueType: learned };
+    // Under a row lock, so a concurrent save or an admin edit of the schema can't be lost
+    const saved = await repository.updateSchemaLocked(id, (schema) => {
+      if (!schema.fields) return null;
+      let changed = false;
+      const fields = schema.fields.map((f) => {
+        const learned = types[f.name];
+        if (!learned || f.valueTypeLocked || f.valueType === learned) return f;
+        changed = true;
+        return { ...f, valueType: learned as DataSourceField['valueType'], valueTypeLearned: true };
+      });
+      return changed ? { ...schema, fields } : null;
     });
-    if (!changed) return;
-
-    await repository.updateDataSource(id, { schema: { ...schema, fields } as never });
-    logger.info('Saved filter value types learned from a search', { dataSourceId: id, fields: Object.keys(types) });
+    if (saved) logger.info('Saved filter value types learned from a search', { dataSourceId: id, fields: Object.keys(types) });
   } catch (err) {
     logger.warn('Could not save learned filter value types (non-fatal)', {
       dataSourceId: id,
@@ -267,7 +265,8 @@ export function mergeOperatorFieldEdits(
  * Inference is a guess (is this prose? is that a facet?), so for a field the operator
  * already has, their curation wins: label, role, description and every capability flag.
  * Only what was measured — type, value type and profile — is refreshed. A value type set
- * by hand (`valueTypeLocked`: Sitecore may return a number attribute as text) is kept. A
+ * by hand (`valueTypeLocked`: Sitecore may return a number attribute as text) is kept, and so
+ * is one a search learned from Sitecore refusing the other type (`valueTypeLearned`). A
  * field missing from this
  * sample is kept, since a sample can simply not contain it; new fields are added.
  */
@@ -282,7 +281,7 @@ function mergeSampledSchema(previous: DataSourceField[], discovered: DataSourceS
       ...curated,
       type: measured.type,
       ...(measured.providerType && { providerType: measured.providerType }),
-      ...(measured.valueType && !curated.valueTypeLocked && { valueType: measured.valueType }),
+      ...(measured.valueType && !curated.valueTypeLocked && !curated.valueTypeLearned && { valueType: measured.valueType }),
       ...(measured.profile && { profile: measured.profile }),
     };
   });

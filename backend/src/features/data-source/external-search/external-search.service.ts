@@ -17,6 +17,7 @@ import type {
 } from '@/db/schema/data-sources.schema';
 import { resolveExternalConnection } from './external-connection';
 import * as dataSourceService from '../data-source.service';
+import { searchAndLearn } from './search-and-learn';
 import type {
   ExternalSearchConnector,
   ExternalSearchRequest,
@@ -74,8 +75,7 @@ export async function searchExternalSource(
   }
 
   const fields = (ds.schema as DataSourceSchema | null)?.fields ?? [];
-  const result = await connector.search(connection, request, fields);
-  if (result.learnedValueTypes) await dataSourceService.saveLearnedValueTypes(ds.id, result.learnedValueTypes);
+  const result = await searchAndLearn(connector, ds.id, connection, request, fields);
 
   return { dataSource: { id: ds.id, name: ds.name, fields }, result };
 }

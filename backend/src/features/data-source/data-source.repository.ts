@@ -3,7 +3,7 @@ import { dataSources } from '@/db/schema';
 import { db } from '@/db/index';
 import { createLogger } from '@/shared/logger/logger';
 import type { ListDataSourcesQuery } from './data-source.validation';
-import type { NewDataSource } from '@/db/schema/data-sources.schema';
+import type { DataSourceSchema, NewDataSource } from '@/db/schema/data-sources.schema';
 
 const logger = createLogger('data-source-repository');
 
@@ -126,6 +126,35 @@ export async function updateDataSource(id: string, data: Partial<NewDataSource>)
     return updated ?? null;
   } catch (error) {
     logger.error('Failed to update data source', error as Error, { id });
+    throw error;
+  }
+}
+
+/**
+ * Change a data source's schema under a row lock: the schema is read, `change` returns the
+ * schema to store (or null for no change), and it is written, all in one transaction that
+ * holds the data source row (SELECT ... FOR UPDATE). Two of these on one data source run one
+ * after the other, each seeing the other's result, so neither loses an update; a plain
+ * `updateDataSource` still can, so only partial changes made from a read need this.
+ *
+ * @returns whether the schema was written (false: no such source, no schema or no change)
+ */
+export async function updateSchemaLocked(
+  id: string,
+  change: (schema: DataSourceSchema) => DataSourceSchema | null,
+): Promise<boolean> {
+  try {
+    return await db.transaction(async (tx) => {
+      const [row] = await tx.select().from(dataSources).where(eq(dataSources.id, id)).for('update');
+      const schema = row?.schema as DataSourceSchema | null | undefined;
+      if (!schema) return false;
+      const next = change(schema);
+      if (!next) return false;
+      await tx.update(dataSources).set({ schema: next as never, updatedAt: new Date() }).where(eq(dataSources.id, id));
+      return true;
+    });
+  } catch (error) {
+    logger.error('Failed to update data source schema', error as Error, { id });
     throw error;
   }
 }

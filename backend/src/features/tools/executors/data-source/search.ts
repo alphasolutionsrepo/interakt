@@ -14,6 +14,7 @@ import { AppError } from '@/shared/errors/app-error';
 import { failureLevel } from '@/shared/errors/to-app-error';
 import { getAnalyticsSourceContext } from '@/features/analytics/analytics-source-context';
 import { getConnector } from '@/features/data-source/external-search/external-search.service';
+import { searchAndLearn } from '@/features/data-source/external-search/search-and-learn';
 import { refusedRequest } from '@/features/search-experience/external-refusal';
 import { executeFileStoreSearch } from './file-store';
 import type { UnappliedClause } from '@/features/data-source/external-search/external-query';
@@ -206,7 +207,9 @@ async function executeExternalSearch(
   let unappliedFilters: UnappliedClause[] = [];
   let unappliedSort: UnappliedClause[] = [];
   try {
-    const searched = await connector.search(
+    const searched = await searchAndLearn(
+      connector,
+      source.dataSourceId,
       source,
       {
         query,
@@ -220,7 +223,6 @@ async function executeExternalSearch(
     );
     unappliedFilters = searched.unappliedFilters;
     unappliedSort = searched.unappliedSort;
-    if (searched.learnedValueTypes) await dataSourceService.saveLearnedValueTypes(source.dataSourceId, searched.learnedValueTypes);
     const brokenDefaults = unappliedDefaults(merged.appliedDefaults, unappliedFilters);
     if (brokenDefaults.length > 0) {
       const reasons = brokenDefaults.map((u) => `${u.field}: ${u.reason}`).join('; ');

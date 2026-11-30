@@ -11,6 +11,7 @@ import * as searchService from '@/features/search/search.service';
 import { ATTR, addSpanAttributes } from '@/features/telemetry';
 import * as dataSourceService from '@/features/data-source/data-source.service';
 import { getConnector } from '@/features/data-source/external-search/external-search.service';
+import { searchAndLearn } from '@/features/data-source/external-search/search-and-learn';
 import type { ExternalSearchConnector, ExternalSearchHit } from '@/features/data-source/external-search/external-search.types';
 import { executeFileStoreLookup } from './file-store';
 import {
@@ -258,8 +259,7 @@ async function findByField(
   documentId: string,
   fields: DataSourceField[],
 ): Promise<ExternalSearchHit | undefined> {
-  const result = await connector
-    .search(source, { query: '*', offset: 0, limit: 1, filters: [{ field, operator: 'eq', value: documentId }] }, fields)
+  const result = await searchAndLearn(connector, source.dataSourceId, source, { query: '*', offset: 0, limit: 1, filters: [{ field, operator: 'eq', value: documentId }] }, fields)
     .catch((error: unknown) => {
       logger.info('External lookup by id failed — falling back to search', {
         dataSourceId: source.dataSourceId,
@@ -268,7 +268,6 @@ async function findByField(
       });
       return null;
     });
-  if (result?.learnedValueTypes) await dataSourceService.saveLearnedValueTypes(source.dataSourceId, result.learnedValueTypes);
   // An id filter the engine could not apply would return an arbitrary document,
   // so only trust a hit when the filter was applied.
   return result && result.unappliedFilters.length === 0 ? result.hits[0] : undefined;
@@ -307,7 +306,7 @@ async function lookupFromExternalSource(
 
   // Fallback, as for managed indexes: the "id" is often a name or title the planner
   // took from an earlier answer. Only a hit that is the record asked for is returned.
-  const searched = await connector.search(source, { query: documentId, offset: 0, limit: FALLBACK_CANDIDATES }, fields);
+  const searched = await searchAndLearn(connector, source.dataSourceId, source, { query: documentId, offset: 0, limit: FALLBACK_CANDIDATES }, fields);
   const resolved = resolveMatch(documentId, searched.hits, roles);
   if (resolved.several) return severalMatch(documentId, resolved.several, roles);
   const match = resolved.one;

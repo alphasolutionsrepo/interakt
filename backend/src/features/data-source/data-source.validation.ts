@@ -187,6 +187,8 @@ const dataSourceFieldSchema = z.object({
   providerType: z.string().optional(),
   valueType: z.enum(['text', 'number', 'boolean']).optional(),
   valueTypeLocked: z.boolean().optional(),
+  /** Set when a search learned the value type from Sitecore refusing the other one; rediscovery keeps it */
+  valueTypeLearned: z.boolean().optional(),
   filterField: z.string().optional(),
   profile: dataSourceFieldProfileSchema.optional(),
 });

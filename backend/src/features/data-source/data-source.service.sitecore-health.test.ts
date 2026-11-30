@@ -297,6 +297,35 @@ describe('health check on a Sitecore source whose fixed filter is written as tex
   });
 });
 
+describe('health check on a Sitecore source with a type a search learned', () => {
+  // Sitecore holds rating as a number but returns it as text in item content
+  const stored = (extra: Partial<DataSourceField>): DataSourceField[] => [
+    { name: 'rating', displayName: 'Rating', type: 'text', providerType: 'string', valueType: 'number', isSearchable: false, isFacetable: true, isFilterable: true, ...extra },
+  ];
+  const sampleWithTextRating = async () =>
+    new Response(JSON.stringify({ widgets: [{ rfk_id: 'rfk_global_search', total_item: 1, content: [{ id: 'b', rating: '4' }] }] }));
+
+  it('keeps the learned type when the sample shows the value as text', async () => {
+    repository.getDataSourceById.mockResolvedValue(source(stored({ valueTypeLearned: true }), null));
+    sitecore.mockImplementation(sampleWithTextRating);
+
+    await performHealthCheck('ds-1');
+
+    const saved = (repository.updateDataSource.mock.calls[0][1] as { schema: { fields: DataSourceField[] } }).schema.fields;
+    expect(saved.find((f) => f.name === 'rating')).toMatchObject({ valueType: 'number', valueTypeLearned: true });
+  });
+
+  it('takes the sampled type for a field nobody set or learned', async () => {
+    repository.getDataSourceById.mockResolvedValue(source(stored({}), null));
+    sitecore.mockImplementation(sampleWithTextRating);
+
+    await performHealthCheck('ds-1');
+
+    const saved = (repository.updateDataSource.mock.calls[0][1] as { schema: { fields: DataSourceField[] } }).schema.fields;
+    expect(saved.find((f) => f.name === 'rating')?.valueType).toBe('text');
+  });
+});
+
 describe('health check on a Sitecore source reuses what it already fetched', () => {
   const storedYear: DataSourceField = { name: 'year', displayName: 'Year', type: 'number', providerType: 'number', valueType: 'number', isSearchable: false, isFacetable: false, isFilterable: false };
   const withKey = (extra: Record<string, unknown> = {}) => {
