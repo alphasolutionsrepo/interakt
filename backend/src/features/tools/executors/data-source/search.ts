@@ -11,7 +11,7 @@ import * as searchService from '@/features/search/search.service';
 import * as dataSourceService from '@/features/data-source/data-source.service';
 import { trackSearch } from '@/features/analytics';
 import { redactedError, redactedForStorage, redactionMarker } from '@/features/telemetry/log-content';
-import { inputsOfRequest, type VisitorInputs } from '@/features/telemetry/redact-visitor-text';
+import { inputsOfRequest, runWithVisitorInputs, type VisitorInputs } from '@/features/telemetry/redact-visitor-text';
 import { AppError } from '@/shared/errors/app-error';
 import { failureLevel } from '@/shared/errors/to-app-error';
 import { getAnalyticsSourceContext } from '@/features/analytics/analytics-source-context';
@@ -215,7 +215,8 @@ async function executeExternalSearch(
   let unappliedFilters: UnappliedClause[] = [];
   let unappliedSort: UnappliedClause[] = [];
   try {
-    const searched = await searchAndLearn(
+    // In scope for the connector's own log lines too (a refused or retried filter quotes its value)
+    const searched = await runWithVisitorInputs({ ...visitorInputs, experienceId: ctx?.experienceId }, () => searchAndLearn(
       connector,
       source.dataSourceId,
       source,
@@ -228,7 +229,7 @@ async function executeExternalSearch(
         ...sentFields,
       },
       schemaFields,
-    );
+    ));
     unappliedFilters = searched.unappliedFilters;
     unappliedSort = searched.unappliedSort;
     const brokenDefaults = unappliedDefaults(merged.appliedDefaults, unappliedFilters);

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   attachVisitorInputs,
+  contentKeyOf,
   currentVisitorInputs,
   inputsOfRequest,
   inputsOfToolArguments,
@@ -99,6 +100,49 @@ describe('redactVisitorText', () => {
 
     it('replaces an input of the minimum length (3) bare', () => {
       expect(redactVisitorText('no results for red', { filterValues: ['red'] })).toBe(`no results for ${V}`);
+    });
+  });
+
+  describe('short and numeric inputs are replaced bare only as a whole word', () => {
+    it("a short query: 'led' inside \"Failed\" stays, the quoted echo goes with its quotes", () => {
+      expect(redactVisitorText("Failed to parse query 'led'", { query: 'led' })).toBe(`Failed to parse query ${Q}`);
+      expect(redactVisitorText('Failed to parse query: led not allowed', { query: 'led' })).toBe(`Failed to parse query: ${Q} not allowed`);
+    });
+
+    it('a number: 100 is not found inside 1000, is replaced as a word', () => {
+      expect(redactVisitorText('status 1000', { filterValues: ['100'] })).toBe('status 1000');
+      expect(redactVisitorText('value 100 is not', { filterValues: ['100'] })).toBe(`value ${V} is not`);
+      expect(redactVisitorText('value 100', { filterValues: ['100'] })).toBe(`value ${V}`);
+      expect(redactVisitorText('x100y 100.5', { filterValues: [100] })).toBe(`x100y ${V}.5`);
+    });
+
+    it('a long number is a whole word too, a wrapped one is always replaced', () => {
+      expect(redactVisitorText('order 4821399 or 48213', { filterValues: ['48213'] })).toBe(`order 4821399 or ${V}`);
+      expect(redactVisitorText('bad "48213x"', { filterValues: ['48213'] })).toBe('bad "48213x"');
+      expect(redactVisitorText('bad "48213"', { filterValues: ['48213'] })).toBe(`bad ${V}`);
+    });
+
+    it('5 characters or more that are not all digits are replaced even inside a longer word', () => {
+      expect(redactVisitorText('xjanedoey', { query: 'janedoe' })).toBe(`x${Q}y`);
+      expect(redactVisitorText('xabcdey', { query: 'abcde' })).toBe(`x${Q}y`);
+      expect(redactVisitorText('xabcdy', { query: 'abcd' })).toBe('xabcdy');
+    });
+  });
+
+  describe('the cache key for a set of inputs', () => {
+    it('is a fixed-length hash that does not hold the visitor\'s text, however long it is', () => {
+      const big = `secretwords${'x'.repeat(1_000_000)}`;
+      const key = contentKeyOf({ query: 'jane', filterValues: [big] });
+      expect(key).not.toContain('secretwords');
+      expect(key).not.toContain('jane');
+      expect(key).toHaveLength(contentKeyOf({ filterValues: ['a'] }).length);
+      expect(key.length).toBeLessThan(100);
+    });
+
+    it('reads a value only as far as the cap: the same first 20,000 characters give the same key', () => {
+      const head = 'y'.repeat(20_000);
+      expect(contentKeyOf({ filterValues: [`${head}one`] })).toBe(contentKeyOf({ filterValues: [`${head}two`] }));
+      expect(contentKeyOf({ filterValues: ['one'] })).not.toBe(contentKeyOf({ filterValues: ['two'] }));
     });
   });
 

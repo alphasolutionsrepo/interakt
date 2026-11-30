@@ -55,6 +55,13 @@ describe('a log line written while the visitor\'s text is known', () => {
     });
   });
 
+  it('has an engine echo in a plain warn({ err }) replaced, and carries contentRedacted', async () => {
+    const { lines, logger } = capture();
+    await at('exp-metadata', () => logger.warn('Search retry failed', { err: new Error(`HTTP 400: ${MESSAGE_ECHO}`), took: 12 }));
+    expect(JSON.stringify(lines)).not.toMatch(/jane|48213/i);
+    expect(lines[0]).toMatchObject({ took: 12, contentRedacted: true, err: { message: 'HTTP 400: provider said: bad input [redacted:query]' } });
+  });
+
   it('is written as it is at full telemetry', async () => {
     const { lines, logger } = capture();
     await at('exp-full', () => logger.warn('Step failed', { error: MESSAGE_ECHO }));

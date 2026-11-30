@@ -9,7 +9,7 @@ import { trace } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ATTR } from './attribute-keys';
-import { contentForLog, mayLogContent, reasonFields, redactedDetails, redactedError, redactedForStorage, redactionMarker } from './log-content';
+import { contentForLog, mayLogContent, reasonFields, redactLogRecord, redactedDetails, redactedError, redactedForStorage, redactionMarker } from './log-content';
 import { runWithVisitorInputs } from './redact-visitor-text';
 import {
   clearAllTelemetryOverrides,
@@ -175,5 +175,28 @@ describe('when redacting fails', () => {
   it('also when the level or the inputs cannot be read', () => {
     const unreadable = { get experienceId(): string { throw new Error('boom'); } } as never;
     expect(redactedForStorage('secret words', undefined, { inputs: unreadable }).text).toBe('[redacted:error text]');
+  });
+});
+
+describe('redactLogRecord when redacting a record fails', () => {
+  it('writes the fixed text and keeps the numbers, booleans and id/code fields so the line stays traceable', async () => {
+    // No experience and no level: whether to keep the words is asked of the active span, which fails here
+    vi.spyOn(trace, 'getActiveSpan').mockImplementation(() => { throw new Error('boom'); });
+    const out = await runWithVisitorInputs({ query: 'secret words' }, async () => redactLogRecord('Search failed: secret words', {
+      requestId: 'req-1', experienceId: 'exp-1', code: 'E_SEARCH', status: 502, took: 41, retried: true,
+      error: 'secret words', details: { echoed: 'secret words' }, note: 'secret words', code2: 'secret words',
+    }));
+    expect(out.message).toBe('[redacted:error text]');
+    expect(out.context).toEqual({
+      requestId: 'req-1', experienceId: 'exp-1', code: 'E_SEARCH', status: 502, took: 41, retried: true,
+      contentRedacted: true, redactionReason: 'redaction failed',
+    });
+    expect(JSON.stringify(out)).not.toContain('secret words');
+  });
+
+  it('with no fields still returns the marker', async () => {
+    vi.spyOn(trace, 'getActiveSpan').mockImplementation(() => { throw new Error('boom'); });
+    const out = await runWithVisitorInputs({ query: 'secret words' }, async () => redactLogRecord('secret words'));
+    expect(out).toEqual({ message: '[redacted:error text]', context: { contentRedacted: true, redactionReason: 'redaction failed' } });
   });
 });

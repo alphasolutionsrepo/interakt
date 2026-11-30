@@ -252,8 +252,21 @@ export function redactLogRecord(
     const marker = redactionMarker(all.experienceId, all.level);
     return { message: out, context: { ...fields, ...(fields?.contentRedacted === undefined && marker) } };
   } catch {
-    return { message: REDACTION_FAILED_TEXT, context: { ...FAILED_MARKER } };
+    // The text is not kept, but the record stays traceable: numbers, booleans and known id/code fields
+    return { message: REDACTION_FAILED_TEXT, context: { ...untouchedFields(context), ...FAILED_MARKER } };
   }
+}
+
+/** Fields that hold no free text to scan: kept when redacting a record failed */
+const TRACE_FIELDS = new Set(['requestId', 'experienceId', 'sessionId', 'traceId', 'spanId', 'code', 'errorCode', 'status', 'statusCode']);
+function untouchedFields(context?: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  try {
+    for (const [k, v] of Object.entries(context ?? {})) {
+      if (typeof v === 'number' || typeof v === 'boolean' || (TRACE_FIELDS.has(k) && typeof v === 'string' && v.length <= 200)) out[k] = v;
+    }
+  } catch { /* nothing kept */ }
+  return out;
 }
 
 // Every log line the shared logger writes passes through it

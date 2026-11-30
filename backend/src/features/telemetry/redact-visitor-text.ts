@@ -11,6 +11,18 @@
  *   [redacted:query]   the search query text
  *   [redacted:value]   a filter or field value
  *
+ * Design notes
+ *   Spellings looked for: as typed, case- and whitespace-folded, JSON-escaped once and twice,
+ *   URL-encoded (%20 and +), and with ' doubled as an OData filter quotes it.
+ *   Wrappers: a hit inside brackets or quotes ([x], "x", 'x', \"x\") is replaced with its wrapper.
+ *   Cut-short echoes: the first 8+ characters of an input followed by an ellipsis are replaced.
+ *   Short inputs: 1-2 characters are replaced only inside a wrapper. Under 5 characters, or
+ *   digits only, a bare match counts only as a whole word ("100" in "value 100", not "1000").
+ *   Longer inputs are replaced even inside a longer word.
+ *   Limits: matching is literal and linear (no patterns), with a work and time budget per text,
+ *   capped candidate count and length. Fail-safe: past a limit or on any error the text becomes
+ *   REDACTION_FAILED_TEXT, never the raw text.
+ *
  * Where the visitor's inputs are known (a search request, a tool call) they are put in
  * scope with runWithVisitorInputs, so the central places that record failures (spans, the
  * API's error log) can redact without every caller passing them along. The level-aware
@@ -18,6 +30,7 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash } from 'node:crypto';
 
 // Registers the log redaction: wherever the visitor's text is put in scope, the logger knows how to use it
 import './log-content';
@@ -44,6 +57,8 @@ export interface VisitorInputs {
  * ([ab], "ab"): bare, a one or two character query would blank out letters of every word.
  */
 export const MIN_BARE_LENGTH = 3;
+/** A text shorter than this, or one of digits only, is replaced bare only as a whole word */
+const WHOLE_WORD_BELOW = 5;
 /** The shortest start of a longer text that still counts as an echo cut off by the engine */
 const MIN_TRUNCATED_PREFIX = 8;
 /** Bounds on the work: the number and length of filter values come from the request */
@@ -188,7 +203,7 @@ function folded(spelling: string): string {
 /** Everything needed to redact against one set of inputs, built once */
 interface Matcher {
   /** What to look for: a candidate's spellings, in the order of candidates (the longest first) */
-  patterns: { pattern: string; candidate: number; bare: boolean; /** For a value longer than the cap: the whole value as spelled the same way, folded, to extend a hit of its start over the rest */ whole?: string[] }[];
+  patterns: { pattern: string; candidate: number; bare: boolean; /** Bare, it counts only as a whole word (a short or all-digit text) */ wholeWord: boolean; /** For a value longer than the cap: the whole value as spelled the same way, folded, to extend a hit of its start over the rest */ whole?: string[] }[];
   /** The marker each candidate is replaced with */
   placeholders: string[];
   /** Candidates long enough to be an echo cut short: the whole of it and its first MIN_TRUNCATED_PREFIX characters */
@@ -205,11 +220,12 @@ function compile(inputs: VisitorInputs): Matcher {
   const cut: Matcher['cut'] = [];
   found.forEach(({ text, full }, candidate) => {
     const bare = text.length >= MIN_BARE_LENGTH;
+    const wholeWord = text.length < WHOLE_WORD_BELOW || /^\d+$/.test(text);
     const wholes = full.length > text.length ? [...new Set(spellings(full).map(folded))] : [];
     for (const spelling of new Set(spellings(text).map(folded))) {
       if (!spelling) continue;
       const longer = wholes.filter((w) => w.length > spelling.length && w.startsWith(spelling));
-      patterns.push({ pattern: spelling, candidate, bare, ...(longer.length > 0 && { whole: longer }) });
+      patterns.push({ pattern: spelling, candidate, bare, wholeWord, ...(longer.length > 0 && { whole: longer }) });
     }
     const whole = folded(text);
     if (whole.length > MIN_TRUNCATED_PREFIX) cut.push({ text: whole, head: whole.slice(0, MIN_TRUNCATED_PREFIX), candidate });
@@ -224,12 +240,23 @@ const matcherOfScope = new WeakMap<object, Matcher>();
 const matcherByContent = new Map<string, Matcher>();
 const MAX_CACHED_MATCHERS = 32;
 
+/**
+ * What a set of inputs is cached under: a hash of the values as far as they are read (each text
+ * cut to MAX_TEXT_LENGTH, at most MAX_STRINGS_SCANNED of them), so the key is of fixed length
+ * and never holds the visitor's text. Exported for tests.
+ */
+export function contentKeyOf(inputs: VisitorInputs): string {
+  const bounded = (values: unknown) => (Array.isArray(values) ? values : values === undefined ? [] : [values])
+    .slice(0, MAX_STRINGS_SCANNED).map((v) => (typeof v === 'string' ? v.slice(0, MAX_TEXT_LENGTH) : v));
+  return createHash('sha256').update(JSON.stringify([bounded(inputs.query), bounded(inputs.filterValues)])).digest('base64');
+}
+
 function matcherFor(inputs: VisitorInputs): Matcher {
   const cached = matcherOfScope.get(inputs);
   if (cached) return cached;
   let key: string | undefined;
   try {
-    key = JSON.stringify([inputs.query ?? [], (inputs.filterValues ?? []).slice(0, MAX_STRINGS_SCANNED)]);
+    key = contentKeyOf(inputs);
   } catch { /* not cacheable by content */ }
   let matcher = key === undefined ? undefined : matcherByContent.get(key);
   if (!matcher) {
@@ -272,16 +299,27 @@ function restOfValue(view: string, from: number, skip: number, wholes: string[],
   return best;
 }
 
+const isWordChar = (text: string, index: number): boolean => {
+  if (index < 0 || index >= text.length) return false;
+  let code = text.charCodeAt(index);
+  // Half of a surrogate pair: look at the whole character
+  if (code >= 0xdc00 && code <= 0xdfff && index > 0) code = text.codePointAt(index - 1) ?? code;
+  return /[\p{L}\p{N}]/u.test(String.fromCodePoint(code));
+};
+
+/** Whether [start, end) stands as a word of its own: not touching a letter or digit on either side */
+const isWholeWord = (view: string, start: number, end: number): boolean => !isWordChar(view, start - 1) && !isWordChar(view, end);
+
 function exactHits(view: string, matcher: Matcher, budget: Budget): Hit[] {
   const hits: Hit[] = [];
-  for (const { pattern, candidate, bare, whole } of matcher.patterns) {
+  for (const { pattern, candidate, bare, wholeWord, whole } of matcher.patterns) {
     budget.spend(view.length);
     for (let at = view.indexOf(pattern); at !== -1; at = view.indexOf(pattern, at + 1)) {
       budget.spend(1);
       const end = at + pattern.length + (whole ? restOfValue(view, at + pattern.length, pattern.length, whole, budget) : 0);
       const wrapped = withWrapper(view, at, end);
       if (wrapped) hits.push({ ...wrapped, candidate });
-      else if (bare) hits.push({ start: at, end, candidate });
+      else if (bare && (!wholeWord || isWholeWord(view, at, end))) hits.push({ start: at, end, candidate });
     }
   }
   return hits;
