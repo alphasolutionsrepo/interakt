@@ -322,6 +322,10 @@ export const summarizeAPIRequestSchema = z.object({
     .string()
     .max(LANGUAGE_TAG_MAX_LENGTH)
     .refine(isLanguageTag, 'Must be a language tag such as "da", "nb" or "de-DE"')
+    .meta({
+      description: "Language of the page the visitor is on, as a BCP 47 tag. The summary is written in that language. Without it, the summary follows the language of the indexes the results came from, or else the results' own language.",
+      example: 'da',
+    })
     .optional(),
 });
 

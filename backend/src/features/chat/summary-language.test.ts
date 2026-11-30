@@ -21,6 +21,7 @@ vi.mock('@/features/telemetry', () => ({
   withSpan: (_opts: unknown, fn: (s: unknown) => Promise<unknown>) => fn({ setAttribute: () => {} }),
 }));
 
+import { ES_LANGUAGES } from '@/features/search/providers/elasticsearch/elasticsearch.constants';
 import { resolveSummaryLanguage, summaryLanguageLine } from './summary-language';
 import { createSummaryStream } from './summary-stream';
 
@@ -121,7 +122,9 @@ describe('the language line in the summary prompt', () => {
 
 describe('resolveSummaryLanguage', () => {
   it('labels an index language with the name the admin sees', () => {
-    expect(resolveSummaryLanguage({ results: [result('i1')], indexes: [index('i1', 'norwegian')] })).toBe('Norwegian');
+    expect(resolveSummaryLanguage({ results: [result('i1')], indexes: [index('i1', 'norwegian')] })).toBe(
+      ES_LANGUAGES.find((l) => l.value === 'norwegian')?.label,
+    );
   });
 
   it('is null for an invalid tag the schema let through', () => {
