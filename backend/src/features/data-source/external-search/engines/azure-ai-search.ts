@@ -199,22 +199,20 @@ export async function readAzureKeyField(config: AzureConfig): Promise<string | u
 }
 
 /**
- * GET {endpoint}/indexes/{indexName}/docs('{key}'): the document with that key.
- * Normalized to { found: false } when the index has no such document.
- */
-/** Azure's words for a document key that can't be one ("Invalid document key: ..."), not for the caller's API key */
-/**
- * Lookup Document's 404. Azure's REST reference for it (learn.microsoft.com/en-us/rest/api/searchservice/documents/get,
- * read 30 Nov 2026) lists only 200 and "ErrorResponse" for other statuses and does not say what a 404 body holds,
- * so this is unverified against the service: a missing document is a 404 with no particular message, and a missing
- * index is a 404 whose message names the configured index (\"The index 'x' for service 'y' was not found\"). Only a
- * "not found" message naming the configured index in quotes is the source failing; a key that merely contains
- * the word "index" is a missing document.
+ * Lookup Document's 404, checked against the service on 30 Nov 2026: a missing document is a 404
+ * with an empty body; a missing index is a 404 whose message names it ("The index 'x' for service
+ * 'y' was not found."). Only a "not found" message naming the configured index in quotes is the
+ * source failing; a key that merely contains the word "index" is a missing document.
  */
 const namesConfiguredIndex = (message: string, indexName: string) => /not found/i.test(message) && message.includes(`'${indexName}'`);
 
+/** Azure's words for a document key that can't be one ("Invalid document key: ..."), not for the caller's API key */
 const isInvalidDocumentKey = (message: string) => /invalid|malformed|can only contain/i.test(message) && /(?<!api[- ])\bkey\b/i.test(message);
 
+/**
+ * GET {endpoint}/indexes/{indexName}/docs('{key}'): the document with that key.
+ * Normalized to { found: false } when the index has no such document.
+ */
 export async function callAzureGetDocument(
   config: AzureConfig,
   key: string,

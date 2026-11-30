@@ -308,7 +308,7 @@ describe('the fetch tool', () => {
     });
     expect(result.structuredContent.text).toContain('How to charge without a cable.');
     expect(JSON.stringify(result)).not.toContain('SECRET-NOTE');
-    expect(engines.requests.some((r) => r.method === 'GET' && r.host === 'es.example.test' && r.path === '/articles/_doc/a1')).toBe(true);
+    expect(engines.requests.some((r) => r.method === 'POST' && r.host === 'es.example.test' && r.path === '/articles/_search' && JSON.stringify(r.body).includes('"ids":{"values":["a1"]}'))).toBe(true);
   });
 
   it('gets a document of an external Azure AI Search index by its key', async () => {

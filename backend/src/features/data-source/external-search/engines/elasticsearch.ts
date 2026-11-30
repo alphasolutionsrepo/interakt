@@ -241,29 +241,20 @@ export async function callElasticsearchSearch(
 // ============================================================================
 
 /**
- * GET {endpoint}/{indexName}/_doc/{id}: the document with that _id.
- * Normalized to { found: false } when the index has no such document.
+ * The document with that _id, found by a search on its id ({ ids } query), so it works on
+ * whatever the source searches: one index, an alias over several or an index pattern
+ * (GET /_doc/{id} refuses an alias over several indexes and finds nothing by a pattern).
+ * Normalized to { found: false } when nothing has that id; a missing index or a refused
+ * request is the source failing.
  */
 export async function callElasticsearchGetDocument(
   config: ElasticsearchConfig,
   id: string,
 ): Promise<OperationResult> {
-  // encodeURIComponent leaves "." and ".." alone, and they would address the index or its parent
-  if (id === '' || id === '.' || id === '..') return { success: true, data: { found: false } };
-  const endpoint = config.endpoint.replace(/\/$/, '');
-  let body: { found?: boolean } | undefined;
-  const res = await callEngine<{ _id?: string; found?: boolean; _source?: Record<string, unknown> }>(
-    'Elasticsearch',
-    `${endpoint}/${config.indexName}/_doc/${encodeURIComponent(id)}`,
-    { method: 'GET', headers: buildHeaders(config) },
-    (json) => {
-      body = json as { found?: boolean } | undefined;
-      return esReason(json);
-    },
-  );
-  // Only Elasticsearch's own "no such document" ({ found: false }) is not found: a missing index,
-  // a refused request or a wrong key is the source failing
-  if (res.error) return res.error.status === 404 && body?.found === false ? { success: true, data: { found: false } } : res.error;
-  if (res.json.found === false) return { success: true, data: { found: false } };
-  return { success: true, data: { found: true, id: String(res.json._id ?? id), data: res.json._source ?? {} } };
+  if (id === '') return { success: true, data: { found: false } };
+  const res = await esRequest<ElasticsearchSearchResponse>(config, '/_search', { query: { ids: { values: [id] } }, size: 1 });
+  if (res.error) return res.error;
+  const hit = res.json?.hits?.hits?.[0];
+  if (!hit) return { success: true, data: { found: false } };
+  return { success: true, data: { found: true, id: String(hit._id ?? id), data: (hit._source ?? {}) as Record<string, unknown> } };
 }

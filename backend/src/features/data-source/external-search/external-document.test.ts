@@ -30,16 +30,15 @@ const fields = [{ name: 'sku', displayName: 'SKU', type: 'text', role: 'id' as c
 describe('Elasticsearch', () => {
   const es = connection('elasticsearch', 'https://es.test/', 'items');
 
-  it('gets the document with that _id, encoding the id in the path', async () => {
-    const fetchMock = stub(() => reply({ _id: 'a/b', found: true, _source: { name: 'Pan' } }));
+  it('finds the document by a search on its _id, so an alias over several indexes or a pattern works as search does', async () => {
+    const fetchMock = stub(() => reply({ hits: { total: { value: 1 }, hits: [{ _id: 'a/b', _index: 'items-2', _source: { name: 'Pan' } }] } }));
     expect(await getExternalDocument(elasticsearchConnector, es, 'a/b', [])).toEqual({ id: 'a/b', score: 0, source: { name: 'Pan' } });
-    expect(fetchMock.mock.calls[0][0]).toBe('https://es.test/items/_doc/a%2Fb');
+    expect(fetchMock.mock.calls[0][0]).toBe('https://es.test/items/_search');
+    expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual({ query: { ids: { values: ['a/b'] } }, size: 1 });
   });
 
-  it('answers null for a document the index does not have (404, or found false)', async () => {
-    stub(() => reply({ _id: 'x', found: false }, 404));
-    expect(await getExternalDocument(elasticsearchConnector, es, 'x', [])).toBeNull();
-    stub(() => reply({ _id: 'x', found: false }));
+  it('answers null when no document has that _id', async () => {
+    stub(() => reply({ hits: { total: { value: 0 }, hits: [] } }));
     expect(await getExternalDocument(elasticsearchConnector, es, 'x', [])).toBeNull();
   });
 
@@ -61,8 +60,9 @@ describe('Elasticsearch failures that are not "no such document"', () => {
     await expect(getExternalDocument(elasticsearchConnector, es, 'x', [])).rejects.toThrow(new RegExp(`HTTP ${status}`));
   });
 
-  it.each(['', '.', '..'])('does not ask the engine for the id %j (it would address the index, not a document)', async (id) => {
-    const fetchMock = stub(() => reply({ found: true, _source: {} }));
+  it('does not ask the engine for an empty id', async () => {
+    const id = '';
+    const fetchMock = stub(() => reply({ hits: { hits: [{ _id: '', _source: {} }] } }));
     expect(await getExternalDocument(elasticsearchConnector, es, id, [])).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
   });

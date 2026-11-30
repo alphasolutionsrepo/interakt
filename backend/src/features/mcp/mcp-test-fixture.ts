@@ -154,10 +154,10 @@ export function stubEngines(behaviour: { azureGetStatus?: number; azureDefinitio
       // Elasticsearch: search and get by _id
       case 'es.example.test':
       case 'other-es.example.test': {
-        const doc = /\/_doc\/([^/?]+)/.exec(target.pathname)?.[1];
-        if (doc) {
-          const found = target.host === 'es.example.test' ? byId(decodeURIComponent(doc)) : undefined;
-          return found ? json({ _id: found.id, found: true, _source: { ...found, id: undefined } }) : json({ _id: doc, found: false }, 404);
+        const ids = (body as { query?: { ids?: { values?: string[] } } } | undefined)?.query?.ids?.values;
+        if (ids) {
+          const found = target.host === 'es.example.test' ? byId(ids[0]) : undefined;
+          return json({ took: 1, hits: { total: { value: found ? 1 : 0 }, hits: found ? [{ _id: found.id, _score: 1, _source: { ...found, id: undefined } }] : [] } });
         }
         return json({ took: 1, hits: { total: { value: ARTICLES.length }, hits: ARTICLES.map((a) => ({ _id: a.id, _score: 1, _source: { ...a, id: undefined } })) } });
       }
