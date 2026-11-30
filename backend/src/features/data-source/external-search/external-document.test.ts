@@ -86,6 +86,15 @@ describe('Azure AI Search', () => {
     }
   });
 
+  it('fails when a 404 says the index is missing, and answers null when it is the document', async () => {
+    stub(() => reply({ error: { message: "The index 'items' for service 'acme' was not found." } }, 404));
+    await expect(getExternalDocument(azureAISearchConnector, azure, 'a', [])).rejects.toThrow(/HTTP 404/);
+    stub(() => reply({ error: { message: 'Document not found.' } }, 404));
+    expect(await getExternalDocument(azureAISearchConnector, azure, 'a', [])).toBeNull();
+    stub(() => new Response('', { status: 404 }));
+    expect(await getExternalDocument(azureAISearchConnector, azure, 'a', [])).toBeNull();
+  });
+
   it('answers null for a key the index does not have', async () => {
     stub(() => reply({ error: { message: 'not found' } }, 404));
     expect(await getExternalDocument(azureAISearchConnector, azure, 'x', [])).toBeNull();
@@ -102,6 +111,11 @@ describe('an engine without get-by-id (Sitecore Search)', () => {
     const hit = await getExternalDocument(sitecoreSearchConnector, sitecore, 'p1', fields);
     expect(hit?.source).toEqual({ sku: 'p1', name: 'Pan' });
     expect(JSON.stringify(JSON.parse(fetchMock.mock.calls[0][1]!.body as string).widget.items[0].search.filter)).toContain('"name":"sku","value":"p1"');
+  });
+
+  it('rejects when the source fails (HTTP error), which is not "no such document"', async () => {
+    stub(() => reply({ error: 'down' }, 503));
+    await expect(getExternalDocument(sitecoreSearchConnector, sitecore, 'p1', fields)).rejects.toThrow(/HTTP 503/);
   });
 
   it('answers null when nothing has that id', async () => {

@@ -171,6 +171,9 @@ export async function callAzureAISearch(
  * Normalized to { found: false } when the index has no such document.
  */
 /** Azure's words for a document key that can't be one ("Invalid document key: ..."), not for the caller's API key */
+/** A 404 about the index ("The index 'x' was not found") is the source failing; one about the document is not */
+const namesIndex = (message: string) => /\bindex\b/i.test(message);
+
 const isInvalidDocumentKey = (message: string) => /invalid|malformed|can only contain/i.test(message) && /(?<!api[- ])\bkey\b/i.test(message);
 
 export async function callAzureGetDocument(
@@ -181,9 +184,9 @@ export async function callAzureGetDocument(
   // A quote in a key is doubled inside the quoted literal
   const url = `${endpoint}/indexes/${config.indexName}/docs('${encodeURIComponent(key.replace(/'/g, "''"))}')?api-version=${AZURE_API_VERSION}`;
   const called = await azureRequest(config, url, { method: 'GET' });
-  // A missing key (404), and a key Azure says is malformed (400 naming the key), are keys no document has;
+  // A missing document (404 that doesn't name the index), and a key Azure says is malformed (400 naming the key), are keys no document has;
   // any other refusal (a wrong API key, a bad request) is the source failing
-  if (called.error?.status === 404 || (called.error?.status === 400 && isInvalidDocumentKey(called.error.error ?? ''))) return { success: true, data: { found: false } };
+  if ((called.error?.status === 404 && !namesIndex(called.error.error ?? '')) || (called.error?.status === 400 && isInvalidDocumentKey(called.error.error ?? ''))) return { success: true, data: { found: false } };
   if (called.error) return called.error;
   const { '@odata.context': _context, ...fields } = called.json as Record<string, unknown>;
   return { success: true, data: { found: true, id: key, data: fields } };

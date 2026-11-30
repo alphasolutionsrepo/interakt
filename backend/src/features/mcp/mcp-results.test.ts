@@ -54,6 +54,32 @@ describe('a document', () => {
     expect(shaped.id).toBe(`index:${SOURCE}:d1`);
   });
 
+  it('leaves vectors out of metadata (by name, or as a long list of numbers) and bounds what is left', () => {
+    const shaped = shapeDocument(doc({
+      title: 'Pan',
+      embedding: Array.from({ length: 1536 }, () => 0.1),
+      contentVector: [0.1, 0.2],
+      scores: Array.from({ length: 1536 }, (_, i) => i / 1000),
+      sizes: [1, 2, 3],
+      huge: { a: { b: { c: { d: { e: 'too deep' } } } }, long: 'y'.repeat(50_000), many: Array.from({ length: 500 }, (_, i) => `item ${i}`) },
+      price: 12,
+    }), undefined);
+    expect(shaped.metadata).not.toHaveProperty('embedding');
+    expect(shaped.metadata).not.toHaveProperty('contentVector');
+    expect(shaped.metadata).not.toHaveProperty('scores');
+    expect(shaped.metadata).toMatchObject({ sizes: [1, 2, 3], price: 12 });
+    const huge = shaped.metadata.huge as { a: { b: { c: Record<string, unknown> } }; long: string; many: unknown[] };
+    expect(huge.long.length).toBeLessThanOrEqual(2_000);
+    expect(huge.many).toHaveLength(50);
+    expect(huge.a.b.c).toEqual({});
+    expect(JSON.stringify(shaped.metadata).length).toBeLessThanOrEqual(20_000);
+  });
+
+  it('keeps the whole of metadata within the total, leaving later fields out', () => {
+    const fields = Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`f${i}`, { text: 'z'.repeat(1_900) }]));
+    expect(JSON.stringify(shapeDocument(doc(fields), undefined).metadata).length).toBeLessThanOrEqual(20_000);
+  });
+
   it('cuts the text at the limit', () => {
     expect(shapeDocument(doc({ body: 'x'.repeat(100_000) }), undefined).text.length).toBeLessThanOrEqual(MAX_DOCUMENT_TEXT_CHARS);
   });

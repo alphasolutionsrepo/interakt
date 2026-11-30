@@ -17,6 +17,14 @@ import type { HitOrigin } from '@/features/search-experience/experience-search';
 /** A fetched document's text is cut here, so one document can't fill an AI app's context. */
 export const MAX_DOCUMENT_TEXT_CHARS = 20_000;
 const SNIPPET_CHARS = 300;
+/** Metadata limits: a value's text, the whole of it, how deep and how wide a nested value goes. */
+const MAX_METADATA_VALUE_CHARS = 2_000;
+const MAX_METADATA_CHARS = 20_000;
+const MAX_DEPTH = 4;
+const MAX_ENTRIES = 50;
+/** A list of numbers longer than this is a vector (an embedding), not data an AI app reads. */
+const MAX_NUMBER_LIST = 32;
+const VECTOR_NAME = /embedding|vector/i;
 
 export interface McpSearchHit {
   id: string;
@@ -85,6 +93,27 @@ function titleOf(source: Source, fields: SearchExperienceDisplayField[], fallbac
     || fallback;
 }
 
+/**
+ * A metadata value for an AI app: vectors and embeddings left out (by name, or as a long list of
+ * numbers), text cut, nesting and lists bounded. undefined means leave the field out.
+ */
+function leanValue(name: string, value: unknown, depth: number): unknown {
+  if (VECTOR_NAME.test(name)) return undefined;
+  if (typeof value === 'string') return cut(value, MAX_METADATA_VALUE_CHARS);
+  if (Array.isArray(value)) {
+    if (value.length > MAX_NUMBER_LIST && value.every((v) => typeof v === 'number')) return undefined;
+    if (depth >= MAX_DEPTH) return undefined;
+    return value.slice(0, MAX_ENTRIES).map((v) => leanValue(name, v, depth + 1)).filter((v) => v !== undefined);
+  }
+  if (value !== null && typeof value === 'object') {
+    if (depth >= MAX_DEPTH) return undefined;
+    return Object.fromEntries(Object.entries(value).slice(0, MAX_ENTRIES)
+      .map(([key, v]) => [key, leanValue(key, v, depth + 1)] as const)
+      .filter(([, v]) => v !== undefined));
+  }
+  return value;
+}
+
 export function shapeHit(
   hit: SearchHit,
   origin: Pick<HitOrigin, 'id' | 'kind'>,
@@ -114,11 +143,19 @@ export function shapeDocument(
   const names = [...new Set([...fields.map((f) => f.fieldName), ...Object.keys(source)])];
   const blocks: string[] = [];
   const metadata: Record<string, unknown> = {};
+  let metadataSize = 0;
   for (const name of names) {
     const value = valueAt(source, name);
     if (value === undefined || value === null || value === '') continue;
     if (typeof value === 'string') blocks.push(`${labels.get(name) ?? name}: ${value.trim()}`);
-    else metadata[name] = value;
+    else {
+      const kept = leanValue(name, value, 0);
+      const size = JSON.stringify(kept ?? null).length;
+      // Past the total, later fields are left out: a large document can't fill the tool result
+      if (kept === undefined || metadataSize + size > MAX_METADATA_CHARS) continue;
+      metadata[name] = kept;
+      metadataSize += size;
+    }
   }
 
   return {

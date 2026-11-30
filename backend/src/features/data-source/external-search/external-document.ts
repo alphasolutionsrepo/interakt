@@ -42,10 +42,13 @@ export async function findDocumentByField(
   field: string,
   documentId: string,
   fields: DataSourceField[],
+  /** 'ignore' (Find Record): a failed search finds nothing, and the lookup tries something else. 'throw': a failing source is a failure. */
+  onFailure: 'ignore' | 'throw' = 'ignore',
 ): Promise<ExternalSearchHit | undefined> {
   const result = await connector
     .search(connection, { query: '*', offset: 0, limit: 1, filters: [{ field, operator: 'eq', value: documentId }] }, fields)
     .catch((error: unknown) => {
+      if (onFailure === 'throw') throw error;
       logger.info('External lookup by id failed — falling back to search', {
         dataSourceId: connection.dataSourceId,
         field,
@@ -71,7 +74,8 @@ export async function getExternalDocument(
   const { documentIdField } = connector.capabilities;
   const idField = resolveIdField(fields);
   for (const field of documentIdField && documentIdField !== idField ? [idField, documentIdField] : [idField]) {
-    const hit = await findDocumentByField(connector, connection, field, documentId, fields);
+    // A source that fails is not "no such document": only a search that answers with no hit is
+    const hit = await findDocumentByField(connector, connection, field, documentId, fields, 'throw');
     if (hit) return hit;
   }
   return null;

@@ -368,6 +368,7 @@ describe('fetch when things go wrong', () => {
       const { result } = await answerOf(res);
       expect(result.isError, slug).toBe(true);
       expect(JSON.stringify(result), slug).not.toMatch(/example\.test|down/);
+      expect(result.content[0].text, slug).not.toBe('Document not found.');
     }
   });
 
