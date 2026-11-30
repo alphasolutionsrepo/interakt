@@ -8,7 +8,7 @@
  */
 
 import type { DataSourceField } from '@/db/schema/data-sources.schema';
-import { callAzureAISearch, callAzureGetDocument } from '../engines/azure-ai-search';
+import { callAzureAISearch, callAzureGetDocument, readAzureKeyField } from '../engines/azure-ai-search';
 import { callElasticsearchGetDocument, callElasticsearchSearch } from '../engines/elasticsearch';
 import { ELASTICSEARCH_DOCUMENT_ID, translateFilters, translateSort } from '../external-query';
 import { ExternalSearchError } from '../external-search.types';
@@ -124,8 +124,12 @@ export const azureAISearchConnector: ExternalSearchConnector = {
     const sort = translateSort('azure-ai-search', request.sort, fields);
     const highlightFields = request.highlightFields?.join(',');
 
+    const azure = { endpoint: connection.endpoint, indexName: connection.indexName, apiKey: connection.apiKey };
+    // A schema saved before discovery recorded the key has none: read it from the index (once)
+    const keyField = fields?.find((f) => f.isKey)?.name ?? await readAzureKeyField(azure);
+
     const outcome = await callAzureAISearch(
-      { endpoint: connection.endpoint, indexName: connection.indexName, apiKey: connection.apiKey },
+      azure,
       {
         query: request.query,
         maxResults: request.limit,
@@ -133,7 +137,7 @@ export const azureAISearchConnector: ExternalSearchConnector = {
         includeHighlights: !!highlightFields,
         highlightFields,
         selectFields: request.selectFields,
-        keyField: fields?.find((f) => f.isKey)?.name,
+        keyField,
         filter: filters.odata,
         orderBy: sort.odataOrderBy,
         facets: request.facets?.map((f) => ({ field: f.field, size: f.size ?? 10 })),

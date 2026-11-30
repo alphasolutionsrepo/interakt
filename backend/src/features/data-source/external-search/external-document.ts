@@ -9,7 +9,7 @@
 
 import 'server-only';
 
-import type { ExternalConnection, ExternalSearchConnector, ExternalSearchHit } from './external-search.types';
+import { ExternalSearchError, type ExternalConnection, type ExternalSearchConnector, type ExternalSearchHit } from './external-search.types';
 
 import type { DataSourceField } from '@/db/schema/data-sources.schema';
 import { createLogger } from '@/shared/logger/logger';
@@ -48,7 +48,19 @@ export async function findDocumentByField(
   const result = await connector
     .search(connection, { query: '*', offset: 0, limit: 1, filters: [{ field, operator: 'eq', value: documentId }] }, fields)
     .catch((error: unknown) => {
-      if (onFailure === 'throw') throw error;
+      if (onFailure === 'throw') {
+        // An engine that answers 400 refused the filter itself (an id attribute it cannot filter on, or a value of the wrong type):
+        // say so, rather than a generic failure of a source that may be perfectly healthy
+        if (error instanceof ExternalSearchError && error.status === 400) {
+          throw new ExternalSearchError(
+            error.provider,
+            `${error.provider} cannot fetch a document by id: it refused the filter on '${field}' (${error.message})`,
+            400,
+            error.fixedFilters,
+          );
+        }
+        throw error;
+      }
       logger.info('External lookup by id failed — falling back to search', {
         dataSourceId: connection.dataSourceId,
         field,

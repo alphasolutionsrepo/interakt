@@ -77,6 +77,8 @@ export interface ExternalSearchHit {
   score: number;
   source: Record<string, unknown>;
   highlights?: Record<string, string[]>;
+  /** false when the id is only a stand-in (such as the hit's position) that no document is fetched by */
+  fetchable?: false;
 }
 
 export interface ExternalFacet {

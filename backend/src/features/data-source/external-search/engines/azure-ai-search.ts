@@ -171,6 +171,34 @@ export async function callAzureAISearch(
 }
 
 /**
+ * Key fields by index. An index's key never changes, so a name that was read is kept; an index whose
+ * definition could not be read (a key that may only query) is not asked again for a few minutes.
+ */
+const keyFields = new Map<string, { name?: string; retryAt: number }>();
+const KEY_FIELD_RETRY_MS = 5 * 60_000;
+
+/** Forget the key fields read so far (tests). */
+export function forgetAzureKeyFields(): void {
+  keyFields.clear();
+}
+
+/**
+ * The name of the index's key field, read from the index definition (GET /indexes/{name}), for a
+ * schema saved before discovery recorded it. undefined when it can't be read.
+ */
+export async function readAzureKeyField(config: AzureConfig): Promise<string | undefined> {
+  const endpoint = config.endpoint.replace(/\/$/, '');
+  const cacheKey = `${endpoint}/${config.indexName}`;
+  const known = keyFields.get(cacheKey);
+  if (known && (known.name || known.retryAt > Date.now())) return known.name;
+  const called = await azureRequest(config, `${endpoint}/indexes/${config.indexName}?api-version=${AZURE_API_VERSION}`, { method: 'GET' }).catch(() => undefined);
+  const fields = (called?.json as { fields?: Array<{ name?: string; key?: boolean }> } | undefined)?.fields;
+  const name = Array.isArray(fields) ? fields.find((f) => f?.key === true)?.name : undefined;
+  keyFields.set(cacheKey, { name, retryAt: Date.now() + KEY_FIELD_RETRY_MS });
+  return name;
+}
+
+/**
  * GET {endpoint}/indexes/{indexName}/docs('{key}'): the document with that key.
  * Normalized to { found: false } when the index has no such document.
  */

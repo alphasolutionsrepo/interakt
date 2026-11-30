@@ -124,9 +124,10 @@ export function shapeHit(
 ): McpSearchHit {
   const fields = displayFields(config);
   const link = firstText(hit.source, fields, 'link');
+  const fetchable = hit.id !== '' && hit.fetchable !== false;
   return {
-    id: hit.id ? encodeDocumentId(origin, hit.id) : null,
-    fetchable: hit.id !== '',
+    id: fetchable ? encodeDocumentId(origin, hit.id) : null,
+    fetchable,
     title: titleOf(hit.source, fields, hit.id),
     url: link ? safeUrl(link) : null,
     snippet: cut(firstText(hit.source, fields, 'description', 'subtitle', 'secondary'), SNIPPET_CHARS),

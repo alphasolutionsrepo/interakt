@@ -125,6 +125,18 @@ describe('an engine without get-by-id (Sitecore Search)', () => {
     await expect(getExternalDocument(sitecoreSearchConnector, sitecore, 'p1', fields)).rejects.toThrow(/HTTP 503/);
   });
 
+  it('says the source cannot fetch by id when the engine refuses the id filter (HTTP 400), naming the field', async () => {
+    stub(() => reply({ error: 'bad filter' }, 400));
+    const failed = await getExternalDocument(sitecoreSearchConnector, sitecore, 'p1', fields).catch((e: unknown) => e);
+    expect(failed).toMatchObject({ name: 'ExternalSearchError', provider: 'Sitecore Search', status: 400 });
+    expect((failed as Error).message).toMatch(/cannot fetch a document by id: .*refused .*'sku'/);
+  });
+
+  it('keeps other failures (HTTP 503, 401) as they are', async () => {
+    stub(() => reply({ error: 'x' }, 401));
+    await expect(getExternalDocument(sitecoreSearchConnector, sitecore, 'p1', fields)).rejects.toThrow(/check the API key/);
+  });
+
   it('answers null when nothing has that id', async () => {
     stub(() => answer([]));
     expect(await getExternalDocument(sitecoreSearchConnector, sitecore, 'nope', fields)).toBeNull();

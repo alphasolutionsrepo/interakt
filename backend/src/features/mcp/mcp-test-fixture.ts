@@ -136,7 +136,7 @@ export const wentTo = (call: EngineCalls['requests'][number], ...hosts: string[]
  * fetch, for the end-to-end test's own server. `behaviour.azureGetStatus` makes Azure answer a
  * get-by-key with that status; `behaviour.down` makes every engine (or the listed hosts) answer 503.
  */
-export function stubEngines(behaviour: { azureGetStatus?: number; down?: boolean | string[] } = {}): EngineCalls {
+export function stubEngines(behaviour: { azureGetStatus?: number; azureDefinitionStatus?: number; down?: boolean | string[] } = {}): EngineCalls {
   const calls: EngineCalls = { requests: [] };
   const realFetch = globalThis.fetch;
   const byId = (id: string) => ARTICLES.find((a) => a.id === id);
@@ -167,6 +167,7 @@ export function stubEngines(behaviour: { azureGetStatus?: number; down?: boolean
         const keyName = target.host === 'azure.example.test' ? 'id' : 'sku';
         const shaped = (a: (typeof ARTICLES)[number]) => { const { id, ...rest } = a; return keyName === 'id' ? a : { sku: id, ...rest }; };
         if (/^\/indexes\/[^/]+$/.test(target.pathname)) {
+          if (behaviour.azureDefinitionStatus) return json({ error: { message: 'Forbidden' } }, behaviour.azureDefinitionStatus);
           return json({ name: 'articles', fields: [{ name: keyName, type: 'Edm.String', key: true }, { name: 'title', type: 'Edm.String' }] });
         }
         const key = /\/docs\('([^']*)'\)/.exec(target.pathname)?.[1];

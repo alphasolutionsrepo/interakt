@@ -406,11 +406,13 @@ export function mapSitecoreResponse(body: unknown, rfkId: string, offset: number
     throw new Error(`Sitecore Search response has no widget '${rfkId}'`);
   }
 
-  const hits: ExternalSearchHit[] = (widget.content ?? []).map((item, i) => ({
-    id: String(item.id ?? `${offset + i}`),
-    score: 1 / (offset + i + 1),
-    source: item,
-  }));
+  // An item with no id attribute keeps its position as id, so result lists stay keyed, but is
+  // marked: no document can be fetched by a position
+  const hits: ExternalSearchHit[] = (widget.content ?? []).map((item, i) => (
+    item.id === undefined || item.id === null
+      ? { id: `${offset + i}`, score: 1 / (offset + i + 1), source: item, fetchable: false }
+      : { id: String(item.id), score: 1 / (offset + i + 1), source: item }
+  ));
 
   const facets = widget.facet?.length
     ? widget.facet.map((f) => ({

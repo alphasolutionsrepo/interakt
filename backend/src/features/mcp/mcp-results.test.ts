@@ -17,6 +17,11 @@ const config: SearchExperienceDisplayConfig = {
 };
 
 describe('a search hit', () => {
+  it('gives no id to a hit whose id is only a stand-in the source marked not fetchable', () => {
+    const hit = { id: '21', score: 1, source: { name: 'No id' }, fetchable: false as const };
+    expect(shapeHit(hit, origin, config)).toMatchObject({ id: null, fetchable: false });
+  });
+
   it('takes title, link and snippet from the display field roles, a dotted field name reaching into the document', () => {
     const hit = { id: 'd1', score: 1, source: { name: 'Pan', page: { url: 'https://shop.test/pan' }, subtitle: 'Non-stick' } };
     expect(shapeHit(hit, origin, config)).toEqual({ id: `index:${SOURCE}:d1`, fetchable: true, title: 'Pan', url: 'https://shop.test/pan', snippet: 'Non-stick' });

@@ -24,7 +24,7 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-/** The JSON body of the single search request the caller made (Azure also reads the index's key field once, with a GET). */
+/** The JSON body of the single search request the caller made (the POSTs: callAzureAISearch makes no other request). */
 function sentBody(): Record<string, unknown> {
   const searches = fetchMock.mock.calls.filter(([, init]) => init.method === 'POST');
   expect(searches).toHaveLength(1);

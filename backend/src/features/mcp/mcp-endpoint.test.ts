@@ -46,6 +46,7 @@ import { DISPLAY_CONFIG_WITH_HIDDEN_DESCRIPTION, seedExperience, seedSources, st
 import { GET as getDocumentRest } from '@/app/api/v1/documents/[documentId]/route';
 import { POST } from '@/app/api/v1/mcp/[slug]/route';
 import { searchExperiences } from '@/db/schema';
+import { forgetAzureKeyFields } from '@/features/data-source/external-search/engines/azure-ai-search';
 import * as service from '@/features/search-experience/search-experience.service';
 import { rateLimiter } from '@/shared/api/rate-limit';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
@@ -78,6 +79,7 @@ afterAll(() => testDb.close());
 
 beforeEach(() => {
   engines = stubEngines();
+  forgetAzureKeyFields();
   featureSwitchesStub.reset();
   tracked.searches = [];
   managed.get.mockReset();
@@ -413,8 +415,20 @@ describe('fetch when things go wrong', () => {
   });
 });
 
+describe('a source whose schema was saved before keys were recorded', () => {
+  it('reads the key from the index once, so every hit has an id that fetch finds', async () => {
+    const { result } = await answerOf(await rpc('azurenokey', toolCall('search', { query: 'charging' })));
+    const hit = result.structuredContent.results[0];
+    expect(hit.id).toBe(`external:${sources.azureNoKey}:a1`);
+    expect(hit.fetchable).toBe(true);
+    const doc = (await answerOf(await rpc('azurenokey', toolCall('fetch', { id: hit.id })))).result;
+    expect(doc.structuredContent).toMatchObject({ title: 'Wireless charging' });
+  });
+});
+
 describe('a source whose hits have no usable id', () => {
   it('returns each hit without an id, says it cannot be fetched, and logs the source once', async () => {
+    engines = stubEngines({ azureDefinitionStatus: 403 });
     for (let i = 0; i < 2; i++) {
       const { result } = await answerOf(await rpc('azurenokey', toolCall('search', { query: 'charging' })));
       const { results, note } = result.structuredContent;
