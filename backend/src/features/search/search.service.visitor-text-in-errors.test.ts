@@ -148,6 +148,16 @@ describe('controls', () => {
     expect(stored()).not.toContain('content_redacted');
   });
 
+  it('at full telemetry the API log of the error the search threw keeps the exact text, unmarked', async () => {
+    engineSearch.mockRejectedValue(new Error(PARSE_ERROR));
+    const error = await searchById('idx', { query: QUERY }, { experienceId: 'exp-full' }).catch((e) => e);
+    await provider.forceFlush();
+    logs.length = 0;
+    describeError(error, 500, { operation: 'searchByName' });
+    expect(loggedText()).toContain('48213');
+    expect(logs.every((l) => l.context.contentRedacted === undefined)).toBe(true);
+  });
+
   it('at full telemetry the trace and the log keep the engine message as written', async () => {
     engineSearch.mockRejectedValue(new Error(PARSE_ERROR));
     await failedSearch('exp-full');

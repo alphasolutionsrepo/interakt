@@ -17,6 +17,7 @@ vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-r
 import { clearAllTelemetryOverrides, initializeTelemetryConfig, setExperienceTelemetryOverride } from '@/features/telemetry/telemetry.config';
 import { attachVisitorInputs } from '@/features/telemetry/redact-visitor-text';
 import { describeError } from '@/shared/api/response';
+import { AppError } from '@/shared/errors/app-error';
 
 import { SearchError } from './search.types';
 
@@ -24,7 +25,7 @@ const loggedText = () => JSON.stringify(logs, (_k, v) => (v instanceof Error ? {
 
 const loggedFields = () => logs.map((l) => l.context);
 
-beforeAll(() => { initializeTelemetryConfig().enabled = true; setExperienceTelemetryOverride('exp-full', 'full'); });
+beforeAll(() => { initializeTelemetryConfig().enabled = true; setExperienceTelemetryOverride('exp-full', 'full'); setExperienceTelemetryOverride('exp-metadata', 'metadata'); });
 afterAll(() => { clearAllTelemetryOverrides(); initializeTelemetryConfig().enabled = false; });
 beforeEach(() => { logs.length = 0; });
 
@@ -63,5 +64,66 @@ describe('a failed search request, logged at metadata telemetry', () => {
     describeError(error, 400, { operation: 'searchByName', experienceId: 'exp-full' });
     expect(loggedText()).toContain('jane-doe-48213');
     expect(loggedFields()[0]).not.toHaveProperty('contentRedacted');
+  });
+});
+
+describe('the failure log of a request, by the telemetry level of the experience the search was for', () => {
+  const QUERY = 'jane.doe@example.org AND (order 48213';
+  const failure = () => {
+    const error = new SearchError(`Failed to parse query [${QUERY}]`, 'PROVIDER_ERROR', { provider: 'elasticsearch', sent: { q: QUERY, size: 10 }, reasons: [`bad [${QUERY}]`] });
+    return error;
+  };
+
+  it('metadata: details are logged with the query replaced, keeping keys and other values', () => {
+    const error = failure();
+    attachVisitorInputs(error, { query: QUERY, experienceId: 'exp-metadata' });
+    describeError(error, 500, { operation: 'searchByName' });
+    expect(loggedText()).not.toMatch(/jane|48213/i);
+    expect((logs[0].context.err as { details: unknown }).details).toEqual({ provider: 'elasticsearch', sent: { q: '[redacted:query]', size: 10 }, reasons: ['bad [redacted:query]'] });
+    expect(logs[0].context).toMatchObject({
+      contentRedacted: true,
+      redactionReason: 'telemetry level metadata',
+    });
+  });
+
+  it('metadata: the details an error answers with are logged with the query replaced', () => {
+    const error = new AppError('Search failed', { code: 'INTERNAL_ERROR', status: 500, details: { engine: 'elasticsearch', echoed: `[${QUERY}]`, took: 12 } });
+    attachVisitorInputs(error, { query: QUERY, experienceId: 'exp-metadata' });
+    describeError(error, 500, {});
+    expect(logs[0].context.details).toEqual({ engine: 'elasticsearch', echoed: '[redacted:query]', took: 12 });
+    expect(logs[0].context).toMatchObject({ contentRedacted: true });
+  });
+
+  it('metadata: a plain error with a 5xx answer is logged redacted', () => {
+    const error = new Error(`connect failed while parsing [${QUERY}]`);
+    attachVisitorInputs(error, { query: QUERY, experienceId: 'exp-metadata' });
+    describeError(error, 500, { operation: 'searchByName' });
+    expect(loggedText()).not.toMatch(/jane|48213/i);
+    expect(logs[0].context).toMatchObject({ contentRedacted: true });
+  });
+
+  it('metadata: a text failure (a string) is logged redacted, knowing the query from the scope', async () => {
+    const { runWithVisitorInputs } = await import('@/features/telemetry/redact-visitor-text');
+    await runWithVisitorInputs({ query: QUERY, experienceId: 'exp-metadata' }, async () => describeError(`Failed to parse query [${QUERY}]`, 500, { operation: 'x' }));
+    expect(logs[0].message).toBe('Failed to parse query [redacted:query]' );
+  });
+
+  it('full: the log keeps the exact text and details, unmarked, though the route passes no experience', () => {
+    const error = failure();
+    attachVisitorInputs(error, { query: QUERY, experienceId: 'exp-full' });
+    describeError(error, 500, { operation: 'searchByName' });
+    expect(loggedText()).toContain('48213');
+    expect(JSON.stringify((logs[0].context.err as { details: unknown }).details)).toContain(QUERY);
+    expect(logs[0].context).not.toHaveProperty('contentRedacted');
+  });
+
+  it('a search that fails carries its experience: the log follows its level', async () => {
+    const { runWithVisitorInputs } = await import('@/features/telemetry/redact-visitor-text');
+    const throwing = (experienceId: string) => runWithVisitorInputs({ query: QUERY, experienceId }, async () => { throw failure(); }).catch((e) => e);
+    describeError(await throwing('exp-full'), 500, {});
+    expect(loggedText()).toContain('48213');
+    logs.length = 0;
+    describeError(await throwing('exp-metadata'), 500, {});
+    expect(loggedText()).not.toMatch(/jane|48213/i);
   });
 });

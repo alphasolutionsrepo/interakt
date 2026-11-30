@@ -29,6 +29,8 @@ export interface VisitorInputs {
   /** The query text; several when work for more than one query shares a scope */
   query?: string | string[];
   filterValues?: unknown[];
+  /** The experience the work is for: its telemetry level decides whether the text may be kept */
+  experienceId?: string;
 }
 
 /**
@@ -136,6 +138,7 @@ export function mergeVisitorInputs(a: VisitorInputs | undefined, b: VisitorInput
   return {
     query: [a?.query ?? [], b?.query ?? []].flat(),
     filterValues: [...(a?.filterValues ?? []), ...(b?.filterValues ?? [])],
+    experienceId: b?.experienceId ?? a?.experienceId,
   };
 }
 
@@ -217,4 +220,23 @@ export function visitorInputsFromAttributes(attributes: Record<string, unknown>)
     } catch { /* not JSON: nothing to take from it */ }
   }
   return mergeVisitorInputs({ query }, fromTool);
+}
+
+/**
+ * A structure (an error's details) with the visitor's words replaced in every text it holds.
+ * Keys and non-text values stay. `changed` says whether anything was replaced.
+ */
+export function redactDeep(value: unknown, inputs: VisitorInputs): { value: unknown; changed: boolean } {
+  let changed = false;
+  const walk = (node: unknown, depth: number): unknown => {
+    if (typeof node === 'string') {
+      const out = redactVisitorText(node, inputs);
+      changed ||= out !== node;
+      return out;
+    }
+    if (depth > 8 || typeof node !== 'object' || node === null) return node;
+    if (Array.isArray(node)) return node.map((v) => walk(v, depth + 1));
+    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v, depth + 1)]));
+  };
+  return { value: walk(value, 0), changed };
 }

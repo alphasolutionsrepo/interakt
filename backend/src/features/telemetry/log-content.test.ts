@@ -90,7 +90,7 @@ describe('failure and reason text', () => {
   const inputs = { query: 'can I defer my exam' };
 
   it('keeps the wording and replaces the visitor text below full telemetry', () => {
-    expect(redactedForStorage(text, 'exp-metadata', { inputs })).toEqual({ text: 'Failed to parse query [redacted:query]', redacted: true });
+    expect(redactedForStorage(text, 'exp-metadata', { inputs })).toEqual({ text: 'Failed to parse query [redacted:query]', redacted: true, marker: { contentRedacted: true, redactionReason: 'telemetry level metadata' } });
     expect(redactedForStorage(text, 'exp-off', { inputs }).text).toBe('Failed to parse query [redacted:query]');
   });
 

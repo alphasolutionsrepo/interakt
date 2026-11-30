@@ -183,7 +183,8 @@ export function search(
 ): Promise<SearchResponse> {
     // What the visitor typed is known to everything below, so a failure that repeats it
     // (an engine's parse error) is recorded without it when the experience may not keep it
-    return runWithVisitorInputs(inputsOfRequest(request), () => runSearch(identifier, request, options));
+    const experienceId = options?.experienceId ?? experienceContextStore.getStore()?.experienceId;
+    return runWithVisitorInputs({ ...inputsOfRequest(request), experienceId }, () => runSearch(identifier, request, options));
 }
 
 async function runSearch(

@@ -12,7 +12,7 @@ import { currentRequestId, requestIdFor } from './request-id';
 
 import { AppError, type FieldError, INTERNAL_MESSAGE, codeForStatus } from '@/shared/errors/app-error';
 import { failureLevel, isOurFailure, toAppError } from '@/shared/errors/to-app-error';
-import { redactedError, redactedForStorage, redactionMarker } from '@/features/telemetry/log-content';
+import { redactedDetails, redactedError, redactedForStorage } from '@/features/telemetry/log-content';
 import { createLogger } from '@/shared/logger/logger';
 import { fieldErrorsFromIssues } from '@/shared/validation/validation-messages';
 import type { ZodError } from '@/shared/validation/zod';
@@ -168,8 +168,8 @@ export function describeError(
 
     if (!appError) {
         if (answer.status >= 500) {
-            const { text, redacted } = redactedForStorage(String(err), experienceId);
-            logger.error(text, undefined, { ...logContext, requestId, ...(redacted && redactionMarker(experienceId)) });
+            const { text, marker } = redactedForStorage(String(err), experienceId);
+            logger.error(text, undefined, { ...logContext, requestId, ...marker });
         }
         return answer;
     }
@@ -177,19 +177,20 @@ export function describeError(
     // An error when something on our side needs fixing; a warning when the request was wrong
     if (isOurFailure(appError, answer.status)) {
         const logged = redactedError(err instanceof Error ? err : new Error(String(err)), experienceId);
+        const details = appError.details === undefined ? undefined : redactedDetails(appError.details, experienceId, { error: err });
         logger.error('Request failed', logged.error as Error, {
             ...logContext,
             requestId,
             code: appError.code,
-            ...(appError.details !== undefined && { details: appError.details }),
-            ...(logged.redacted && redactionMarker(experienceId)),
+            ...(details && { details: details.details }),
+            ...(logged.marker ?? details?.marker),
         });
     } else {
         const said = redactedForStorage(message, experienceId, { error: err });
         const logged = redactedError(err, experienceId);
         logger.warn('Request rejected', {
             ...logContext, requestId, code: appError.code, message: said.text, err: logged.error,
-            ...((said.redacted || logged.redacted) && redactionMarker(experienceId)),
+            ...(said.marker ?? logged.marker),
         });
     }
 
