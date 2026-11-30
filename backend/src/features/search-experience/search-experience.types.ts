@@ -59,6 +59,8 @@ export interface SearchExperienceWithIndexes extends SearchExperience {
       description: string | null;
       searchType: string;
       searchProvider: string;
+      /** Text language of the index (an ES_LANGUAGES value such as 'danish' or 'standard') */
+      language: string;
       isActive: boolean;
     };
   }>;
@@ -356,6 +358,8 @@ export interface SummarizeAPIRequest {
   }>;
   totalResults?: number;
   instruction?: string;
+  /** Language tag the summary is written in, e.g. `da`, `nb`, `de-DE` */
+  language?: string;
 }
 
 /**

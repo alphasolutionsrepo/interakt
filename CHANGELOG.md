@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Summarize API: optional `language` (a tag such as `da`, `nb` or `de-DE`) sets the language the AI summary is written in (only the language part of the tag is used). Without it, the summary is written in the language of the results' index when they share one, so a keyword query over Danish pages no longer gets an English summary. An index left at English follows the language of its results.
 - Index language on Azure AI Search, as on Elasticsearch: searchable prose fields use the language's Azure analyzer (Microsoft's where one exists, such as `da.microsoft`), and changing the language flags the index for reindex. Each engine's language list includes Danish and Norwegian (Bokmål). Main database migration `0044` sets existing Azure indexes to `standard`, which is how they search today (`npm run db:migrate`); pick a language and reindex to apply one.
 - Search widget `summaryTrigger` option: `'pause'` (default) or `'button'`, which shows an AI summary button above the results.
 - `SearchDropinUI.shortcutLabel()`: the search widget's open shortcut as the visitor's keyboard shows it (`⌘K` or `Ctrl+K`), for a host's own search button.

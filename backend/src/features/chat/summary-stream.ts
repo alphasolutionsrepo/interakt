@@ -22,6 +22,7 @@ import type {
   SummarizeAPIRequest,
 } from '@/features/search-experience/search-experience.types';
 import { buildSummarySystemPrompt, formatFieldsForContext } from '@/features/chat/prompt-builder';
+import { resolveSummaryLanguage, summaryLanguageLine } from '@/features/chat/summary-language';
 import { selectFieldPassages } from '@/features/chat/summary-context';
 import { contentForLog } from '@/features/telemetry/log-content';
 
@@ -59,7 +60,8 @@ export function createSummaryStream(
     resultsForPrompt,
     validated.totalResults,
     validated.instruction,
-    summaryConfig.contextCharsPerResult
+    summaryConfig.contextCharsPerResult,
+    resolveSummaryLanguage({ requested: validated.language, results: resultsForPrompt, indexes: experience.indexes })
   );
 
   // Build messages for AI
@@ -204,7 +206,9 @@ export function buildSummaryUserPrompt(
   totalResults?: number,
   instruction?: string,
   /** Characters of each long text field to read, chosen by relevance; unset keeps a 500-character cut */
-  contextChars?: number
+  contextChars?: number,
+  /** English name of the language to answer in (see resolveSummaryLanguage); unset matches the results */
+  language: string | null = null
 ): string {
   const resultsText = results
     .map((r, i) => {
@@ -231,7 +235,9 @@ ${resultsText}`;
     prompt += `\n\nAdditional instruction: ${instruction}`;
   }
 
-  prompt += '\n\nPlease provide a helpful summary of these search results.';
+  // Last, beside the request itself: the system prompt is shared by every summary, and
+  // the language is per request
+  prompt += `\n\nPlease provide a helpful summary of these search results. ${summaryLanguageLine(language)}`;
 
   return prompt;
 }

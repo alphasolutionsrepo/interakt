@@ -36,6 +36,7 @@ const QUESTION = 'which jeans are best for a long walk in the rain on a cold win
 const experience = {
   id: 'exp-1',
   slug: 'shop',
+  indexes: [],
   aiConfig: { providerId: null, modelId: null, summary: { enabled: true, maxTokens: 500 } },
 } as never;
 const request = { query: QUESTION, results: [{ id: 'p1', index: { id: 'i', name: 'i' }, fields: { name: 'Jeans' } }] } as never;
