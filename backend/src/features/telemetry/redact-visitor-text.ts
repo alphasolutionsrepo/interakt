@@ -84,6 +84,8 @@ function flatten(values: unknown[]): string[] {
     if (Array.isArray(v)) { if (depth < MAX_REQUEST_DEPTH) v.forEach((item) => walk(item, depth + 1)); return; }
     if (typeof v === 'string') out.push(v);
     else if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') out.push(String(v));
+    // A range ({ from, to }) holds its bounds as values (its includeLower/includeUpper flags are not words)
+    else if (typeof v === 'object' && v !== null && depth < MAX_REQUEST_DEPTH) Object.values(v).filter((item) => typeof item !== 'boolean').forEach((item) => walk(item, depth + 1));
   };
   values.forEach((v) => walk(v, 0));
   return out;

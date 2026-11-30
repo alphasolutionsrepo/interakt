@@ -30,6 +30,7 @@ import { estimateChatUsage } from './utils/token-counter';
 import { AI_SERVICE_DEFAULTS } from './ai-service.validation';
 import { traceGenerateText, traceChat as traceChatSpan, traceStreamChat, traceGenerateEmbeddings } from './ai-service.tracing';
 import { ATTR } from '@/features/telemetry';
+import { redactedForStorage } from '@/features/telemetry/log-content';
 import {
     AIServiceError,
     type TextGenerationOptions,
@@ -325,7 +326,7 @@ export async function generateText(
                 durationMs,
                 success: false,
                 errorCode: err.code,
-                errorMessage: err.message,
+                errorMessage: storedErrorText(err, error, options?.experienceId),
                 userId: options?.userId,
                 sessionId: options?.sessionId,
                 feature: options?.feature,
@@ -507,7 +508,7 @@ export async function chat(
                 durationMs,
                 success: false,
                 errorCode: err.code,
-                errorMessage: err.message,
+                errorMessage: storedErrorText(err, error, options?.experienceId),
                 userId: options?.userId,
                 sessionId: options?.sessionId,
                 feature: options?.feature,
@@ -682,7 +683,7 @@ export async function* streamChat(
                 durationMs,
                 success: false,
                 errorCode: err.code,
-                errorMessage: err.message,
+                errorMessage: storedErrorText(err, error, options?.experienceId),
                 userId: options?.userId,
                 sessionId: options?.sessionId,
                 feature: options?.feature,
@@ -912,7 +913,7 @@ export async function generateEmbeddings(
                 durationMs,
                 success: false,
                 errorCode: err.code,
-                errorMessage: err.message,
+                errorMessage: storedErrorText(err, error, options?.experienceId),
                 userId: options?.userId,
                 sessionId: options?.sessionId,
                 feature: options?.feature,
@@ -945,4 +946,12 @@ export async function generateEmbedding(
 ): Promise<number[]> {
     const result = await generateEmbeddings([text], options);
     return result.embeddings[0].vector;
+}
+/**
+ * A provider's error as the usage record stores it. A model can echo the text it was sent (an
+ * embedding of the visitor's query), so below 'full' telemetry what the visitor typed (known
+ * from the search the call runs in) is replaced by its placeholder.
+ */
+function storedErrorText(err: AIServiceError, error: unknown, experienceId?: string): string {
+    return redactedForStorage(err.message, experienceId, { error }).text;
 }

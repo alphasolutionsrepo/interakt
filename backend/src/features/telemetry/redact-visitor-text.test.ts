@@ -107,6 +107,21 @@ describe('redactVisitorText', () => {
   });
 });
 
+describe('every value shape a filter clause allows', () => {
+  // string, number, boolean, null, string[], number[], and a range { from, to, includeLower, includeUpper }
+  it('collects range bounds and list members, and not the range flags', () => {
+    const inputs = inputsOfRequest({ filters: [
+      { field: 'd', operator: 'range', value: { from: '2024-01-15', to: 'zulu-9000', includeLower: true, includeUpper: false } },
+      { field: 'c', operator: 'in', value: ['alpha-77', 'beta-88'] },
+      { field: 'n', operator: 'in', value: [4421, 5532] },
+      { field: 'x', operator: 'exists', value: null },
+      { field: 'g', operator: 'and', filters: [{ field: 'p', operator: 'gte', value: 'low-1234' }] },
+    ] });
+    const msg = 'bounds 2024-01-15 to zulu-9000; in alpha-77, beta-88, 4421 and 5532; true; low-1234';
+    expect(redactVisitorText(msg, inputs)).toBe(`bounds ${V} to ${V}; in ${V}, ${V}, ${V} and ${V}; true; ${V}`);
+  });
+});
+
 describe('inputsOfRequest', () => {
   it('takes the query and every filter value, also from nested groups', () => {
     const inputs = inputsOfRequest({
