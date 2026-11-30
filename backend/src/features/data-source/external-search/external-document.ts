@@ -102,15 +102,21 @@ export async function getExternalDocument(
   const fromHit = hitIdField && fields.some((f) => f.name === hitIdField) ? hitIdField : undefined;
   const tried = [...new Set([fromHit, resolveIdField(fields), documentIdField].filter((f): f is string => Boolean(f)))];
   let anyApplied = false;
+  let refusal: unknown;
   for (const field of tried) {
-    // A source that fails is not "no such document": only a search that answers with no hit is
-    const { hit, applied } = await searchByField(connector, connection, field, documentId, fields, 'throw');
-    if (hit) return hit;
-    anyApplied ||= applied;
+    // A source that fails is not "no such document": only a search that answers with no hit is.
+    // A field whose filter the engine refuses (400) is skipped: another id field may still work
+    try {
+      const { hit, applied } = await searchByField(connector, connection, field, documentId, fields, 'throw');
+      if (hit) return hit;
+      anyApplied ||= applied;
+    } catch (error) {
+      if (!(error instanceof ExternalSearchError && error.status === 400)) throw error;
+      refusal ??= error;
+    }
   }
+  if (anyApplied) return null;
+  if (refusal) throw refusal;
   // No id filter could be applied: nothing was looked for, so this is not "no such document"
-  if (!anyApplied) {
-    throw new ExternalSearchError(connector.displayName, `${connector.displayName} cannot fetch a document by id: no id filter could be applied (tried ${tried.map((f) => `'${f}'`).join(', ')})`, 400);
-  }
-  return null;
+  throw new ExternalSearchError(connector.displayName, `${connector.displayName} cannot fetch a document by id: no id filter could be applied (tried ${tried.map((f) => `'${f}'`).join(', ')})`, 400);
 }

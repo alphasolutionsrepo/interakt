@@ -131,6 +131,18 @@ describe('an engine without get-by-id (Sitecore Search)', () => {
     expect(JSON.stringify(JSON.parse(fetchMock.mock.calls[0][1]!.body as string).widget.items[0].search.filter)).toContain('"name":"id","value":"p1"');
   });
 
+  it('answers null when one id field is refused (400) but another ran and found nothing', async () => {
+    const both = [
+      { name: 'id', displayName: 'Id', type: 'text', role: 'id' as const, isSearchable: false, isFacetable: false, isFilterable: true },
+      { name: 'num_id', displayName: 'Number id', type: 'text', role: 'id' as const, isSearchable: false, isFacetable: false, isFilterable: true },
+    ];
+    const extra = { ...sitecoreSearchConnector, capabilities: { ...sitecoreSearchConnector.capabilities, documentIdField: 'num_id' } };
+    let calls = 0;
+    stub(() => (++calls === 1 ? answer([]) : reply({ error: 'filter value not of the expected type' }, 400)));
+    expect(await getExternalDocument(extra, sitecore, 'abc', both)).toBeNull();
+    expect(calls).toBe(2);
+  });
+
   it('rejects when the source fails (HTTP error), which is not "no such document"', async () => {
     stub(() => reply({ error: 'down' }, 503));
     await expect(getExternalDocument(sitecoreSearchConnector, sitecore, 'p1', fields)).rejects.toThrow(/HTTP 503/);
