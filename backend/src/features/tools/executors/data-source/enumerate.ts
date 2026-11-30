@@ -191,6 +191,7 @@ async function enumerateFromExternalSource(
       { query: '*', offset: 0, limit: 0, facets: [{ field, size: maxValues }] },
       fields,
     );
+    if (result.learnedValueTypes) await dataSourceService.saveLearnedValueTypes(source.dataSourceId, result.learnedValueTypes);
     const buckets = result.facets?.find((f) => f.field === field)?.buckets ?? [];
     return {
       success: true,

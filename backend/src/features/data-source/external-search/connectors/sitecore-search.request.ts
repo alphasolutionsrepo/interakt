@@ -134,6 +134,54 @@ function typed(
   return converted;
 }
 
+/** Sitecore's refusal of a filter value of the wrong type. It quotes the value: "filter value '80' not of the expected type". */
+const WRONG_TYPE = /filter value '([^']*)'[^"]*not of the expected type/i;
+
+/**
+ * The field types to send again after Sitecore refused a filter value's type: the field
+ * the refused value belongs to, as the other type (text becomes number, number becomes
+ * text). Nothing when the refusal isn't about a value's type, names a value no filter
+ * has, or the value would go out unchanged (a value that can't be a number stays as is).
+ *
+ * @param refusal - Sitecore's error message
+ * @returns the types to resend with, and the ones that changed (field name → type)
+ */
+export function otherValueTypes(
+  refusal: string,
+  clauses: FilterClause[],
+  fieldTypes: SitecoreFieldTypes | undefined,
+): { fieldTypes: SitecoreFieldTypes; changed: Record<string, string> } | undefined {
+  const refused = WRONG_TYPE.exec(refusal)?.[1];
+  if (refused === undefined) return undefined;
+
+  const valuesByField = new Map<string, unknown[]>();
+  const collect = (list: FilterClause[]) => list.forEach((c) => {
+    if (c.field && c.value !== undefined && c.value !== null) {
+      valuesByField.set(c.field, [...(valuesByField.get(c.field) ?? []), ...asArray(c.value)]);
+    }
+    if (c.filters) collect(c.filters);
+  });
+  collect(clauses);
+
+  const next = new Map(fieldTypes);
+  const changed: Record<string, string> = {};
+  for (const [field, values] of valuesByField) {
+    const named = values.some((v) => (typeof v === 'string' || typeof v === 'number') && String(v) === refused);
+    if (!named) continue;
+    const known = fieldTypes?.get(field);
+    const current = known ?? (values.some((v) => typeof v === 'number') ? 'number' : 'text');
+    if (current !== 'text' && current !== 'number') continue;
+    const target = current === 'text' ? 'number' : 'text';
+    const sentAs = (v: unknown) => (known ? asFieldType(v, known) ?? v : v);
+    const converted = values.map((v) => asFieldType(v, target));
+    // A value that can't be the other type, or that goes out the same, gives nothing to try
+    if (converted.some((v) => v === undefined) || converted.every((v, i) => v === sentAs(values[i]))) continue;
+    next.set(field, target);
+    changed[field] = target;
+  }
+  return Object.keys(changed).length > 0 ? { fieldTypes: next, changed } : undefined;
+}
+
 /**
  * Translate one filter clause into a Sitecore filter.
  *

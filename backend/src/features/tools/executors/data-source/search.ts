@@ -220,6 +220,7 @@ async function executeExternalSearch(
     );
     unappliedFilters = searched.unappliedFilters;
     unappliedSort = searched.unappliedSort;
+    if (searched.learnedValueTypes) await dataSourceService.saveLearnedValueTypes(source.dataSourceId, searched.learnedValueTypes);
     const brokenDefaults = unappliedDefaults(merged.appliedDefaults, unappliedFilters);
     if (brokenDefaults.length > 0) {
       const reasons = brokenDefaults.map((u) => `${u.field}: ${u.reason}`).join('; ');

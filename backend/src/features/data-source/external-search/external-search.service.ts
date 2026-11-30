@@ -75,6 +75,7 @@ export async function searchExternalSource(
 
   const fields = (ds.schema as DataSourceSchema | null)?.fields ?? [];
   const result = await connector.search(connection, request, fields);
+  if (result.learnedValueTypes) await dataSourceService.saveLearnedValueTypes(ds.id, result.learnedValueTypes);
 
   return { dataSource: { id: ds.id, name: ds.name, fields }, result };
 }

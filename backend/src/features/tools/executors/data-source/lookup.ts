@@ -268,6 +268,7 @@ async function findByField(
       });
       return null;
     });
+  if (result?.learnedValueTypes) await dataSourceService.saveLearnedValueTypes(source.dataSourceId, result.learnedValueTypes);
   // An id filter the engine could not apply would return an arbitrary document,
   // so only trust a hit when the filter was applied.
   return result && result.unappliedFilters.length === 0 ? result.hits[0] : undefined;
