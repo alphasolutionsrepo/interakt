@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { createSearchIndexSchema } from './search-index.validation';
+import { createSearchIndexSchema, searchIndexExportSchema } from './search-index.validation';
 
 const valid = { name: 'products', displayName: 'Products', searchType: 'lexical' as const };
 
@@ -36,5 +36,37 @@ describe('createSearchIndexSchema', () => {
 
   it('refuses a bad refresh interval', () => {
     expect(createSearchIndexSchema.safeParse({ ...valid, refreshInterval: 'soon' }).success).toBe(false);
+  });
+});
+
+describe('createSearchIndexSchema language', () => {
+  it('accepts Danish and Norwegian on both engines', () => {
+    for (const searchProvider of ['elasticsearch', 'azure-ai-search'] as const) {
+      for (const language of ['danish', 'norwegian']) {
+        expect(createSearchIndexSchema.safeParse({ ...valid, searchProvider, language }).success).toBe(true);
+      }
+    }
+  });
+
+  it('refuses a language the chosen engine lacks, naming the language and the engine', () => {
+    const result = createSearchIndexSchema.safeParse({ ...valid, searchProvider: 'azure-ai-search', language: 'cjk' });
+    expect(result.success).toBe(false);
+    if (result.success) return;
+    expect(result.error.issues[0]).toMatchObject({ path: ['language'], message: "Language 'cjk' isn't available for Azure AI Search" });
+    expect(createSearchIndexSchema.safeParse({ ...valid, language: 'klingon' }).success).toBe(false);
+  });
+
+  it('takes the same language on the engine that has it', () => {
+    expect(createSearchIndexSchema.safeParse({ ...valid, searchProvider: 'elasticsearch', language: 'cjk' }).success).toBe(true);
+  });
+});
+
+describe('searchIndexExportSchema', () => {
+  const languageOf = searchIndexExportSchema.shape.searchIndex.shape.language;
+
+  it('caps the language at 50 characters, as create and update do', () => {
+    expect(languageOf.safeParse('danish').success).toBe(true);
+    expect(languageOf.safeParse('x'.repeat(50)).success).toBe(true);
+    expect(languageOf.safeParse('x'.repeat(51)).success).toBe(false);
   });
 });

@@ -86,7 +86,6 @@ export {
     FIELD_TRANSFORM_TYPES,
 
     // UI constants for edit forms
-    ES_LANGUAGES,
     REFRESH_INTERVALS,
     FIELDS_REQUIRING_REINDEX,
     getReindexFieldsForProvider,
