@@ -29,7 +29,7 @@ vi.mock('@/features/search/search.service', async (original) => ({
   searchById: managed.search,
 }));
 
-import { DISPLAY_CONFIG_WITH_HIDDEN_DESCRIPTION, seedExperience, seedSources, stubEngines, type EngineCalls } from './mcp-test-fixture';
+import { DISPLAY_CONFIG_WITH_HIDDEN_DESCRIPTION, seedExperience, seedSources, stubEngines, wentTo, type EngineCalls } from './mcp-test-fixture';
 
 import { GET as getDocumentRest } from '@/app/api/v1/documents/[documentId]/route';
 import { POST } from '@/app/api/v1/mcp/[slug]/route';
@@ -52,6 +52,8 @@ beforeAll(async () => {
   ids.azure = await seedExperience(db, { slug: 'azure', external: [sources.azure] });
   ids.sitecore = await seedExperience(db, { slug: 'sitecore', external: [sources.sitecore] });
   ids.other = await seedExperience(db, { slug: 'other', external: [sources.esOther] });
+  ids.azureSku = await seedExperience(db, { slug: 'azuresku', external: [sources.azureSku] });
+  ids.partial = await seedExperience(db, { slug: 'partial', external: [sources.es, sources.azure] });
   ids.managed = await seedExperience(db, { slug: 'managed', managed: [sources.managed] });
   ids.hidden = await seedExperience(db, { slug: 'hidden', external: [sources.es], displayConfig: DISPLAY_CONFIG_WITH_HIDDEN_DESCRIPTION });
   ids.off = await seedExperience(db, { slug: 'off', mcpAccess: 'off', external: [sources.es] });
@@ -91,6 +93,20 @@ async function answerOf(res: Response): Promise<{ result?: any; error?: { code: 
   const text = await res.text();
   const data = /^data: (.*)$/m.exec(text)?.[1] ?? text;
   return JSON.parse(data);
+}
+
+/** A request with a body of our own making (a stream with no Content-Length, a batch, text that isn't JSON) */
+async function rawRpc(slug: string, body: BodyInit | null, headers: Record<string, string> = {}, ip = '192.0.2.50') {
+  const res = await POST(
+    new NextRequest(`http://interakt.test/api/v1/mcp/${slug}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'x-forwarded-for': ip, ...headers },
+      body,
+      duplex: 'half',
+    }),
+    { params: Promise.resolve({ slug }) },
+  );
+  return new Response(await res.text(), res);
 }
 
 const toolCall = (name: string, args: unknown, id = 1) => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
@@ -178,6 +194,48 @@ describe('limits', () => {
   });
 });
 
+describe('the request body', () => {
+  beforeEach(() => rateLimiter.clear());
+
+  it('refuses a body larger than 100 KB that says so in Content-Length (413)', async () => {
+    const res = await rawRpc('es', JSON.stringify({ pad: 'x'.repeat(150_000) }));
+    expect(res.status).toBe(413);
+    expect(engines.requests).toEqual([]);
+  });
+
+  it('refuses a body sent in chunks past the cap, without ever holding it whole (413)', async () => {
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        // 64 KB a piece, for ever: only the cap stops the reader
+        sent += 64_000;
+        controller.enqueue(new TextEncoder().encode('x'.repeat(64_000)));
+      },
+    });
+    const res = await rawRpc('es', stream);
+    expect(res.status).toBe(413);
+    expect(sent).toBeLessThan(1_000_000);
+  });
+
+  it('answers text that is not JSON with a JSON-RPC parse error (400), and an empty body the same', async () => {
+    for (const body of ['{"jsonrpc":', '']) {
+      const res = await rawRpc('es', body);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+    }
+  });
+
+  it('counts each tools/call of a batch (and not the other messages in it)', async () => {
+    // 2 calls a minute for 'limited': a batch of three is over it, before anything runs
+    const calls = [1, 2, 3].map((id) => toolCall('search', { query: 'a' }, id));
+    expect((await rawRpc('limited', JSON.stringify(calls))).status).toBe(429);
+    expect(engines.requests).toEqual([]);
+    // A batch of listings is free, however long
+    const lists = [1, 2, 3, 4, 5].map((id) => ({ jsonrpc: '2.0', id, method: 'tools/list' }));
+    expect((await rawRpc('limited', JSON.stringify(lists), {}, '192.0.2.51')).status).not.toBe(429);
+  });
+});
+
 describe('the search tool', () => {
   it('returns id, title, url and snippet from the display fields, as structured content and the same JSON as text', async () => {
     const res = await rpc('es', toolCall('search', { query: 'charging' }));
@@ -235,21 +293,21 @@ describe('the fetch tool', () => {
     });
     expect(result.structuredContent.text).toContain('How to charge without a cable.');
     expect(JSON.stringify(result)).not.toContain('SECRET-NOTE');
-    expect(engines.requests.some((r) => r.method === 'GET' && r.url.includes('/articles/_doc/a1'))).toBe(true);
+    expect(engines.requests.some((r) => r.method === 'GET' && r.host === 'es.example.test' && r.path === '/articles/_doc/a1')).toBe(true);
   });
 
   it('gets a document of an external Azure AI Search index by its key', async () => {
     const result = await fetchDoc('azure', `external:${sources.azure}:a2`);
     expect(result.structuredContent).toMatchObject({ title: 'Warranty', url: 'https://docs.example.test/warranty' });
     expect(JSON.stringify(result)).not.toContain('SECRET-NOTE');
-    expect(engines.requests.some((r) => r.method === 'GET' && r.url.includes("/docs('a2')"))).toBe(true);
+    expect(engines.requests.some((r) => r.method === 'GET' && r.host === 'azure.example.test' && r.path === "/indexes/articles/docs('a2')?api-version=2024-07-01")).toBe(true);
   });
 
   it('finds a Sitecore Search document with an id filter, as that source has no get-by-id', async () => {
     const result = await fetchDoc('sitecore', `external:${sources.sitecore}:a2`);
     expect(result.structuredContent).toMatchObject({ title: 'Warranty' });
     expect(JSON.stringify(result)).not.toContain('SECRET-NOTE');
-    const sent = engines.requests.find((r) => r.url.startsWith('https://discover.example.test'))!.body as { widget: { items: Array<{ search: { filter: unknown } }> } };
+    const sent = engines.requests.find((r) => wentTo(r, 'discover.example.test'))!.body as { widget: { items: Array<{ search: { filter: unknown } }> } };
     expect(JSON.stringify(sent.widget.items[0].search.filter)).toContain('"name":"id"');
     expect(JSON.stringify(sent.widget.items[0].search.filter)).toContain('"value":"a2"');
   });
@@ -272,11 +330,76 @@ describe('the fetch tool', () => {
     const foreign = await fetchDoc('other', `external:${sources.es}:a1`);
     expect(foreign.isError).toBe(true);
     expect(JSON.stringify(foreign)).not.toContain('Wireless charging');
-    expect(engines.requests.filter((r) => r.url.startsWith('https://es.example.test'))).toEqual([]);
+    expect(engines.requests.filter((r) => wentTo(r, 'es.example.test'))).toEqual([]);
     // A source of the other kind with the same uuid is not the same source
     expect((await fetchDoc('es', `index:${sources.es}:a1`)).isError).toBe(true);
     expect((await fetchDoc('es', 'a1')).isError).toBe(true);
     expect((await fetchDoc('es', `external:${sources.es}:missing`)).isError).toBe(true);
+  });
+});
+
+describe('fetch when things go wrong', () => {
+  const fetchDoc = async (slug: string, id: string) => answerOf(await rpc(slug, toolCall('fetch', { id })));
+
+  it('treats a key Azure rejects as malformed (400) as a document that is not there, not a source failure', async () => {
+    engines = stubEngines({ azureGetStatus: 400 });
+    const res = await rpc('azure', toolCall('fetch', { id: `external:${sources.azure}:bad key` }));
+    expect(res.status).toBe(200);
+    const { result } = await answerOf(res);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe('Document not found.');
+  });
+
+  it('answers the REST route 404, not a failure, for a key Azure rejects', async () => {
+    engines = stubEngines({ azureGetStatus: 400 });
+    const [{ accessToken }] = await testDb.db.select().from(searchExperiences).where(eq(searchExperiences.id, ids.azure));
+    const res = await getDocumentRest(
+      new NextRequest('http://interakt.test/api/v1/documents/bad', { headers: { 'x-access-token': accessToken, 'x-forwarded-for': '10.8.8.8' } }),
+      { params: Promise.resolve({ documentId: 'bad' }) },
+    );
+    expect(res.status).toBe(404);
+  });
+
+  it('answers an error result, not a 500, when the source is down, and does not leak what the engine said', async () => {
+    engines = stubEngines({ down: true });
+    for (const [slug, source] of [['es', sources.es], ['azure', sources.azure], ['sitecore', sources.sitecore]] as const) {
+      const res = await rpc(slug, toolCall('fetch', { id: `external:${source}:a1` }));
+      expect(res.status, slug).toBe(200);
+      const { result } = await answerOf(res);
+      expect(result.isError, slug).toBe(true);
+      expect(JSON.stringify(result), slug).not.toMatch(/example\.test|down/);
+    }
+  });
+
+  it('finds another source\'s document when one source is down', async () => {
+    engines = stubEngines({ down: ['azure.example.test'] });
+    // The id names the Elasticsearch source: only it is asked, so the Azure outage does not matter
+    expect((await fetchDoc('partial', `external:${sources.es}:a1`)).result.isError).toBeFalsy();
+    expect((await fetchDoc('partial', `external:${sources.azure}:a1`)).result.isError).toBe(true);
+  });
+
+  it("gives every Azure search hit an id that fetch finds, from the index's own key field (an index keyed on sku)", async () => {
+    const { result } = await answerOf(await rpc('azuresku', toolCall('search', { query: 'charging' })));
+    const hit = result.structuredContent.results[0];
+    expect(hit.id).toBe(`external:${sources.azureSku}:a1`);
+    const doc = (await fetchDoc('azuresku', hit.id)).result;
+    expect(doc.isError).toBeFalsy();
+    expect(doc.structuredContent).toMatchObject({ title: 'Wireless charging' });
+  });
+});
+
+describe('partial results', () => {
+  it('flags a search as partial when one source failed and another answered', async () => {
+    engines = stubEngines({ down: ['azure.example.test'] });
+    const { result } = await answerOf(await rpc('partial', toolCall('search', { query: 'charging' })));
+    expect(result.isError).toBeFalsy();
+    expect(result.structuredContent.partial).toBe(true);
+    expect(result.structuredContent.results.length).toBeGreaterThan(0);
+  });
+
+  it('does not flag it when every source answered', async () => {
+    const { result } = await answerOf(await rpc('partial', toolCall('search', { query: 'charging' })));
+    expect(result.structuredContent.partial).toBeUndefined();
   });
 });
 

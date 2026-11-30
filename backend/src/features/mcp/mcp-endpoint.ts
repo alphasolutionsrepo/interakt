@@ -62,9 +62,41 @@ async function reachableExperience(slug: string): Promise<SearchExperienceWithIn
   return service.getSearchExperienceWithIndexes(row.id);
 }
 
-/** How many tools/call requests the body holds (a body that isn't JSON-RPC holds none: the handler refuses it). */
-async function toolCallsIn(request: NextRequest): Promise<number> {
-  const body: unknown = await request.clone().json().catch(() => undefined);
+/** The answer for a body past the cap. */
+function tooLarge(): NextResponse {
+  return NextResponse.json({ success: false, code: 'PAYLOAD_TOO_LARGE', message: 'Request too large' }, { status: 413 });
+}
+
+/** The JSON-RPC answer for a body that isn't JSON. */
+function parseError(): NextResponse {
+  return NextResponse.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, { status: 400 });
+}
+
+/**
+ * The request body as text, read in pieces and abandoned once it passes the cap, so a body sent
+ * in chunks (no Content-Length) is never held whole. null when it is too large.
+ */
+async function readCapped(request: NextRequest): Promise<string | null> {
+  if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) return null;
+  const reader = request.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+/** How many tools/call messages the body holds (a batch counts each). */
+function toolCallsIn(body: unknown): number {
   const messages = Array.isArray(body) ? body : [body];
   return messages.filter((m) => (m as { method?: unknown } | null)?.method === 'tools/call').length;
 }
@@ -81,18 +113,24 @@ export async function handleMcpRequest(request: NextRequest, slug: string): Prom
   const off = await refuseExperienceIfOff(request, experience);
   if (off) return off;
 
-  if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) {
-    return NextResponse.json({ success: false, code: 'PAYLOAD_TOO_LARGE', message: 'Request too large' }, { status: 413 });
+  // One read of the body: counted here, then handed to the SDK as it is
+  const text = await readCapped(request);
+  if (text === null) return tooLarge();
+  let body: unknown;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    return parseError();
   }
 
   const access = mcpExperienceAccess(experience);
-  for (let call = await toolCallsIn(request); call > 0; call--) {
+  for (let call = toolCallsIn(body); call > 0; call--) {
     const refused = checkPublicAccess(request, access);
     if (refused) return refused;
   }
 
   try {
-    const response = await createMcpHandler(() => createExperienceMcpServer(experience)).fetch(request);
+    const response = await createMcpHandler(() => createExperienceMcpServer(experience)).fetch(request, { parsedBody: body });
     // Answers differ per caller and per moment: nothing in between may keep one
     response.headers.set('Cache-Control', 'no-store');
     return response;

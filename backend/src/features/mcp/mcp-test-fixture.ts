@@ -103,67 +103,86 @@ export async function seedExperience(db: AppTestDb['db'], seed: ExperienceSeed):
 }
 
 /** The sources every MCP test uses: one managed index and an external source of each engine. */
-export async function seedSources(db: AppTestDb['db']): Promise<{ managed: string; es: string; esOther: string; azure: string; sitecore: string }> {
+export async function seedSources(db: AppTestDb['db']): Promise<{ managed: string; es: string; esOther: string; azure: string; azureSku: string; sitecore: string }> {
   const [managed] = await db.insert(searchIndex).values({ name: 'docs-idx', displayName: 'Docs', searchType: 'keyword', createdBy: U } as never).returning();
   return {
     managed: managed.id,
     es: await addSource(db, 'elasticsearch', 'ES docs'),
     esOther: await addSource(db, 'elasticsearch', 'Other ES', { url: 'https://other-es.example.test', indexName: 'other' }),
     azure: await addSource(db, 'azure_ai_search', 'Azure docs'),
+    azureSku: await addSource(db, 'azure_ai_search', 'Azure sku docs', { url: 'https://azure-sku.example.test', indexName: 'skus' }),
     sitecore: await addSource(db, 'sitecore_search', 'Sitecore docs'),
   };
 }
 
 export interface EngineCalls {
-  /** Every request an engine got: method, url and parsed body */
-  requests: Array<{ method: string; url: string; body?: unknown }>;
+  /** Every request an engine got: method, host, path (with query) and parsed body */
+  requests: Array<{ method: string; host: string; path: string; body?: unknown }>;
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 
+/** Whether this call went to one of these engine hosts (compared as hosts, never as text in the address) */
+export const wentTo = (call: EngineCalls['requests'][number], ...hosts: string[]) => hosts.includes(call.host);
+
 /**
- * Stub the three engines (and a second Elasticsearch) at the HTTP layer. Calls to 127.0.0.1
- * go to the real fetch, for the end-to-end test's own server.
+ * Stub the engines at the HTTP layer: Elasticsearch (two clusters), Azure AI Search (an index
+ * keyed on `id`, one keyed on `sku`) and Sitecore Search. Calls to 127.0.0.1 go to the real
+ * fetch, for the end-to-end test's own server. `behaviour.azureGetStatus` makes Azure answer a
+ * get-by-key with that status; `behaviour.down` makes every engine (or the listed hosts) answer 503.
  */
-export function stubEngines(): EngineCalls {
+export function stubEngines(behaviour: { azureGetStatus?: number; down?: boolean | string[] } = {}): EngineCalls {
   const calls: EngineCalls = { requests: [] };
   const realFetch = globalThis.fetch;
   const byId = (id: string) => ARTICLES.find((a) => a.id === id);
 
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
-    const url = String(input instanceof Request ? input.url : input);
-    if (url.startsWith('http://127.0.0.1')) return realFetch(input, init);
+    const target = new URL(input instanceof Request ? input.url : String(input));
+    if (target.hostname === '127.0.0.1') return realFetch(input, init);
     const method = init?.method ?? 'GET';
     const body = typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : undefined;
-    calls.requests.push({ method, url, body });
+    const path = target.pathname + target.search;
+    calls.requests.push({ method, host: target.host, path, body });
+    if (behaviour.down === true || (Array.isArray(behaviour.down) && behaviour.down.includes(target.host))) return json({ error: 'down' }, 503);
 
-    // Elasticsearch: search and get by _id
-    if (url.startsWith('https://es.example.test') || url.startsWith('https://other-es.example.test')) {
-      const doc = /\/_doc\/([^/?]+)/.exec(url)?.[1];
-      if (doc) {
-        const found = url.startsWith('https://es.example.test') ? byId(decodeURIComponent(doc)) : undefined;
-        return found ? json({ _id: found.id, found: true, _source: { ...found, id: undefined } }) : json({ _id: doc, found: false }, 404);
+    switch (target.host) {
+      // Elasticsearch: search and get by _id
+      case 'es.example.test':
+      case 'other-es.example.test': {
+        const doc = /\/_doc\/([^/?]+)/.exec(target.pathname)?.[1];
+        if (doc) {
+          const found = target.host === 'es.example.test' ? byId(decodeURIComponent(doc)) : undefined;
+          return found ? json({ _id: found.id, found: true, _source: { ...found, id: undefined } }) : json({ _id: doc, found: false }, 404);
+        }
+        return json({ took: 1, hits: { total: { value: ARTICLES.length }, hits: ARTICLES.map((a) => ({ _id: a.id, _score: 1, _source: { ...a, id: undefined } })) } });
       }
-      return json({ took: 1, hits: { total: { value: ARTICLES.length }, hits: ARTICLES.map((a) => ({ _id: a.id, _score: 1, _source: { ...a, id: undefined } })) } });
-    }
-    // Azure AI Search: search and get by key
-    if (url.startsWith('https://azure.example.test')) {
-      const key = /\/docs\('([^']*)'\)/.exec(url)?.[1];
-      if (key) {
-        const found = byId(decodeURIComponent(key));
-        return found ? json({ '@odata.context': 'x', ...found }) : json({ error: { message: 'not found' } }, 404);
+      // Azure AI Search: index definition, search, get by key. The `sku` index has no field named id.
+      case 'azure.example.test':
+      case 'azure-sku.example.test': {
+        const keyName = target.host === 'azure.example.test' ? 'id' : 'sku';
+        const shaped = (a: (typeof ARTICLES)[number]) => { const { id, ...rest } = a; return keyName === 'id' ? a : { sku: id, ...rest }; };
+        if (/^\/indexes\/[^/]+$/.test(target.pathname)) {
+          return json({ name: 'articles', fields: [{ name: keyName, type: 'Edm.String', key: true }, { name: 'title', type: 'Edm.String' }] });
+        }
+        const key = /\/docs\('([^']*)'\)/.exec(target.pathname)?.[1];
+        if (key !== undefined) {
+          if (behaviour.azureGetStatus) return json({ error: { message: 'Invalid document key' } }, behaviour.azureGetStatus);
+          const found = byId(decodeURIComponent(key));
+          return found ? json({ '@odata.context': 'x', ...shaped(found) }) : json({ error: { message: 'not found' } }, 404);
+        }
+        return json({ '@odata.count': ARTICLES.length, value: ARTICLES.map((a) => ({ '@search.score': 1, ...shaped(a) })) });
       }
-      return json({ '@odata.count': ARTICLES.length, value: ARTICLES.map((a) => ({ '@search.score': 1, ...a })) });
+      // Sitecore Search: only search; an id filter keeps the document with that id
+      case 'discover.example.test': {
+        const filter = (body as { widget?: { items?: Array<{ search?: { filter?: { filters?: Array<{ name?: string; value?: unknown }> } } }> } })
+          .widget?.items?.[0]?.search?.filter;
+        const wanted = filter?.filters?.find((f) => f.name === 'id')?.value;
+        const content = wanted === undefined ? ARTICLES : ARTICLES.filter((a) => a.id === wanted);
+        return json({ widgets: [{ rfk_id: 'rfk_articles', total_item: content.length, content }] });
+      }
+      default:
+        return json({ error: 'unexpected call' }, 500);
     }
-    // Sitecore Search: only search; an id filter keeps the document with that id
-    if (url.startsWith('https://discover.example.test')) {
-      const filter = (body as { widget?: { items?: Array<{ search?: { filter?: { filters?: Array<{ name?: string; value?: unknown }> } } }> } })
-        .widget?.items?.[0]?.search?.filter;
-      const wanted = filter?.filters?.find((f) => f.name === 'id')?.value;
-      const content = wanted === undefined ? ARTICLES : ARTICLES.filter((a) => a.id === wanted);
-      return json({ widgets: [{ rfk_id: 'rfk_articles', total_item: content.length, content }] });
-    }
-    return json({ error: 'unexpected call' }, 500);
   });
   return calls;
 }

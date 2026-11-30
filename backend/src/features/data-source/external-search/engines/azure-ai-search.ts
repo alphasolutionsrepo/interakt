@@ -66,6 +66,26 @@ async function azureRequest(
   );
 }
 
+const KEY_FIELD_TTL_MS = 10 * 60_000;
+const keyFields = new Map<string, { field: string | undefined; expires: number }>();
+
+/**
+ * The name of the index's key field, from its definition (read once, then kept for ten minutes;
+ * a failed read is kept for one). undefined when the definition can't be read.
+ */
+async function azureKeyField(config: AzureConfig): Promise<string | undefined> {
+  const endpoint = config.endpoint.replace(/\/$/, '');
+  const cacheKey = `${endpoint}/${config.indexName}`;
+  const cached = keyFields.get(cacheKey);
+  if (cached && cached.expires > Date.now()) return cached.field;
+
+  const called = await azureRequest(config, `${endpoint}/indexes/${config.indexName}?api-version=${AZURE_API_VERSION}`, { method: 'GET' });
+  const fields = (called.json as { fields?: Array<{ name?: string; key?: boolean }> } | undefined)?.fields;
+  const field = fields?.find((f) => f.key === true)?.name;
+  keyFields.set(cacheKey, { field, expires: Date.now() + (called.error ? 60_000 : KEY_FIELD_TTL_MS) });
+  return field;
+}
+
 export async function callAzureAISearch(
   config: AzureConfig,
   input: AzureSearchInput,
@@ -126,6 +146,7 @@ export async function callAzureAISearch(
 
   const called = await azureRequest(config, url, { method: 'POST', body: JSON.stringify(body) });
   if (called.error) return called.error;
+  const keyField = await azureKeyField(config);
   const json = called.json as {
     '@odata.count'?: number;
     '@search.facets'?: Record<string, Array<{ value: unknown; count?: number }>>;
@@ -139,9 +160,10 @@ export async function callAzureAISearch(
     data: {
       results: docs.map((doc) => {
         const { '@search.score': score, '@search.highlights': highlights, ...fields } = doc;
-        // Use the first string-valued field named 'id', 'key', or fall back to index position
+        // The index's key field, so a hit's id is the key a document is fetched by; an index whose
+        // definition can't be read falls back to a field named id or key
         const id = String(
-          fields.id ?? fields.key ?? fields.Id ?? fields.Key ?? '',
+          (keyField ? fields[keyField] : undefined) ?? fields.id ?? fields.key ?? fields.Id ?? fields.Key ?? '',
         );
         return { id, score: (score as number) ?? 0, data: fields, highlights };
       }),
@@ -174,7 +196,8 @@ export async function callAzureGetDocument(
   // A quote in a key is doubled inside the quoted literal
   const url = `${endpoint}/indexes/${config.indexName}/docs('${encodeURIComponent(key.replace(/'/g, "''"))}')?api-version=${AZURE_API_VERSION}`;
   const called = await azureRequest(config, url, { method: 'GET' });
-  if (called.error?.status === 404) return { success: true, data: { found: false } };
+  // A key Azure rejects as malformed (400) is a key no document has, as a missing one (404) is
+  if (called.error?.status === 404 || called.error?.status === 400) return { success: true, data: { found: false } };
   if (called.error) return called.error;
   const { '@odata.context': _context, ...fields } = called.json as Record<string, unknown>;
   return { success: true, data: { found: true, id: key, data: fields } };

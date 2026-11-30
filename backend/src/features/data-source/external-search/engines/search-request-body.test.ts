@@ -24,10 +24,11 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-/** The JSON body of the single request the caller made. */
+/** The JSON body of the single search request the caller made (Azure also reads the index's key field once, with a GET). */
 function sentBody(): Record<string, unknown> {
-  expect(fetchMock).toHaveBeenCalledOnce();
-  return JSON.parse(fetchMock.mock.calls[0][1].body as string);
+  const searches = fetchMock.mock.calls.filter(([, init]) => init.method === 'POST');
+  expect(searches).toHaveLength(1);
+  return JSON.parse(searches[0][1].body as string);
 }
 
 const AZURE = { endpoint: 'https://acme.search.windows.net', indexName: 'catalog', apiKey: 'k' };

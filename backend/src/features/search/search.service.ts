@@ -830,7 +830,8 @@ export async function getDocumentById(
 
         return {
             id: result.id!,
-            fields: result.source ?? {},
+            // With every field turned off for responses, a document shows as a search hit does: its id only
+            fields: context.showsNoFields ? {} : result.source ?? {},
             indexId: searchIndex.id,
             indexName: searchIndex.name,
         };
