@@ -202,6 +202,9 @@ export async function performHealthCheck(id: string): Promise<HealthCheckResult>
  *
  * @param types - field name → 'text' | 'number'
  */
+const VALUE_TYPES = new Set(['text', 'number', 'boolean']);
+const isValueType = (value: unknown): value is NonNullable<DataSourceField['valueType']> => typeof value === 'string' && VALUE_TYPES.has(value);
+
 export async function saveLearnedValueTypes(id: string, types: Record<string, string>): Promise<void> {
   try {
     // Under a row lock, so a concurrent save or an admin edit of the schema can't be lost
@@ -209,10 +212,11 @@ export async function saveLearnedValueTypes(id: string, types: Record<string, st
       if (!schema?.fields) return null;
       let changed = false;
       const fields = schema.fields.map((f) => {
-        const learned = types[f.name];
-        if (!learned || f.valueTypeLocked || f.valueType === learned) return f;
+        // Own keys and known types only: a field named "constructor" must not pick up Object's
+        const learned = Object.hasOwn(types, f.name) ? types[f.name] : undefined;
+        if (!isValueType(learned) || f.valueTypeLocked || f.valueType === learned) return f;
         changed = true;
-        return { ...f, valueType: learned as DataSourceField['valueType'], valueTypeLearned: true };
+        return { ...f, valueType: learned, valueTypeLearned: true };
       });
       return changed ? { ...schema, fields } : null;
     });
