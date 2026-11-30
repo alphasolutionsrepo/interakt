@@ -73,6 +73,7 @@ interface ExperienceSeed {
   isBuiltIn?: boolean;
   displayConfig?: object;
   rateLimitConfig?: object;
+  aiConfig?: object;
   managed?: string[];
   external?: string[];
 }
@@ -84,7 +85,7 @@ export async function seedExperience(db: AppTestDb['db'], seed: ExperienceSeed):
     slug: seed.slug,
     description: 'Help articles',
     searchConfig: { defaultPageSize: 10, maxPageSize: 50, enableFacets: false },
-    aiConfig: { enabled: false },
+    aiConfig: seed.aiConfig ?? { enabled: false },
     toolsConfig: {},
     mcpAccess: seed.mcpAccess ?? 'open',
     isActive: seed.isActive ?? true,

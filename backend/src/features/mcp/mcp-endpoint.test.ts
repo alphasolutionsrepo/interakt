@@ -34,6 +34,21 @@ vi.mock('@/shared/logger/logger', async (original) => {
     },
   };
 });
+const understanding = vi.hoisted(() => ({ rewrites: [] as string[], interpretedWithModel: [] as string[] }));
+vi.mock('@/features/search-experience/query-interpreter', async (original) => {
+  const real = await original<typeof import('@/features/search-experience/query-interpreter')>();
+  return {
+    ...real,
+    rewriteQueryForExternalSearch: async (input: Parameters<typeof real.rewriteQueryForExternalSearch>[0]) => {
+      understanding.rewrites.push(input.query);
+      return { query: input.query, outcome: 'skipped' } as Awaited<ReturnType<typeof real.rewriteQueryForExternalSearch>>;
+    },
+    applyQueryInterpretation: async (input: Parameters<typeof real.applyQueryInterpretation>[0]) => {
+      if (input.aiConfig?.enabled && input.aiConfig.queryUnderstanding?.enabled) understanding.interpretedWithModel.push(input.query);
+      return { query: input.query, filters: input.clientFilters };
+    },
+  };
+});
 const managed = vi.hoisted(() => ({ get: vi.fn(), search: vi.fn() }));
 vi.mock('@/features/search/search.service', async (original) => ({
   ...(await original<typeof import('@/features/search/search.service')>()),
@@ -261,6 +276,19 @@ describe('the search tool', () => {
       { id: `external:${sources.es}:a2`, fetchable: true, title: 'Warranty', url: 'https://docs.example.test/warranty', snippet: 'What the warranty covers.' },
     ]);
     expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
+  });
+
+  it("never runs Interakt's query understanding model, even on an experience that has it on", async () => {
+    const ai = { enabled: true, queryUnderstanding: { enabled: true } };
+    await seedExperience(testDb.db, { slug: 'qu-ext', external: [sources.es], aiConfig: ai });
+    await seedExperience(testDb.db, { slug: 'qu-managed', managed: [sources.managed], aiConfig: ai });
+    managed.search.mockResolvedValue({ hits: [], total: { value: 0, relation: 'eq' } });
+    understanding.rewrites.length = 0;
+    understanding.interpretedWithModel.length = 0;
+    expect((await answerOf(await rpc('qu-ext', toolCall('search', { query: 'charging' })))).result.isError).toBeFalsy();
+    await rpc('qu-managed', toolCall('search', { query: 'pans' }));
+    expect(understanding.rewrites).toEqual([]);
+    expect(understanding.interpretedWithModel).toEqual([]);
   });
 
   it('records the search as coming from an AI app', async () => {

@@ -22,6 +22,17 @@ import { describeError } from '@/shared/api/response';
 import { createLogger } from '@/shared/logger/logger';
 import { z } from '@/shared/validation/zod';
 
+/**
+ * The experience as an AI app searches it: without query understanding. The calling app's own
+ * model already writes a focused query, and an open address must not run Interakt's model for
+ * anyone who calls it.
+ */
+export function withoutQueryUnderstanding(experience: SearchExperienceWithIndexes): SearchExperienceWithIndexes {
+  const aiConfig = experience.aiConfig;
+  if (!aiConfig?.queryUnderstanding?.enabled) return experience;
+  return { ...experience, aiConfig: { ...aiConfig, queryUnderstanding: { ...aiConfig.queryUnderstanding, enabled: false } } };
+}
+
 const logger = createLogger('mcp-tools');
 /** Sources already reported as giving hits no id, so each is logged once */
 const reportedSources = new Set<string>();
@@ -96,7 +107,7 @@ export function createExperienceMcpServer(experience: SearchExperienceWithIndexe
       try {
         const { results, hitOrigins, failedSources } = await withAnalyticsSource('mcp', () =>
           executeExperienceSearch(
-            experience,
+            withoutQueryUnderstanding(experience),
             { query, page: page ?? 1, pageSize: pageSize ?? DEFAULT_PAGE_SIZE },
             { source: 'mcp', signedInAdmin: false, mcpClientName: clientNameOf(ctx) },
           ));
