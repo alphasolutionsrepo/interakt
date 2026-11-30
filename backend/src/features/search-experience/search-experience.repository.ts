@@ -637,7 +637,7 @@ export async function removeSearchExperienceIndex(
  */
 export async function getSearchExperienceIndexes(
   searchExperienceId: string
-): Promise<Array<SearchExperienceIndex & { searchIndex: { id: string; name: string; displayName: string; description: string | null; searchType: string; searchProvider: string; isActive: boolean } }>> {
+): Promise<SearchExperienceWithIndexes['indexes']> {
   try {
     const indexes = await db
       .select({

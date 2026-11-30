@@ -6,7 +6,7 @@
  */
 
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, expectTypeOf, it, vi } from 'vitest';
 
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 
@@ -50,7 +50,15 @@ describe('experience indexes carry their language', () => {
   });
 
   it('when the indexes are listed', async () => {
-    expect(languages(await repository.getSearchExperienceIndexes(experienceId) as never)).toEqual(expected);
+    expect(languages(await repository.getSearchExperienceIndexes(experienceId))).toEqual(expected);
+  });
+
+  it('when the indexes are listed, with language in the declared return type', async () => {
+    type Listed = Awaited<ReturnType<typeof repository.getSearchExperienceIndexes>>[number];
+    expectTypeOf<Listed['searchIndex']['language']>().toEqualTypeOf<string>();
+
+    const listed = await repository.getSearchExperienceIndexes(experienceId);
+    expect(Object.fromEntries(listed.map((i) => [i.searchIndex.name, i.searchIndex.language]))).toEqual(expected);
   });
 
   it('when the experience is created with its indexes', async () => {
