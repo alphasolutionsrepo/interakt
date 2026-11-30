@@ -105,8 +105,6 @@ function flatten(values: unknown[]): string[] {
   return out;
 }
 
-const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-
 /**
  * The text as it may be written in a message: raw, as a JSON string holds it (once and twice
  * escaped), and URL-encoded (%20, and + for a space), also with runs of whitespace collapsed
@@ -118,37 +116,79 @@ function spellings(text: string): string[] {
     const encoded = encodeURIComponent(variant);
     forms.add(variant).add(once).add(JSON.stringify(once).slice(1, -1)).add(encoded).add(encoded.replace(/%20/g, '+'));
   }
-  return [...forms].sort((x, y) => y.length - x.length);
+  return [...forms];
 }
 
-/** A pattern body for a text, matching its whitespace as any run of whitespace */
-const looseWhitespace = (escaped: string) => escaped.replace(/\s+/g, '\\s+');
+// ============================================================================
+// MATCHING
+//
+// Linear in the text, whatever the visitor typed: texts are compared as a case-folded copy in
+// which each run of whitespace is one space (so "john  smith" matches "john smith"), by literal
+// search, never by a pattern that can backtrack. The work done on one text is counted and has a
+// limit; past it the text is not returned at all (REDACTION_FAILED_TEXT).
+// ============================================================================
 
-/**
- * The message with every occurrence of the visitor's inputs replaced by its placeholder:
- * exact and case-insensitive, JSON-escaped, URL-encoded, wrapped in brackets or quotes (the
- * wrapper is replaced too), and an echo the engine cut short. Text that repeats nothing is
- * returned as is. A text longer than MAX_TEXT_LENGTH is cut there first.
- */
-export function redactVisitorText(message: string, inputs: VisitorInputs): string {
-  try {
-    return redact(message, inputs);
-  } catch {
-    // Redaction itself failed: the raw text is not an option
-    return REDACTION_FAILED_TEXT;
+/** The most comparisons, and the longest time, spent on one text */
+const MAX_WORK = 4_000_000;
+const MAX_MILLISECONDS = 50;
+
+class WorkLimitExceeded extends Error {}
+
+class Budget {
+  private work = 0;
+  private readonly deadline = Date.now() + MAX_MILLISECONDS;
+  spend(units: number): void {
+    this.work += units;
+    if (this.work > MAX_WORK || (this.work & 0x3fff) < units && Date.now() > this.deadline) throw new WorkLimitExceeded();
   }
+}
+
+/** A text as compared: lower-cased per character, whitespace runs as one space, with where each character came from */
+interface View {
+  text: string;
+  /** For each character of `text`, where it starts and ends in the original; null when they are the same positions */
+  from: Int32Array | null;
+  to: Int32Array | null;
+}
+
+const isSpace = (code: number) => code === 32 || (code >= 9 && code <= 13) || code === 0xa0 || code === 0x2028 || code === 0x2029 || code === 0xfeff || (code >= 0x2000 && code <= 0x200a) || code === 0x1680 || code === 0x202f || code === 0x205f || code === 0x3000;
+
+function viewOf(original: string, budget: Budget): View {
+  budget.spend(original.length);
+  let plain = true;
+  for (let i = 0; i < original.length && plain; i++) {
+    const code = original.charCodeAt(i);
+    if (isSpace(code) && (code !== 32 || isSpace(original.charCodeAt(i + 1)))) plain = false;
+    else if (original[i].toLowerCase().length !== 1) plain = false;
+  }
+  if (plain) return { text: original.toLowerCase(), from: null, to: null };
+  const chars: string[] = [];
+  const from: number[] = [];
+  const to: number[] = [];
+  for (let i = 0; i < original.length; i++) {
+    if (isSpace(original.charCodeAt(i))) {
+      if (chars.length > 0 && chars[chars.length - 1] === ' ' && to[to.length - 1] === i) { to[to.length - 1] = i + 1; continue; }
+      chars.push(' '); from.push(i); to.push(i + 1);
+      continue;
+    }
+    for (const c of original[i].toLowerCase()) { chars.push(c); from.push(i); to.push(i + 1); }
+  }
+  return { text: chars.join(''), from: Int32Array.from(from), to: Int32Array.from(to) };
+}
+
+/** A candidate's spelling as it is compared (the same folding as a text) */
+function folded(spelling: string): string {
+  return viewOf(spelling, new Budget()).text;
 }
 
 /** Everything needed to redact against one set of inputs, built once */
 interface Matcher {
-  /** All candidates and their spellings in one pattern, a capture group per candidate; null with none */
-  main: RegExp | null;
-  /** The placeholder of each capture group of `main` */
+  /** What to look for: a candidate's spellings, in the order of candidates (the longest first) */
+  patterns: { pattern: string; candidate: number; bare: boolean }[];
+  /** The marker each candidate is replaced with */
   placeholders: string[];
-  /** The start of each candidate cut-short echoes are looked for from */
-  cut: { head: string; text: string; placeholder: string }[];
-  /** The starts of `cut` as one pattern */
-  heads: RegExp | null;
+  /** Candidates long enough to be an echo cut short: the whole of it and its first MIN_TRUNCATED_PREFIX characters */
+  cut: { text: string; head: string; candidate: number }[];
 }
 
 const MARKER_Q = `${MARK_OPEN}Q${MARK_CLOSE}`;
@@ -157,20 +197,17 @@ const markerOf = (placeholder: string) => (placeholder === REDACTED_QUERY ? MARK
 
 function compile(inputs: VisitorInputs): Matcher {
   const found = candidates(inputs);
-  if (found.length === 0) return { main: null, placeholders: [], cut: [], heads: null };
-  const groups = found.map(({ text }) => {
-    const forms = spellings(text).flatMap((spelling) => {
-      const body = looseWhitespace(escapeRegExp(spelling));
-      // [text], "text", 'text' (also as escaped inside JSON): the wrapper goes too; the bare text follows
-      return [`\\[${body}\\]|\\\\?"${body}\\\\?"|\\\\?'${body}\\\\?'`, ...(text.length >= MIN_BARE_LENGTH ? [body] : [])];
-    });
-    return `(${forms.join('|')})`;
+  const patterns: Matcher['patterns'] = [];
+  const cut: Matcher['cut'] = [];
+  found.forEach(({ text }, candidate) => {
+    const bare = text.length >= MIN_BARE_LENGTH;
+    for (const spelling of new Set(spellings(text).map(folded))) {
+      if (spelling) patterns.push({ pattern: spelling, candidate, bare });
+    }
+    const whole = folded(text);
+    if (whole.length > MIN_TRUNCATED_PREFIX) cut.push({ text: whole, head: whole.slice(0, MIN_TRUNCATED_PREFIX), candidate });
   });
-  const cut = found
-    .filter(({ text }) => text.length > MIN_TRUNCATED_PREFIX)
-    .map(({ text, placeholder }) => ({ head: text.slice(0, MIN_TRUNCATED_PREFIX).toLowerCase(), text, placeholder: markerOf(placeholder) }));
-  const heads = cut.length === 0 ? null : new RegExp([...new Set(found.filter(({ text }) => text.length > MIN_TRUNCATED_PREFIX).map(({ text }) => escapeRegExp(text.slice(0, MIN_TRUNCATED_PREFIX))))].join('|'), 'gi');
-  return { main: new RegExp(groups.join('|'), 'gi'), placeholders: found.map((f) => markerOf(f.placeholder)), cut, heads };
+  return { patterns, placeholders: found.map((f) => markerOf(f.placeholder)), cut };
 }
 
 // A scope's inputs are one object that grows (noteVisitorInputs): its matcher is kept with it
@@ -199,59 +236,115 @@ function matcherFor(inputs: VisitorInputs): Matcher {
   return matcher;
 }
 
-function redact(message: string, inputs: VisitorInputs): string {
-  const matcher = matcherFor(inputs);
-  if (!matcher.main) return message;
-  // A longer text is cut: its tail is not read, and not kept
-  const text = message.length > MAX_TEXT_LENGTH ? `${message.slice(0, MAX_TEXT_LENGTH)}…` : message;
-  // Placeholders go in as markers and are written out at the end, so a later input
-  // ("red") is never found inside an earlier placeholder ("[redacted:query]"). One already in
-  // the message (an earlier redaction) is kept, never matched again
-  let out = text.replaceAll(REDACTED_QUERY, MARKER_Q).replaceAll(REDACTED_VALUE, MARKER_V);
-  matcher.main.lastIndex = 0;
-  out = out.replace(matcher.main, (...args) => {
-    for (let i = 0; i < matcher.placeholders.length; i++) if (args[i + 1] !== undefined) return matcher.placeholders[i];
-    return args[0];
-  });
-  out = redactCutShortEchoes(out, matcher);
-  return out.replaceAll(MARKER_Q, REDACTED_QUERY).replaceAll(MARKER_V, REDACTED_VALUE);
+/** A stretch of the view to replace, and what decides between stretches that overlap */
+interface Hit { start: number; end: number; candidate: number }
+
+const QUOTES = ['"', "'"];
+
+/** The bracket or quote around [start, end) in the view, as the extent of the hit including it */
+function withWrapper(view: string, start: number, end: number): { start: number; end: number } | undefined {
+  if (view[start - 1] === '[' && view[end] === ']') return { start: start - 1, end: end + 1 };
+  for (const quote of QUOTES) {
+    // A quote may be escaped inside JSON: \"text\"
+    const opens = view[start - 1] === quote ? (view[start - 2] === '\\' ? 2 : 1) : 0;
+    const closes = view[end] === quote ? 1 : view[end] === '\\' && view[end + 1] === quote ? 2 : 0;
+    if (opens && closes) return { start: start - opens, end: end + closes };
+  }
+  return undefined;
+}
+
+function exactHits(view: string, matcher: Matcher, budget: Budget): Hit[] {
+  const hits: Hit[] = [];
+  for (const { pattern, candidate, bare } of matcher.patterns) {
+    budget.spend(view.length);
+    for (let at = view.indexOf(pattern); at !== -1; at = view.indexOf(pattern, at + 1)) {
+      budget.spend(1);
+      const wrapped = withWrapper(view, at, at + pattern.length);
+      if (wrapped) hits.push({ ...wrapped, candidate });
+      else if (bare) hits.push({ start: at, end: at + pattern.length, candidate });
+    }
+  }
+  return hits;
 }
 
 /**
  * An echo the engine cut off: the start of a candidate (at least 8 characters, not all of it)
- * followed by an ellipsis, with a wrapper around it if there is one. One pass over the message.
+ * followed by an ellipsis, with a wrapper around it if there is one.
  */
-function redactCutShortEchoes(message: string, matcher: Matcher): string {
-  const { heads, cut } = matcher;
-  if (!heads) return message;
-  // Positions come from matching the original message, never from a lowercased copy of it:
-  // a character whose lowercase is longer ('İ') would shift every later position
-  const same = (a: string, b: string) => a === b || a.toLowerCase() === b.toLowerCase();
-  let out = '';
-  let from = 0;
-  heads.lastIndex = 0;
-  for (let found = heads.exec(message); found !== null; found = heads.exec(message)) {
-    const at = found.index;
-    if (at < from) continue;
-    const start = at + found[0].length;
-    const lowered = found[0].toLowerCase();
-    for (const { head, text, placeholder } of cut) {
-      if (head !== lowered) continue;
-      let end = start;
-      let taken = MIN_TRUNCATED_PREFIX;
-      while (end < message.length && taken < text.length - 1 && same(message[end], text[taken])) { end++; taken++; }
-      const ellipsis = ELLIPSES.find((e) => message.startsWith(e, end));
+function cutShortHits(view: string, matcher: Matcher, budget: Budget): Hit[] {
+  const hits: Hit[] = [];
+  for (const { text, head, candidate } of matcher.cut) {
+    budget.spend(view.length);
+    for (let at = view.indexOf(head); at !== -1; at = view.indexOf(head, at + 1)) {
+      let end = at + head.length;
+      let taken = head.length;
+      while (end < view.length && taken < text.length - 1 && view[end] === text[taken]) { end++; taken++; }
+      budget.spend(taken);
+      const ellipsis = ELLIPSES.find((e) => view.startsWith(e, end));
       if (!ellipsis) continue;
-      const open = at > from && '["\''.includes(message[at - 1]) ? 1 : 0;
-      const after = end + ellipsis.length;
-      const close = after < message.length && ']"\''.includes(message[after]) ? 1 : 0;
-      out += message.slice(from, at - open) + placeholder;
-      from = after + close;
-      heads.lastIndex = from;
-      break;
+      const stop = end + ellipsis.length;
+      const open = QUOTES.concat('[').includes(view[at - 1]) ? 1 : 0;
+      const close = stop < view.length && ']"\''.includes(view[stop]) ? 1 : 0;
+      hits.push({ start: at - open, end: stop + close, candidate });
     }
   }
-  return out + message.slice(from);
+  return hits;
+}
+
+function redact(message: string, inputs: VisitorInputs): string {
+  const matcher = matcherFor(inputs);
+  if (matcher.patterns.length === 0) return message;
+  // A longer text is cut: its tail is not read, and not kept
+  const text = message.length > MAX_TEXT_LENGTH ? `${message.slice(0, MAX_TEXT_LENGTH)}…` : message;
+  const budget = new Budget();
+  // Placeholders go in as markers and are written out at the end, so a later input
+  // ("red") is never found inside an earlier placeholder ("[redacted:query]"). One already in
+  // the message (an earlier redaction) is kept, never matched again
+  const masked = text.replaceAll(REDACTED_QUERY, MARKER_Q).replaceAll(REDACTED_VALUE, MARKER_V);
+  const view = viewOf(masked, budget);
+  const hits = [...exactHits(view.text, matcher, budget), ...cutShortHits(view.text, matcher, budget)];
+  if (hits.length === 0) return text === message ? message : masked.replaceAll(MARKER_Q, REDACTED_QUERY).replaceAll(MARKER_V, REDACTED_VALUE);
+
+  // The leftmost stretch first; of those starting together, the longest candidate's
+  hits.sort((a, b) => a.start - b.start || a.candidate - b.candidate || b.end - a.end);
+  let out = '';
+  let done = 0; // in the original
+  let lastEnd = -1; // in the view
+  for (const hit of hits) {
+    if (hit.start < lastEnd) {
+      // Overlaps the stretch before it: that placeholder also covers whatever runs past it,
+      // so no tail of a longer input is left behind
+      if (hit.end > lastEnd) {
+        done = view.to ? view.to[hit.end - 1] : hit.end;
+        lastEnd = hit.end;
+      }
+      continue;
+    }
+    const originalStart = view.from ? view.from[hit.start] : hit.start;
+    const originalEnd = view.to ? view.to[hit.end - 1] : hit.end;
+    out += masked.slice(done, originalStart) + matcher.placeholders[hit.candidate];
+    done = originalEnd;
+    lastEnd = hit.end;
+  }
+  out += masked.slice(done);
+  return out.replaceAll(MARKER_Q, REDACTED_QUERY).replaceAll(MARKER_V, REDACTED_VALUE);
+}
+
+/**
+ * The message with every occurrence of the visitor's inputs replaced by its placeholder:
+ * exact and case-insensitive, JSON-escaped, URL-encoded, wrapped in brackets or quotes (the
+ * wrapper is replaced too), and an echo the engine cut short. Text that repeats nothing is
+ * returned as is. A text longer than MAX_TEXT_LENGTH is cut there first. Never throws, never
+ * does more than a fixed amount of work: if redacting fails or takes too much, the text is
+ * replaced by REDACTION_FAILED_TEXT.
+ */
+export function redactVisitorText(message: string, inputs: VisitorInputs): string {
+  try {
+    return redact(message, inputs);
+  } catch {
+    // Redaction itself failed, or the work limit was passed: the raw text is not an option
+    return REDACTION_FAILED_TEXT;
+  }
 }
 
 // ============================================================================
