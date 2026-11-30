@@ -120,8 +120,8 @@ export interface SearchOptions {
     experienceId?: string;
     /** Experience slug */
     experienceSlug?: string;
-    /** Where the request originated: 'api', 'playground', 'admin_test' */
-    source?: 'api' | 'playground' | 'admin_test';
+    /** Where the request originated: 'api', 'mcp', 'playground', 'admin_test' */
+    source?: AnalyticsSource;
     /** Hybrid search config override from Search Experience */
     hybridConfig?: HybridConfigOverride;
     /** Search timeout in milliseconds */

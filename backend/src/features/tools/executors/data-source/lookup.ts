@@ -11,7 +11,8 @@ import * as searchService from '@/features/search/search.service';
 import { ATTR, addSpanAttributes } from '@/features/telemetry';
 import * as dataSourceService from '@/features/data-source/data-source.service';
 import { getConnector } from '@/features/data-source/external-search/external-search.service';
-import type { ExternalSearchConnector, ExternalSearchHit } from '@/features/data-source/external-search/external-search.types';
+import { findDocumentByField, resolveIdField } from '@/features/data-source/external-search/external-document';
+import type { ExternalSearchHit } from '@/features/data-source/external-search/external-search.types';
 import { executeFileStoreLookup } from './file-store';
 import {
   IDENTIFIER_FIELD,
@@ -160,20 +161,6 @@ function idFieldsToTry(roles: FieldRoles, config: LookupFieldsConfig, fields: Da
   return roles.idFields!.includes(fallback) ? roles.idFields! : [...roles.idFields!, fallback];
 }
 
-/**
- * Determine the correct ID field name from the data source schema.
- * Priority: schema field with role='id' → common field names → fallback 'id'.
- */
-function resolveIdField(fields: DataSourceField[]): string {
-  const idRoleField = fields.find(f => f.role === 'id');
-  if (idRoleField) return idRoleField.name;
-  // Fall back to common ID field names found in the schema
-  for (const candidate of ['id', 'Id', 'key', 'Key', '_id']) {
-    if (fields.some(f => f.name === candidate)) return candidate;
-  }
-  return 'id';
-}
-
 // ============================================================================
 // MANAGED INDEX LOOKUP
 // ============================================================================
@@ -245,34 +232,6 @@ async function lookupFromManagedIndex(
 // EXTERNAL SOURCE LOOKUP
 // ============================================================================
 
-/**
- * The record whose `field` equals the id, or undefined. The filter can fail outright, e.g. an
- * engine where the id attribute isn't filterable; the search fallback still finds the document
- * then. An engine error on that fallback search rejects, as on managed indexes, so executeTool
- * retries a transient one and labels a lasting one failed.
- */
-async function findByField(
-  connector: ExternalSearchConnector,
-  source: ResolvedExternalSource,
-  field: string,
-  documentId: string,
-  fields: DataSourceField[],
-): Promise<ExternalSearchHit | undefined> {
-  const result = await connector
-    .search(source, { query: '*', offset: 0, limit: 1, filters: [{ field, operator: 'eq', value: documentId }] }, fields)
-    .catch((error: unknown) => {
-      logger.info('External lookup by id failed — falling back to search', {
-        dataSourceId: source.dataSourceId,
-        field,
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return null;
-    });
-  // An id filter the engine could not apply would return an arbitrary document,
-  // so only trust a hit when the filter was applied.
-  return result && result.unappliedFilters.length === 0 ? result.hits[0] : undefined;
-}
-
 async function lookupFromExternalSource(
   source: ResolvedExternalSource,
   idFields: string[],
@@ -292,7 +251,7 @@ async function lookupFromExternalSource(
   let hit: ExternalSearchHit | undefined;
   let foundBy: string | undefined;
   for (const field of tried) {
-    hit = await findByField(connector, source, field, documentId, fields);
+    hit = await findDocumentByField(connector, source, field, documentId, fields);
     if (hit) {
       foundBy = field;
       break;

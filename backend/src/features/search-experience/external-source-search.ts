@@ -12,6 +12,7 @@ import 'server-only';
 
 import type { DataSourceField } from '@/db/schema/data-sources.schema';
 import { trackSearch } from '@/features/analytics';
+import type { AnalyticsSource } from '@/features/analytics/analytics.types';
 import { ATTR, shouldLogContent, withSpan } from '@/features/telemetry';
 import { searchExternalSource } from '@/features/data-source/external-search/external-search.service';
 import { filterFields, leafFilters } from '@/features/search/filter-clauses';
@@ -31,6 +32,19 @@ export function externalFacetableFields(fields: DataSourceField[]): DataSourceFi
 }
 
 /**
+ * A document's fields without those the data source keeps out of responses (not retrievable):
+ * the one rule for what an external document shows, in search results and when fetched.
+ */
+export function retrievableFields(source: Record<string, unknown>, fields: DataSourceField[]): Record<string, unknown> {
+  const hidden = hiddenFieldNames(fields);
+  return hidden.size === 0 ? source : Object.fromEntries(Object.entries(source).filter(([key]) => !hidden.has(key)));
+}
+
+function hiddenFieldNames(fields: DataSourceField[]): Set<string> {
+  return new Set(fields.filter((f) => f.isRetrievable === false).map((f) => f.name));
+}
+
+/**
  * Search one external index and shape the result like a managed index search.
  *
  * Facets are requested only for fields the source marks facetable, so a facet that
@@ -44,7 +58,7 @@ export async function searchExternalSourceForExperience(
   fields: DataSourceField[],
   request: SearchRequest,
   experience: SearchExperienceWithIndexes,
-  analyticsSource: 'api' | 'playground' | 'admin_test' = 'api',
+  analyticsSource: AnalyticsSource = 'api',
   /** What the visitor typed, when query understanding rewrote the query: analytics records both */
   visitorQuery?: string,
 ): Promise<SearchResponse> {
@@ -86,7 +100,7 @@ export async function searchExternalSourceForExperience(
   // of includeInResponse on a managed index). Internal attributes — environment
   // flags, source ids — would otherwise reach the widget and the AI summary.
   // A caller's includeFields can narrow the response, never widen it past this.
-  const hidden = new Set(fields.filter((f) => f.isRetrievable === false).map((f) => f.name));
+  const hidden = hiddenFieldNames(fields);
   const selectFields = request.includeFields?.filter((name) => !hidden.has(name));
 
   let result: Awaited<ReturnType<typeof searchExternalSource>>['result'];
@@ -174,10 +188,7 @@ export async function searchExternalSourceForExperience(
 
   const hits = hidden.size === 0
     ? result.hits
-    : result.hits.map((hit) => ({
-        ...hit,
-        source: Object.fromEntries(Object.entries(hit.source).filter(([key]) => !hidden.has(key))),
-      }));
+    : result.hits.map((hit) => ({ ...hit, source: retrievableFields(hit.source, fields) }));
 
   return {
     hits,

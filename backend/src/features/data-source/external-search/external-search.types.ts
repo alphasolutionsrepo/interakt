@@ -126,4 +126,13 @@ export interface ExternalSearchConnector {
     request: ExternalSearchRequest,
     fields?: DataSourceField[],
   ): Promise<ExternalSearchResult>;
+
+  /**
+   * Fetch one document by the id its hits carry, or null when the index has none. Left out
+   * by an engine with no get-by-id: callers then find it by an id filter instead
+   * (external-document.ts), so a new connector needs nothing more to be fetchable.
+   *
+   * @throws Error with a readable message when the engine call fails
+   */
+  getDocument?(connection: ExternalConnection, id: string): Promise<ExternalSearchHit | null>;
 }

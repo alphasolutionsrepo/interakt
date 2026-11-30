@@ -12,13 +12,13 @@
 
 import { NextRequest, NextResponse } from 'next/server';
 
-import * as searchService from '@/features/search/search.service';
 import { authenticateAccessToken, handleCorsPreflight, withCors, type MiddlewareError } from '@/features/search-experience/access-token.middleware';
+import { failedIndexOf, getExperienceDocument, type ExperienceDocument } from '@/features/search-experience/experience-document';
+import { NoSourcesError } from '@/features/search-experience/experience-search';
 import type { SearchExperienceWithIndexes } from '@/features/search-experience/search-experience.types';
 import { publicApiRoute } from '@/features/feature-switches/gate';
 import { apiResponse } from '@/shared/api/response';
 import { AppError } from '@/shared/errors/app-error';
-import { failureLevel } from '@/shared/errors/to-app-error';
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('document-api');
@@ -42,54 +42,24 @@ async function get(
     }
 
     experience = authResult.experience;
-    // A const for the callbacks below
-    const exp = experience;
 
-    // 2. Get active indexes
-    const activeIndexes = experience.indexes.filter((idx) => idx.searchIndex.isActive);
-
-    if (activeIndexes.length === 0) {
-      return withCors(apiResponse.error(new AppError('No active indexes configured', { code: 'NO_INDEXES', status: 400 }), undefined, { operation: 'getPublicDocument', experienceId: experience.id, documentId }), experience, origin);
-    }
-
-    // 3. Try to find document in each index
-    let document: searchService.GetDocumentResponse | null = null;
-    // Lookups that failed rather than not finding the document
-    const failures: Array<{ indexId: string; error: unknown }> = [];
-
-    for (const idx of activeIndexes) {
-      try {
-        document = await searchService.getDocumentByIdFromIndex(
-          idx.searchIndexId,
-          documentId
-        );
-        if (document) {
-          break;
-        }
-      } catch (err) {
-        // Continue to next index if this one fails
-        failures.push({ indexId: idx.searchIndexId, error: err });
+    // 2. Find the document in the experience's active sources
+    let document: ExperienceDocument | null;
+    try {
+      document = await getExperienceDocument(experience, documentId);
+    } catch (err) {
+      if (err instanceof NoSourcesError) {
+        return withCors(apiResponse.error(new AppError('No active indexes configured', { code: 'NO_INDEXES', status: 400 }), undefined, { operation: 'getPublicDocument', experienceId: experience.id, documentId }), experience, origin);
       }
+      // A lookup failed and no other source had the document: the answer says which source, and is logged once by apiResponse
+      return withCors(apiResponse.error(err, undefined, { operation: 'getPublicDocument', experienceId: experience.id, documentId, indexId: failedIndexOf(err) }), experience, origin);
     }
-
-    const logFailure = (failure: (typeof failures)[number], message: string) =>
-      logger[failureLevel(failure.error, 'warn')](message, { experienceId: exp.id, documentId, indexId: failure.indexId, err: failure.error });
-
-    // A lookup failed and no other index had it: it may be in the one that failed, so
-    // the answer is the failure, not "not found". The answer's failure is logged by
-    // apiResponse; the others are logged here, or nothing would say why they failed.
-    if (!document && failures.length > 0) {
-      const [first, ...others] = failures;
-      for (const failure of others) logFailure(failure, 'A document lookup failed too');
-      return withCors(apiResponse.error(first.error, undefined, { operation: 'getPublicDocument', experienceId: experience.id, documentId, indexId: first.indexId }), experience, origin);
-    }
-    for (const failure of failures) logFailure(failure, 'A document lookup failed; another index had the document');
 
     if (!document) {
       return withCors(apiResponse.notFound('Document not found'), experience, origin);
     }
 
-    // 4. Return document with display config
+    // 3. Return document with display config
     const response = {
       document: {
         id: document.id,

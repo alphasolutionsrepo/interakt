@@ -94,7 +94,11 @@ export type SessionType = 'search_only' | 'chat' | 'mixed';
 /**
  * Source of the analytics event — where the request originated
  */
-export type AnalyticsSource = 'api' | 'playground' | 'admin_test';
+export const ANALYTICS_SOURCES = ['api', 'mcp', 'playground', 'admin_test'] as const;
+export type AnalyticsSource = (typeof ANALYTICS_SOURCES)[number];
+
+/** The sources that are real usage: a visitor through the API, or an AI app through MCP. Reports count these and leave test traffic out. */
+export const LIVE_SOURCES = ['api', 'mcp'] as const satisfies readonly AnalyticsSource[];
 
 // ============================================================================
 // SEARCH EVENT DATA

@@ -1,0 +1,78 @@
+// src/features/data-source/external-search/external-document.ts
+
+/**
+ * Get one document from an external index by id, for any connector: the engine's own
+ * get-by-id when the connector has one, else a search that keeps only the document whose id
+ * field equals the id (Sitecore Search has no get-by-id). Find Record's external lookup uses
+ * the same id-filter search (findDocumentByField).
+ */
+
+import 'server-only';
+
+import type { ExternalConnection, ExternalSearchConnector, ExternalSearchHit } from './external-search.types';
+
+import type { DataSourceField } from '@/db/schema/data-sources.schema';
+import { createLogger } from '@/shared/logger/logger';
+
+const logger = createLogger('external-document');
+
+/**
+ * Determine the ID field name from the data source schema.
+ * Priority: schema field with role='id' → common field names → fallback 'id'.
+ */
+export function resolveIdField(fields: DataSourceField[]): string {
+  const idRoleField = fields.find((f) => f.role === 'id');
+  if (idRoleField) return idRoleField.name;
+  // Fall back to common ID field names found in the schema
+  for (const candidate of ['id', 'Id', 'key', 'Key', '_id']) {
+    if (fields.some((f) => f.name === candidate)) return candidate;
+  }
+  return 'id';
+}
+
+/**
+ * The record whose `field` equals the id, or undefined. The filter can fail outright, e.g. an
+ * engine where the id attribute isn't filterable; the caller then tries something else. An id
+ * filter the engine could not apply would return an arbitrary document, so a hit is trusted
+ * only when the filter was applied.
+ */
+export async function findDocumentByField(
+  connector: ExternalSearchConnector,
+  connection: ExternalConnection & { dataSourceId?: string },
+  field: string,
+  documentId: string,
+  fields: DataSourceField[],
+): Promise<ExternalSearchHit | undefined> {
+  const result = await connector
+    .search(connection, { query: '*', offset: 0, limit: 1, filters: [{ field, operator: 'eq', value: documentId }] }, fields)
+    .catch((error: unknown) => {
+      logger.info('External lookup by id failed — falling back to search', {
+        dataSourceId: connection.dataSourceId,
+        field,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    });
+  return result && result.unappliedFilters.length === 0 ? result.hits[0] : undefined;
+}
+
+/**
+ * The document with this id, or null. An engine error rejects (the caller says the source
+ * is unavailable); "no such document" is null.
+ */
+export async function getExternalDocument(
+  connector: ExternalSearchConnector,
+  connection: ExternalConnection & { dataSourceId?: string },
+  documentId: string,
+  fields: DataSourceField[],
+): Promise<ExternalSearchHit | null> {
+  if (connector.getDocument) return connector.getDocument(connection, documentId);
+
+  const { documentIdField } = connector.capabilities;
+  const idField = resolveIdField(fields);
+  for (const field of documentIdField && documentIdField !== idField ? [idField, documentIdField] : [idField]) {
+    const hit = await findDocumentByField(connector, connection, field, documentId, fields);
+    if (hit) return hit;
+  }
+  return null;
+}

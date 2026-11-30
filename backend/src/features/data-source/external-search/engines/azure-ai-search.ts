@@ -1,10 +1,6 @@
 // src/features/data-source/external-search/engines/azure-ai-search.ts
 
-import { EXTERNAL_REQUEST_TIMEOUT_MS } from '../external-search.types';
-
-import { bodyExcerpt, readResponseBody } from './response-body';
-
-import { connectFailure, fetchOnSameServer } from '@/shared/http/same-server-fetch';
+import { callEngine } from './response-body';
 
 /** Outcome of one engine call: data on success, a readable error otherwise. */
 /** status: the HTTP status of a failed call, when the engine answered */
@@ -51,6 +47,23 @@ interface AzureSearchDocument {
   '@search.score': number;
   '@search.highlights'?: Record<string, string[]>;
   [key: string]: unknown;
+}
+
+/**
+ * One request to an Azure AI Search index URL, with normalized error handling.
+ * Returns `{ json }` on success or `{ error }` on failure — never both.
+ */
+async function azureRequest(
+  config: AzureConfig,
+  url: string,
+  init: { method: 'GET' | 'POST'; body?: string },
+): Promise<{ json?: unknown; error?: OperationResult }> {
+  return callEngine(
+    'Azure AI Search',
+    url,
+    { method: init.method, headers: { 'Content-Type': 'application/json', 'api-key': config.apiKey }, ...(init.body && { body: init.body }) },
+    (json) => (json as { error?: { message?: string } } | undefined)?.error?.message,
+  );
 }
 
 export async function callAzureAISearch(
@@ -111,46 +124,9 @@ export async function callAzureAISearch(
     ];
   }
 
-  let response: Response;
-  try {
-    response = await fetchOnSameServer(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'api-key': config.apiKey,
-      },
-      body: JSON.stringify(body),
-      // Covers reading the body too: the signal aborts the response stream.
-      signal: AbortSignal.timeout(EXTERNAL_REQUEST_TIMEOUT_MS),
-    });
-  } catch (err) {
-    return {
-      success: false,
-      error: connectFailure('Azure AI Search', err),
-    };
-  }
-
-  if (!response.ok) {
-    const { text, json } = await readResponseBody(response).catch(() => ({ text: '', json: undefined }));
-    const reason = (json as { error?: { message?: string } } | undefined)?.error?.message;
-    return {
-      success: false,
-      error: `Azure AI Search returned HTTP ${response.status}${reason ? `: ${reason}` : bodyExcerpt(text)}`,
-      status: response.status,
-    };
-  }
-
-  let answer: Awaited<ReturnType<typeof readResponseBody>>;
-  try {
-    answer = await readResponseBody(response);
-  } catch (err) {
-    // The timeout covers the body too: one that stalls is explained like one that never came
-    return { success: false, error: `Network error reading the Azure AI Search answer: ${(err as Error).message}` };
-  }
-  if (answer.json === undefined) {
-    return { success: false, error: `Azure AI Search returned a non-JSON response (HTTP ${response.status})${bodyExcerpt(answer.text)}` };
-  }
-  const json = answer.json as {
+  const called = await azureRequest(config, url, { method: 'POST', body: JSON.stringify(body) });
+  if (called.error) return called.error;
+  const json = called.json as {
     '@odata.count'?: number;
     '@search.facets'?: Record<string, Array<{ value: unknown; count?: number }>>;
     value: AzureSearchDocument[];
@@ -184,4 +160,22 @@ export async function callAzureAISearch(
         : {}),
     },
   };
+}
+
+/**
+ * GET {endpoint}/indexes/{indexName}/docs('{key}'): the document with that key.
+ * Normalized to { found: false } when the index has no such document.
+ */
+export async function callAzureGetDocument(
+  config: AzureConfig,
+  key: string,
+): Promise<OperationResult> {
+  const endpoint = config.endpoint.replace(/\/$/, '');
+  // A quote in a key is doubled inside the quoted literal
+  const url = `${endpoint}/indexes/${config.indexName}/docs('${encodeURIComponent(key.replace(/'/g, "''"))}')?api-version=${AZURE_API_VERSION}`;
+  const called = await azureRequest(config, url, { method: 'GET' });
+  if (called.error?.status === 404) return { success: true, data: { found: false } };
+  if (called.error) return called.error;
+  const { '@odata.context': _context, ...fields } = called.json as Record<string, unknown>;
+  return { success: true, data: { found: true, id: key, data: fields } };
 }

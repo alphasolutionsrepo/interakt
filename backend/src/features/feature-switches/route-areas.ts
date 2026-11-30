@@ -48,6 +48,8 @@ const RULES: readonly Rule[] = [
   // ── Public API (/api/v1): the widgets and API clients ─────────────────────────
   { pattern: re(`v1/search/${ID}/summarize`), area: 'ai-summaries', experience: true },
   { pattern: re('v1/summarize'), area: 'ai-summaries', experience: true },
+  // AI apps (MCP) call a search experience's search and fetch tools: both areas must be on
+  { pattern: under('v1/mcp'), area: ['search', 'ai-apps'], experience: true },
   { pattern: under('v1/search'), area: 'search', experience: true },
   { pattern: re('v1/autocomplete'), area: 'search', experience: true },
   { pattern: under('v1/documents'), area: 'search', experience: true },

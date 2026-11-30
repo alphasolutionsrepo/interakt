@@ -23,6 +23,7 @@ import {
 import { relations } from 'drizzle-orm';
 import { searchIndex } from './search-index.schema';
 import { dataSources } from './data-sources.schema';
+import type { McpAccess } from '@/shared/constants/mcp-access';
 
 // ============================================================================
 // TYPE DEFINITIONS FOR JSON COLUMNS
@@ -202,7 +203,13 @@ export interface SearchExperienceRateLimitConfig {
   summaryPerMinute?: number;
   /** Max requests per day (optional) */
   requestsPerDay?: number;
+  /** Max AI-app (MCP) tool calls per minute for each caller (default 60) */
+  mcpPerMinute?: number;
+  /** Max AI-app (MCP) tool calls per minute for the whole experience, all callers together (default 300) */
+  mcpPerExperiencePerMinute?: number;
 }
+
+export type { McpAccess };
 
 /**
  * Display field configuration for search results
@@ -279,6 +286,9 @@ export const searchExperiences = pgTable('search_experiences', {
 
   /** Rate limiting settings */
   rateLimitConfig: json('rate_limit_config').$type<SearchExperienceRateLimitConfig>(),
+
+  /** Who may use this experience from AI apps (MCP): 'off' (default) or 'open' (anyone with the link) */
+  mcpAccess: text('mcp_access').$type<McpAccess>().default('off').notNull(),
 
   // ═══════════════════════════════════════════════════════════════════════════
   // DISPLAY CONFIGURATION

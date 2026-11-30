@@ -1,0 +1,109 @@
+// src/features/data-source/external-search/external-document.test.ts
+
+/**
+ * Getting one document from an external index: the engine's own get-by-id for Elasticsearch
+ * and Azure AI Search (HTTP stubbed, real connectors), an id filter search for an engine
+ * without one (Sitecore Search), and nothing found as null rather than an error.
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('server-only', () => ({}));
+
+import { elasticsearchConnector, azureAISearchConnector } from './connectors/search-engine.connectors';
+import { sitecoreSearchConnector } from './connectors/sitecore-search.connector';
+import { getExternalDocument } from './external-document';
+import type { ExternalConnection, ExternalSearchConnector } from './external-search.types';
+
+afterEach(() => vi.unstubAllGlobals());
+
+const connection = (provider: string, endpoint: string, indexName: string): ExternalConnection =>
+  ({ provider, endpoint, indexName, apiKey: '', authType: 'none', providerSettings: {} });
+const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const stub = (handler: (url: string, init?: RequestInit) => Response) => {
+  const fetchMock = vi.fn(async (url: string, init?: RequestInit) => handler(url, init));
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+};
+const fields = [{ name: 'sku', displayName: 'SKU', type: 'text', role: 'id' as const, isSearchable: false, isFacetable: false, isFilterable: true }];
+
+describe('Elasticsearch', () => {
+  const es = connection('elasticsearch', 'https://es.test/', 'items');
+
+  it('gets the document with that _id, encoding the id in the path', async () => {
+    const fetchMock = stub(() => reply({ _id: 'a/b', found: true, _source: { name: 'Pan' } }));
+    expect(await getExternalDocument(elasticsearchConnector, es, 'a/b', [])).toEqual({ id: 'a/b', score: 0, source: { name: 'Pan' } });
+    expect(fetchMock.mock.calls[0][0]).toBe('https://es.test/items/_doc/a%2Fb');
+  });
+
+  it('answers null for a document the index does not have (404, or found false)', async () => {
+    stub(() => reply({ _id: 'x', found: false }, 404));
+    expect(await getExternalDocument(elasticsearchConnector, es, 'x', [])).toBeNull();
+    stub(() => reply({ _id: 'x', found: false }));
+    expect(await getExternalDocument(elasticsearchConnector, es, 'x', [])).toBeNull();
+  });
+
+  it('rejects when the engine fails, which is not "not found"', async () => {
+    stub(() => reply({ error: { reason: 'boom' } }, 500));
+    await expect(getExternalDocument(elasticsearchConnector, es, 'x', [])).rejects.toThrow(/HTTP 500/);
+  });
+});
+
+describe('Azure AI Search', () => {
+  const azure = connection('azure-ai-search', 'https://azure.test', 'items');
+
+  it("gets the document by key, doubling a quote inside the key's quoted literal", async () => {
+    const fetchMock = stub(() => reply({ '@odata.context': 'x', key: "o'neil", name: 'Pan' }));
+    expect(await getExternalDocument(azureAISearchConnector, azure, "o'neil", [])).toEqual({ id: "o'neil", score: 0, source: { key: "o'neil", name: 'Pan' } });
+    expect(fetchMock.mock.calls[0][0]).toBe("https://azure.test/indexes/items/docs('o''neil')?api-version=2024-07-01");
+  });
+
+  it('answers null for a key the index does not have', async () => {
+    stub(() => reply({ error: { message: 'not found' } }, 404));
+    expect(await getExternalDocument(azureAISearchConnector, azure, 'x', [])).toBeNull();
+  });
+});
+
+describe('an engine without get-by-id (Sitecore Search)', () => {
+  const sitecore = connection('sitecore-search', 'https://discover.test/discover/v2/1', 'rfk_items');
+  const answer = (content: unknown[]) => reply({ widgets: [{ rfk_id: 'rfk_items', total_item: content.length, content }] });
+
+  it('finds the document by filtering on the schema id field', async () => {
+    const fetchMock = stub(() => answer([{ sku: 'p1', name: 'Pan' }]));
+    expect(sitecoreSearchConnector.getDocument).toBeUndefined();
+    const hit = await getExternalDocument(sitecoreSearchConnector, sitecore, 'p1', fields);
+    expect(hit?.source).toEqual({ sku: 'p1', name: 'Pan' });
+    expect(JSON.stringify(JSON.parse(fetchMock.mock.calls[0][1]!.body as string).widget.items[0].search.filter)).toContain('"name":"sku","value":"p1"');
+  });
+
+  it('answers null when nothing has that id', async () => {
+    stub(() => answer([]));
+    expect(await getExternalDocument(sitecoreSearchConnector, sitecore, 'nope', fields)).toBeNull();
+  });
+
+  it("tries the engine's own document id field after the schema id field", async () => {
+    const searched: string[] = [];
+    const connector: ExternalSearchConnector = {
+      provider: 'x', displayName: 'X',
+      capabilities: { facets: false, paging: true, sort: false, highlights: false, documentIdField: '_id' },
+      async search(_c, request) {
+        const field = request.filters![0].field;
+        searched.push(field);
+        return { hits: field === '_id' ? [{ id: 'k', score: 1, source: {} }] : [], total: 0, took: 0, unappliedFilters: [], unappliedSort: [] };
+      },
+    };
+    expect((await getExternalDocument(connector, sitecore, 'k', fields))?.id).toBe('k');
+    expect(searched).toEqual(['sku', '_id']);
+  });
+
+  it('does not trust a hit when the engine could not apply the id filter', async () => {
+    const connector: ExternalSearchConnector = {
+      provider: 'x', displayName: 'X',
+      capabilities: { facets: false, paging: true, sort: false, highlights: false },
+      async search() {
+        return { hits: [{ id: 'arbitrary', score: 1, source: {} }], total: 1, took: 0, unappliedFilters: [{ field: 'sku', operator: 'eq', reason: 'not filterable' }], unappliedSort: [] } as never;
+      },
+    };
+    expect(await getExternalDocument(connector, sitecore, 'k', fields)).toBeNull();
+  });
+});

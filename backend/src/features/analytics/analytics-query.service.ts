@@ -9,10 +9,10 @@
 
 import 'server-only';
 
-import { and, count, desc, eq, gte, isNull, lt, lte, or, sql, sum, avg, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNull, lt, lte, or, sql, sum, avg, type SQL } from 'drizzle-orm';
 import { ATTR } from '@/features/telemetry/attribute-keys';
 import { createLogger } from '@/shared/logger/logger';
-import type { AnalyticsSource } from './analytics.types';
+import { LIVE_SOURCES, type AnalyticsSource } from './analytics.types';
 
 const logger = createLogger('analytics-query');
 
@@ -181,7 +181,7 @@ export function getGranularityForRange(range: DateRange): Granularity {
 export async function buildSearchConditions(
   range: DateRange,
   experienceId?: string,
-  sourceFilter: AnalyticsSource | 'all' = 'api',
+  sourceFilter: AnalyticsSource | 'live' | 'all' = 'live',
 ) {
   const { searchEvents } = await import('@/db/analytics-schema');
   const conditions = [
@@ -191,7 +191,9 @@ export async function buildSearchConditions(
   if (experienceId) {
     conditions.push(await buildExperienceCondition(searchEvents, experienceId));
   }
-  if (sourceFilter !== 'all') {
+  if (sourceFilter === 'live') {
+    conditions.push(inArray(searchEvents.source, LIVE_SOURCES));
+  } else if (sourceFilter !== 'all') {
     conditions.push(eq(searchEvents.source, sourceFilter));
   }
   return { searchEvents, conditions };
@@ -343,7 +345,7 @@ export async function getOverviewMetrics(
       const aiConditions = [
         gte(aiUsageEvents.timestamp, range.from),
         lte(aiUsageEvents.timestamp, range.to),
-        eq(aiUsageEvents.source, 'api'),
+        inArray(aiUsageEvents.source, LIVE_SOURCES),
       ];
       const aiMetrics = await analyticsDB
         .select({
@@ -823,7 +825,7 @@ export async function getAIUsageMetrics(
     const conditions = [
       gte(aiUsageEvents.timestamp, range.from),
       lte(aiUsageEvents.timestamp, range.to),
-      eq(aiUsageEvents.source, 'api'),
+      inArray(aiUsageEvents.source, LIVE_SOURCES),
     ];
 
     const results = await analyticsDB
@@ -950,7 +952,7 @@ export async function getToolUsageMetrics(
     const conditions = [
       gte(aiToolExecutions.timestamp, range.from),
       lte(aiToolExecutions.timestamp, range.to),
-      eq(aiToolExecutions.source, 'api'),
+      inArray(aiToolExecutions.source, LIVE_SOURCES),
     ];
 
     // Overall metrics
@@ -1044,7 +1046,7 @@ export async function getRecentSearchEvents(
 
     const { searchEvents } = await import('@/db/analytics-schema');
 
-    const conditions = [eq(searchEvents.source, 'api')];
+    const conditions = [inArray(searchEvents.source, LIVE_SOURCES)];
     if (experienceId) {
       conditions.push(await buildExperienceCondition(searchEvents, experienceId));
     }

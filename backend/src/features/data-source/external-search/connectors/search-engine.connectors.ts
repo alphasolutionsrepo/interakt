@@ -8,14 +8,15 @@
  */
 
 import type { DataSourceField } from '@/db/schema/data-sources.schema';
-import { callAzureAISearch } from '../engines/azure-ai-search';
-import { callElasticsearchSearch } from '../engines/elasticsearch';
+import { callAzureAISearch, callAzureGetDocument } from '../engines/azure-ai-search';
+import { callElasticsearchGetDocument, callElasticsearchSearch } from '../engines/elasticsearch';
 import { ELASTICSEARCH_DOCUMENT_ID, translateFilters, translateSort } from '../external-query';
 import { ExternalSearchError } from '../external-search.types';
 import type {
   ExternalConnection,
   ExternalFacet,
   ExternalSearchConnector,
+  ExternalSearchHit,
   ExternalSearchRequest,
   ExternalSearchResult,
 } from '../external-search.types';
@@ -46,6 +47,16 @@ function toResult(
     took: data.took ?? 0,
     ...unapplied,
   };
+}
+
+/** The hit a get-by-id call found, or null when the index has no such document. */
+function toDocument(
+  provider: string,
+  outcome: { success: boolean; data?: unknown; error?: string; status?: number },
+): ExternalSearchHit | null {
+  if (!outcome.success) throw new ExternalSearchError(provider, outcome.error ?? 'External document lookup failed', outcome.status);
+  const data = (outcome.data ?? {}) as { found?: boolean; id?: string; data?: Record<string, unknown> };
+  return data.found ? { id: data.id ?? '', score: 0, source: data.data ?? {} } : null;
 }
 
 /** Searchable, non-vector fields from the schema, as a comma-separated list. */
@@ -94,6 +105,13 @@ export const elasticsearchConnector: ExternalSearchConnector = {
 
     return toResult('Elasticsearch', outcome, { unappliedFilters: filters.unapplied, unappliedSort: sort.unapplied });
   },
+
+  async getDocument(connection: ExternalConnection, id: string) {
+    return toDocument('Elasticsearch', await callElasticsearchGetDocument(
+      { endpoint: connection.endpoint, indexName: connection.indexName, apiKey: connection.apiKey, authType: connection.authType },
+      id,
+    ));
+  },
 };
 
 export const azureAISearchConnector: ExternalSearchConnector = {
@@ -122,5 +140,12 @@ export const azureAISearchConnector: ExternalSearchConnector = {
     );
 
     return toResult('Azure AI Search', outcome, { unappliedFilters: filters.unapplied, unappliedSort: sort.unapplied });
+  },
+
+  async getDocument(connection: ExternalConnection, id: string) {
+    return toDocument('Azure AI Search', await callAzureGetDocument(
+      { endpoint: connection.endpoint, indexName: connection.indexName, apiKey: connection.apiKey },
+      id,
+    ));
   },
 };
