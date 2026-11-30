@@ -94,7 +94,7 @@ export const INDEX_LANGUAGE_HINT =
 
 /** Shown wherever custom stop words are disabled. */
 export const CUSTOM_STOP_WORDS_UNSUPPORTED_REASON =
-    "Azure AI Search can't use your own stop words together with autocomplete. Common words in the index's language, such as \"og\" or \"the\", are already ignored.";
+    "Azure AI Search can't use your own stop words together with autocomplete. Once you pick a language, common words in it, such as \"og\" or \"the\", are ignored.";
 
 /**
  * The language and stop words to carry over when the engine for a new index changes.
