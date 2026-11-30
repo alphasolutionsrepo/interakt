@@ -40,7 +40,7 @@ export interface VisitorInputs {
 export const MIN_BARE_LENGTH = 3;
 /** The shortest start of a longer text that still counts as an echo cut off by the engine */
 const MIN_TRUNCATED_PREFIX = 8;
-/** Bounds on the work: a public caller chooses how many filter values, and how long, a failure is redacted against */
+/** Bounds on the work: the number and length of filter values come from the request */
 const MAX_CANDIDATES = 50;
 const MAX_QUERIES = 10;
 const MAX_CANDIDATE_LENGTH = 2000;
