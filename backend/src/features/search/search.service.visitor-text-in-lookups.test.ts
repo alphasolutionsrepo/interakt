@@ -23,10 +23,12 @@ vi.mock('./search-context.builder', () => ({
 const engine = vi.hoisted(() => ({ name: 'elasticsearch', autocomplete: vi.fn(), getDocument: vi.fn() }));
 vi.mock('./providers', () => ({ providerRegistry: { list: () => [engine], get: () => engine }, initializeSearchProviders: vi.fn() }));
 
-import { initializeTelemetryConfig } from '@/features/telemetry/telemetry.config';
+import { clearAllTelemetryOverrides, initializeTelemetryConfig, setExperienceTelemetryOverride } from '@/features/telemetry/telemetry.config';
 import type { LogLine } from '@/shared/test/log-recorder';
 
-import { autocompleteById, getDocumentById } from './search.service';
+import { describeError } from '@/shared/api/response';
+
+import { autocompleteById, getDocumentById, withExperienceContext } from './search.service';
 
 const WORDS = 'jane-doe-48213';
 
@@ -57,5 +59,29 @@ describe('a failed lookup, at metadata telemetry', () => {
     const line = logs.find((l) => l.message === 'Autocomplete failed');
     expect(line?.context.error).toBe('all shards failed');
     expect(line?.context).not.toHaveProperty('contentRedacted');
+  });
+});
+
+describe('the error a failed lookup rethrows, logged by the API', () => {
+  const run = async (experienceId: string, lookup: () => Promise<unknown>) => {
+    setExperienceTelemetryOverride('exp-metadata', 'metadata');
+    setExperienceTelemetryOverride('exp-full', 'full');
+    const error = await withExperienceContext(experienceId, () => lookup().catch((e) => e));
+    logs.length = 0;
+    describeError(error, 500, { operation: 'lookup' });
+    clearAllTelemetryOverrides();
+    return JSON.stringify(logs, (_k, v) => (v instanceof Error ? { message: v.message } : v));
+  };
+
+  it('autocomplete: redacted at metadata, exact at full', async () => {
+    engine.autocomplete.mockRejectedValue(new Error(`Failed to parse prefix [${WORDS}]`));
+    expect(await run('exp-metadata', () => autocompleteById('idx', { query: WORDS }))).not.toMatch(/jane|48213/i);
+    expect(await run('exp-full', () => autocompleteById('idx', { query: WORDS }))).toContain(WORDS);
+  });
+
+  it('getDocumentById: redacted at metadata, exact at full', async () => {
+    engine.getDocument.mockRejectedValue(new Error(`document [${WORDS}] could not be read`));
+    expect(await run('exp-metadata', () => getDocumentById({ id: 'idx' }, WORDS))).not.toMatch(/jane|48213/i);
+    expect(await run('exp-full', () => getDocumentById({ id: 'idx' }, WORDS))).toContain(WORDS);
   });
 });

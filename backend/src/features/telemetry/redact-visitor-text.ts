@@ -40,6 +40,15 @@ export interface VisitorInputs {
 export const MIN_BARE_LENGTH = 3;
 /** The shortest start of a longer text that still counts as an echo cut off by the engine */
 const MIN_TRUNCATED_PREFIX = 8;
+/** Bounds on the work: a public caller chooses how many filter values, and how long, a failure is redacted against */
+const MAX_CANDIDATES = 50;
+const MAX_QUERIES = 10;
+const MAX_CANDIDATE_LENGTH = 2000;
+const MAX_STRINGS_SCANNED = 1000;
+const MAX_REQUEST_DEPTH = 8;
+const MAX_REQUEST_NODES = 1000;
+/** What is stored in place of a text when redacting it failed: never the raw text */
+export const REDACTION_FAILED_TEXT = '[redacted:error text]';
 const ELLIPSES = ['…', '...'];
 // Private-use characters that stand for a placeholder while a message is worked on
 const MARK_OPEN = '\uE000';
@@ -54,23 +63,30 @@ function candidates(inputs: VisitorInputs): Array<{ text: string; placeholder: s
   const out: Array<{ text: string; placeholder: string }> = [];
   const seen = new Set<string>();
   const add = (text: string, placeholder: string) => {
-    const trimmed = text.trim();
+    const trimmed = text.trim().slice(0, MAX_CANDIDATE_LENGTH);
     if (!trimmed || seen.has(trimmed.toLowerCase())) return;
     seen.add(trimmed.toLowerCase());
     out.push({ text: trimmed, placeholder });
   };
-  for (const query of [inputs.query ?? []].flat()) if (typeof query === 'string') add(query, REDACTED_QUERY);
+  for (const query of [inputs.query ?? []].flat().slice(0, MAX_QUERIES)) if (typeof query === 'string') add(query, REDACTED_QUERY);
+  const queries = out.length;
   for (const value of flatten(inputs.filterValues ?? [])) add(value, REDACTED_VALUE);
-  return out.sort((a, b) => b.text.length - a.text.length);
+  // The query is always looked for; of the values, the longest (most specific) first, and the rest beyond the cap are not
+  const byLength = (a: { text: string }, b: { text: string }) => b.text.length - a.text.length;
+  const values = out.slice(queries).sort(byLength).slice(0, MAX_CANDIDATES - queries);
+  return [...out.slice(0, queries), ...values].sort(byLength);
 }
 
 function flatten(values: unknown[]): string[] {
-  return values.flatMap((v): string[] => {
-    if (Array.isArray(v)) return flatten(v);
-    if (typeof v === 'string') return [v];
-    if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') return [String(v)];
-    return [];
-  });
+  const out: string[] = [];
+  const walk = (v: unknown, depth: number) => {
+    if (out.length >= MAX_STRINGS_SCANNED) return;
+    if (Array.isArray(v)) { if (depth < MAX_REQUEST_DEPTH) v.forEach((item) => walk(item, depth + 1)); return; }
+    if (typeof v === 'string') out.push(v);
+    else if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') out.push(String(v));
+  };
+  values.forEach((v) => walk(v, 0));
+  return out;
 }
 
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -88,6 +104,15 @@ function spellings(text: string): string[] {
  * replaced too), and an echo the engine cut short. Text that repeats nothing is returned as is.
  */
 export function redactVisitorText(message: string, inputs: VisitorInputs): string {
+  try {
+    return redact(message, inputs);
+  } catch {
+    // Redaction itself failed: the raw text is not an option
+    return REDACTION_FAILED_TEXT;
+  }
+}
+
+function redact(message: string, inputs: VisitorInputs): string {
   const found = candidates(inputs);
   if (found.length === 0) return message;
   // Placeholders go in as markers and are written out at the end, so a later input
@@ -107,19 +132,29 @@ export function redactVisitorText(message: string, inputs: VisitorInputs): strin
   return out.replaceAll(marker(REDACTED_QUERY), REDACTED_QUERY).replaceAll(marker(REDACTED_VALUE), REDACTED_VALUE);
 }
 
-/** An echo the engine cut off: the start of the text followed by an ellipsis */
+/**
+ * An echo the engine cut off: the start of the text (at least 8 characters, not all of it)
+ * followed by an ellipsis, with a wrapper around it if there is one. One pass over the message.
+ */
 function redactCutShortEcho(message: string, text: string, placeholder: string): string {
   if (text.length <= MIN_TRUNCATED_PREFIX) return message;
-  let out = message;
-  for (let length = text.length - 1; length >= MIN_TRUNCATED_PREFIX; length--) {
-    const prefix = escapeRegExp(text.slice(0, length));
-    const pattern = new RegExp(`[\\["']?${prefix}(?:${ELLIPSES.map(escapeRegExp).join('|')})[\\]"']?`, 'gi');
-    if (pattern.test(out)) {
-      out = out.replace(pattern, placeholder);
-      break;
-    }
+  const lower = message.toLowerCase();
+  const head = text.slice(0, MIN_TRUNCATED_PREFIX).toLowerCase();
+  const wanted = text.toLowerCase();
+  let out = '';
+  let from = 0;
+  for (let at = lower.indexOf(head, from); at !== -1; at = lower.indexOf(head, from)) {
+    let end = at + MIN_TRUNCATED_PREFIX;
+    while (end < lower.length && end - at < wanted.length - 1 && lower[end] === wanted[end - at]) end++;
+    const ellipsis = ELLIPSES.find((e) => lower.startsWith(e, end));
+    if (!ellipsis) { out += message.slice(from, at + 1); from = at + 1; continue; }
+    const open = at > from && '["\''.includes(message[at - 1]) ? 1 : 0;
+    const after = end + ellipsis.length;
+    const close = after < message.length && ']"\''.includes(message[after]) ? 1 : 0;
+    out += message.slice(from, at - open) + placeholder;
+    from = after + close;
   }
-  return out;
+  return out + message.slice(from);
 }
 
 // ============================================================================
@@ -183,14 +218,17 @@ export function visitorInputsFor(error?: unknown): VisitorInputs {
 /** The query and filter values of a request as the visitor sent them (filters may be nested) */
 export function inputsOfRequest(request: { query?: unknown; filters?: unknown } | undefined | null): VisitorInputs {
   const values: unknown[] = [];
-  const walk = (node: unknown) => {
-    if (Array.isArray(node)) { node.forEach(walk); return; }
+  let nodes = 0;
+  // Bounded: a request is the visitor's, so its depth and size are theirs to choose
+  const walk = (node: unknown, depth: number) => {
+    if (depth > MAX_REQUEST_DEPTH || ++nodes > MAX_REQUEST_NODES) return;
+    if (Array.isArray(node)) { node.forEach((n) => walk(n, depth + 1)); return; }
     if (typeof node !== 'object' || node === null) return;
     const { value, filters, conditions, and, or, not } = node as Record<string, unknown>;
-    if (value !== undefined) values.push(value);
-    [filters, conditions, and, or, not].forEach(walk);
+    if (value !== undefined && values.length < MAX_REQUEST_NODES) values.push(value);
+    [filters, conditions, and, or, not].forEach((n) => walk(n, depth + 1));
   };
-  walk(request?.filters);
+  walk(request?.filters, 0);
   return { query: typeof request?.query === 'string' ? request.query : undefined, filterValues: values };
 }
 
@@ -238,5 +276,9 @@ export function redactDeep(value: unknown, inputs: VisitorInputs): { value: unkn
     if (Array.isArray(node)) return node.map((v) => walk(v, depth + 1));
     return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v, depth + 1)]));
   };
-  return { value: walk(value, 0), changed };
+  try {
+    return { value: walk(value, 0), changed };
+  } catch {
+    return { value: REDACTION_FAILED_TEXT, changed: true };
+  }
 }

@@ -6,6 +6,8 @@ import {
   attachVisitorInputs,
   currentVisitorInputs,
   inputsOfRequest,
+  REDACTION_FAILED_TEXT,
+  redactDeep,
   redactVisitorText,
   runWithVisitorInputs,
   visitorInputsFor,
@@ -166,5 +168,52 @@ describe('visitorInputsFromAttributes', () => {
 
   it('ignores a tool input that is not JSON', () => {
     expect(visitorInputsFromAttributes({ 'alpha.tool.input_params': 'not json' }).filterValues).toEqual([]);
+  });
+});
+
+describe('bounds and failing safe', () => {
+  const timed = <T>(fn: () => T): { out: T; ms: number } => { const t = Date.now(); const out = fn(); return { out, ms: Date.now() - t }; };
+
+  it('redacts against 10,000 filter values within a small time budget, without throwing', () => {
+    const filters = Array.from({ length: 10_000 }, (_, i) => ({ field: 'f', operator: 'eq', value: `value-number-${i}-${'x'.repeat(40)}` }));
+    const { out, ms } = timed(() => {
+      const inputs = inputsOfRequest({ query: 'shirts', filters });
+      return redactVisitorText('Failed to parse query [shirts] near value-number-120-' + 'x'.repeat(40), inputs);
+    });
+    expect(out).toBe(`Failed to parse query ${Q} near ${V}`);
+    expect(ms).toBeLessThan(1000);
+  });
+
+  it('looks for at most 50 values, the longest first, and always for the query', () => {
+    const values = Array.from({ length: 100 }, (_, i) => `v${'x'.repeat(i + 3)}`);
+    const out = redactVisitorText(`${values[99]} / ${values[0]} / shirts`, { query: 'shirts', filterValues: values });
+    expect(out).toBe(`${V} / ${values[0]} / ${Q}`);
+  });
+
+  it('takes a bounded number of values from a very large request', () => {
+    const inputs = inputsOfRequest({ filters: Array.from({ length: 10_000 }, (_, i) => ({ value: `v${i}` })) });
+    expect(inputs.filterValues!.length).toBeLessThanOrEqual(1000);
+  });
+
+  it('reads a deeply nested request without overflowing the stack, to a limited depth', () => {
+    let node: Record<string, unknown> = { value: 'deepest-value' };
+    for (let i = 0; i < 50_000; i++) node = { and: [node] };
+    const { out, ms } = timed(() => inputsOfRequest({ filters: [{ value: 'top-value-here', and: [node] }] }));
+    expect(out.filterValues).toEqual(['top-value-here']);
+    expect(ms).toBeLessThan(1000);
+  });
+
+  it('redacts against very long values and many repeats within the budget', () => {
+    const long = 'abcdefghij'.repeat(5_000);
+    const { out, ms } = timed(() => redactVisitorText(`bad [${long}] and ${long.slice(0, 40)}…`, { query: long, filterValues: Array.from({ length: 200 }, (_, i) => `${long}${i}`) }));
+    expect(out).not.toContain('abcdefghij');
+    expect(ms).toBeLessThan(1000);
+  });
+
+  it('puts a fixed text in place of the message when redaction itself fails, and does not throw', () => {
+    const broken = { get query(): string { throw new Error('boom'); } } as unknown as { query: string };
+    expect(redactVisitorText('Failed to parse query [secret words]', broken)).toBe(REDACTION_FAILED_TEXT);
+    expect(REDACTION_FAILED_TEXT).toBe('[redacted:error text]');
+    expect(redactDeep({ a: 'secret words' }, broken)).toEqual({ value: { a: REDACTION_FAILED_TEXT }, changed: true });
   });
 });

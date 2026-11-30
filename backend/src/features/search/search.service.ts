@@ -681,7 +681,15 @@ export interface AutocompleteResponse {
 /**
  * Get autocomplete suggestions for an index
  */
-export async function autocomplete(
+export function autocomplete(
+    identifier: SearchIndexIdentifier,
+    request: AutocompleteRequest
+): Promise<AutocompleteResponse> {
+    // The typed text and its experience go with an error the lookup throws, for whoever logs it
+    return runWithVisitorInputs({ query: request.query, experienceId: experienceContextStore.getStore()?.experienceId }, () => runAutocomplete(identifier, request));
+}
+
+async function runAutocomplete(
     identifier: SearchIndexIdentifier,
     request: AutocompleteRequest
 ): Promise<AutocompleteResponse> {
@@ -816,7 +824,15 @@ export interface GetDocumentResponse {
  * Get a single document by ID from an index
  * Respects field configurations (only returns fields with includeInResponse: true)
  */
-export async function getDocumentById(
+export function getDocumentById(
+    identifier: SearchIndexIdentifier,
+    documentId: string
+): Promise<GetDocumentResponse | null> {
+    // What the visitor named (Find Record) goes with an error the lookup throws, like a query
+    return runWithVisitorInputs({ query: documentId, experienceId: experienceContextStore.getStore()?.experienceId }, () => runGetDocumentById(identifier, documentId));
+}
+
+async function runGetDocumentById(
     identifier: SearchIndexIdentifier,
     documentId: string
 ): Promise<GetDocumentResponse | null> {
