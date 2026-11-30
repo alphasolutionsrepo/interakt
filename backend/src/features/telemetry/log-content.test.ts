@@ -139,6 +139,19 @@ describe('failure and reason text', () => {
     expect(redactedError(error, 'exp-metadata', inputs).error).toMatchObject({ status: 400, provider: 'Elasticsearch', message: 'Failed to parse query [redacted:query]' });
   });
 
+  it('leaves an error with a deeply nested field untouched when no visitor words are in scope', () => {
+    const deep = { a: { b: { c: { d: { e: 'x' } } } } };
+    const error = Object.assign(new Error('all shards failed'), { details: deep });
+    expect(redactedError(error, 'exp-metadata')).toEqual({ error, redacted: false });
+    expect((redactedError(error, 'exp-metadata').error as { details: unknown }).details).toBe(deep);
+  });
+
+  it('still never returns the raw fields when redaction itself fails', () => {
+    const error = Object.assign(new Error(text), { details: { query: text } });
+    const out = redactedError(error, 'exp-metadata', inputs).error as { details: { query: string } };
+    expect(out.details.query).not.toContain('defer');
+  });
+
   it('redacts an error and its causes, then leaves an unrelated one alone', () => {
     const error = new TypeError(text, { cause: new Error(`engine: ${text}`) });
     const { error: logged } = redactedError(error, 'exp-metadata', inputs);

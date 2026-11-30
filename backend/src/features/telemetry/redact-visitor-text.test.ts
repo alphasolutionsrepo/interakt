@@ -275,3 +275,25 @@ describe('bounds and failing safe', () => {
     expect(redactDeep({ a: 'secret words' }, broken)).toEqual({ value: { a: REDACTION_FAILED_TEXT }, changed: true });
   });
 });
+
+describe('a filter value longer than the 2,000 characters that are looked for', () => {
+  const value = Array.from({ length: 300 }, (_, i) => `word${i}x`).join(' ');
+
+  it('is replaced whole, not only its first 2,000 characters', () => {
+    expect(value.length).toBeGreaterThan(2000);
+    const out = redactVisitorText(`Failed: "${value}" is not valid`, { filterValues: [value] });
+    expect(out).toBe('Failed: [redacted:value] is not valid');
+    expect(out).not.toContain('word299x');
+  });
+
+  it('is replaced whole when the engine wrote it JSON-escaped', () => {
+    const quoted = `${value} "end"`;
+    const out = redactVisitorText(`bad ${JSON.stringify(quoted)} here`, { filterValues: [quoted] });
+    expect(out).not.toMatch(/word299x|end/);
+  });
+
+  it('takes only as much of the rest as the text repeats, and leaves what follows', () => {
+    const out = redactVisitorText(`${value.slice(0, 2600)} and more words`, { filterValues: [value] });
+    expect(out).toBe('[redacted:value] and more words');
+  });
+});

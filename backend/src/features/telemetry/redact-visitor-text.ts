@@ -67,14 +67,16 @@ const MARK_CLOSE = '\uE001';
 // ============================================================================
 
 /** The inputs a text may contain as plain strings, longest first so the wider text wins */
-function candidates(inputs: VisitorInputs): Array<{ text: string; placeholder: string }> {
-  const out: Array<{ text: string; placeholder: string }> = [];
+function candidates(inputs: VisitorInputs): Array<{ text: string; placeholder: string; full: string }> {
+  const out: Array<{ text: string; placeholder: string; full: string }> = [];
   const seen = new Set<string>();
   const add = (text: string, placeholder: string) => {
-    const trimmed = text.trim().slice(0, MAX_CANDIDATE_LENGTH);
-    if (!trimmed || seen.has(trimmed.toLowerCase())) return;
-    seen.add(trimmed.toLowerCase());
-    out.push({ text: trimmed, placeholder });
+    // `full` is the value as far as a text can hold it; `text` is what is looked for (capped), `full` extends a hit past the cap
+    const full = text.trim().slice(0, MAX_TEXT_LENGTH);
+    const trimmed = full.slice(0, MAX_CANDIDATE_LENGTH);
+    if (!trimmed || seen.has(full.toLowerCase())) return;
+    seen.add(full.toLowerCase());
+    out.push({ text: trimmed, placeholder, full });
   };
   for (const query of boundedQueries([inputs.query ?? []].flat())) if (typeof query === 'string') add(query, REDACTED_QUERY);
   const queries = out.length;
@@ -186,7 +188,7 @@ function folded(spelling: string): string {
 /** Everything needed to redact against one set of inputs, built once */
 interface Matcher {
   /** What to look for: a candidate's spellings, in the order of candidates (the longest first) */
-  patterns: { pattern: string; candidate: number; bare: boolean }[];
+  patterns: { pattern: string; candidate: number; bare: boolean; /** For a value longer than the cap: the whole value as spelled the same way, folded, to extend a hit of its start over the rest */ whole?: string[] }[];
   /** The marker each candidate is replaced with */
   placeholders: string[];
   /** Candidates long enough to be an echo cut short: the whole of it and its first MIN_TRUNCATED_PREFIX characters */
@@ -201,10 +203,13 @@ function compile(inputs: VisitorInputs): Matcher {
   const found = candidates(inputs);
   const patterns: Matcher['patterns'] = [];
   const cut: Matcher['cut'] = [];
-  found.forEach(({ text }, candidate) => {
+  found.forEach(({ text, full }, candidate) => {
     const bare = text.length >= MIN_BARE_LENGTH;
+    const wholes = full.length > text.length ? [...new Set(spellings(full).map(folded))] : [];
     for (const spelling of new Set(spellings(text).map(folded))) {
-      if (spelling) patterns.push({ pattern: spelling, candidate, bare });
+      if (!spelling) continue;
+      const longer = wholes.filter((w) => w.length > spelling.length && w.startsWith(spelling));
+      patterns.push({ pattern: spelling, candidate, bare, ...(longer.length > 0 && { whole: longer }) });
     }
     const whole = folded(text);
     if (whole.length > MIN_TRUNCATED_PREFIX) cut.push({ text: whole, head: whole.slice(0, MIN_TRUNCATED_PREFIX), candidate });
@@ -255,15 +260,28 @@ function withWrapper(view: string, start: number, end: number): { start: number;
   return undefined;
 }
 
+/** How much of a value's rest (past the part that was looked for) follows at `from`: literal, the longest of its spellings */
+function restOfValue(view: string, from: number, skip: number, wholes: string[], budget: Budget): number {
+  let best = 0;
+  for (const whole of wholes) {
+    let n = 0;
+    while (from + n < view.length && skip + n < whole.length && view[from + n] === whole[skip + n]) n++;
+    budget.spend(n + 1);
+    best = Math.max(best, n);
+  }
+  return best;
+}
+
 function exactHits(view: string, matcher: Matcher, budget: Budget): Hit[] {
   const hits: Hit[] = [];
-  for (const { pattern, candidate, bare } of matcher.patterns) {
+  for (const { pattern, candidate, bare, whole } of matcher.patterns) {
     budget.spend(view.length);
     for (let at = view.indexOf(pattern); at !== -1; at = view.indexOf(pattern, at + 1)) {
       budget.spend(1);
-      const wrapped = withWrapper(view, at, at + pattern.length);
+      const end = at + pattern.length + (whole ? restOfValue(view, at + pattern.length, pattern.length, whole, budget) : 0);
+      const wrapped = withWrapper(view, at, end);
       if (wrapped) hits.push({ ...wrapped, candidate });
-      else if (bare) hits.push({ start: at, end: at + pattern.length, candidate });
+      else if (bare) hits.push({ start: at, end, candidate });
     }
   }
   return hits;
@@ -470,6 +488,15 @@ export function visitorInputsFromAttributes(attributes: Record<string, unknown>)
   return mergeVisitorInputs({ query }, fromTool);
 }
 
+/** True only when the inputs are read fine and hold no text to look for; unreadable inputs are not "nothing" */
+function hasNothingToReplace(inputs: VisitorInputs): boolean {
+  try {
+    return matcherFor(inputs).patterns.length === 0;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * A structure (an error's details) with the visitor's words replaced in every text it holds.
  * Keys and non-text values stay. `changed` says whether anything was replaced.
@@ -496,6 +523,8 @@ export function redactDeep(
     return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, ++nodes > maxNodes ? cutOff() : walk(v, depth + 1)]));
   };
   try {
+    // Nothing the visitor typed is in scope: there is nothing to replace, so the value is left as it is
+    if (hasNothingToReplace(inputs)) return { value, changed: false };
     return { value: walk(value, 0), changed };
   } catch {
     return { value: REDACTION_FAILED_TEXT, changed: true };

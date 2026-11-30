@@ -238,9 +238,14 @@ async function unknownFieldNames(
   if (named.length === 0) return [];
   const known = new Set<string>();
   for (const fields of externalFields.values()) for (const f of fields) known.add(f.name);
-  for (const idx of indexes) {
-    const index = await searchIndexService.getSearchIndexById(idx.searchIndexId);
-    for (const f of index?.fields ?? []) known.add(f.fieldName);
+  try {
+    // The service keeps index definitions cached; looked up together, not one after another
+    const loaded = await Promise.all(indexes.map((idx) => searchIndexService.getSearchIndexById(idx.searchIndexId)));
+    for (const index of loaded) for (const f of index?.fields ?? []) known.add(f.fieldName);
+  } catch {
+    // Redaction must never fail a search: without the definitions, no name can be told known,
+    // so every name the request sends is treated as the visitor's
+    known.clear();
   }
   // A sub-field of a known one ("title.keyword") is known too
   const isKnown = (name: string) => known.has(name) || known.has(name.split('.')[0]);

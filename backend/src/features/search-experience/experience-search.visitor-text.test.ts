@@ -133,3 +133,27 @@ describe('looking up the index fields to tell known names from the visitor\'s', 
     expect(await lookups('exp-full', withSort)).toBe(plain);
   });
 });
+
+describe('when the index fields can not be looked up for redaction', () => {
+  const withSort = { query: 'shirts', sort: [{ field: 'price', direction: 'asc' as const }] };
+
+  it('the search still runs', async () => {
+    const { getSearchIndexById } = await import('@/features/search-index/search-index.service');
+    vi.mocked(getSearchIndexById).mockRejectedValueOnce(new Error('db blip'));
+    engine.search.mockResolvedValue({ hits: [], total: { value: 0, relation: 'eq' }, took: 1 });
+
+    const result = await executeExperienceSearch(experienceAt('exp-metadata', 'managed'), withSort, { source: 'api' });
+
+    expect(result.results.total.value).toBe(0);
+  });
+
+  it('every field name the request sends is treated as the visitor\'s words', async () => {
+    const { getSearchIndexById } = await import('@/features/search-index/search-index.service');
+    vi.mocked(getSearchIndexById).mockRejectedValueOnce(new Error('db blip'));
+    engine.search.mockRejectedValue(new Error('No mapping found for [price] in order to sort on'));
+
+    await failing(experienceAt('exp-metadata', 'managed'), withSort);
+
+    expect(String(tracked[0]?.errorMessage)).toContain('No mapping found for [redacted:value] in order to sort on');
+  });
+});
