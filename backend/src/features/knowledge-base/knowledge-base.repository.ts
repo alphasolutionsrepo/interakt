@@ -186,7 +186,7 @@ export async function keywordSearchChunks(
   const terms = keywordTermsFrom(query);
   if (terms.length === 0) return [];
 
-  // Terms are composed (NFC) and so is the stored text (createChunks writes NFC; migration 0044
+  // Terms are composed (NFC) and so is the stored text (createChunks writes NFC; migration 0045
   // converted older rows), so the column is compared as it is. Normalizing it per query made
   // the search several times slower on large knowledge bases.
   const content = sql`${knowledgeChunks.content}`;

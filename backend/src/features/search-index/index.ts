@@ -182,7 +182,6 @@ export {
     migrateLegacyConfig,
 
     // UI constants for edit forms
-    ES_LANGUAGES,
     REFRESH_INTERVALS,
     FIELDS_REQUIRING_REINDEX,
     getReindexFieldsForProvider,

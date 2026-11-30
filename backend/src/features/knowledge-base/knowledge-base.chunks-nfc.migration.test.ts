@@ -1,7 +1,7 @@
 // src/features/knowledge-base/knowledge-base.chunks-nfc.migration.test.ts
 
 /**
- * Migration 0044: stored knowledge chunk text becomes composed (NFC), so keyword search can
+ * Migration 0045: stored knowledge chunk text becomes composed (NFC), so keyword search can
  * compare the column directly. Rows already composed are left as they are.
  *
  * Runs the migration file on a real Postgres (PGlite).
@@ -13,7 +13,7 @@ import path from 'path';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-const MIGRATION = readFileSync(path.join(__dirname, '../../../db/drizzle/0044_knowledge_chunks_nfc.sql'), 'utf8');
+const MIGRATION = readFileSync(path.join(__dirname, '../../../db/drizzle/0045_knowledge_chunks_nfc.sql'), 'utf8');
 
 const COMPOSED = 'Gusseisentöpfe in drei Farben.'.normalize('NFC');
 const DECOMPOSED = COMPOSED.normalize('NFD');
@@ -35,7 +35,7 @@ beforeAll(async () => {
 
 afterAll(async () => { await db.close(); });
 
-describe('migration 0044', () => {
+describe('migration 0045', () => {
   it('runs on a UTF8 database', async () => {
     const { rows } = await db.query<{ enc: string }>(
       'SELECT pg_encoding_to_char(encoding) AS enc FROM pg_database WHERE datname = current_database()',
@@ -54,10 +54,12 @@ describe('migration 0044', () => {
     expect(await content('plain')).toBe(PLAIN);
   });
 
-  it('is listed in the journal after 0043', () => {
+  it('is listed in the journal right after 0044, with a later timestamp', () => {
     const journal = JSON.parse(readFileSync(path.join(__dirname, '../../../db/drizzle/meta/_journal.json'), 'utf8'));
-    const tags = journal.entries.map((e: { tag: string }) => e.tag);
-    expect(tags.at(-1)).toBe('0044_knowledge_chunks_nfc');
-    expect(journal.entries.at(-1).when).toBeGreaterThan(journal.entries.at(-2).when);
+    const at = journal.entries.findIndex((e: { tag: string }) => e.tag === '0045_knowledge_chunks_nfc');
+    expect(at).toBeGreaterThan(0);
+    expect(journal.entries[at - 1].tag.startsWith('0044_')).toBe(true);
+    // drizzle applies a migration only when its timestamp is later than the last one applied
+    expect(journal.entries[at].when).toBeGreaterThan(journal.entries[at - 1].when);
   });
 });

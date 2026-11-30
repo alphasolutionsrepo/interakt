@@ -86,7 +86,7 @@ export interface IndexSettingsBuildContext {
      */
     synonyms?: string[];
     /**
-     * Index language for text analysis (see ES_LANGUAGES / AZURE_LANGUAGES).
+     * Index language for text analysis (see getIndexLanguages in index-languages.ts).
      * Drives stemming and the built-in stop word list, so a search for
      * "jackets" matches a document containing "jacket". Defaults to 'english'.
      */
@@ -452,6 +452,19 @@ export interface DocumentProvider {
  * Maps internal/logical field types (e.g., 'text', 'keyword', 'float')
  * to provider-specific mapping definitions.
  */
+/** The field properties a {@link FieldMapper} reads, from the search index configuration. */
+export interface FieldMapperInput {
+    fieldType: string;
+    isAutocomplete?: boolean;
+    isFacetable?: boolean;
+    isSearchable?: boolean;
+    customAnalyzer?: string | null;
+    /** The index language; a provider that sets analyzers per field uses it for searchable text fields */
+    language?: string | null;
+    /** Provider-specific field settings (from providerFieldSettings JSON column) */
+    providerFieldSettings?: Record<string, unknown>;
+}
+
 export interface FieldMapper {
     /**
      * Map a field definition to provider-specific mapping.
@@ -459,14 +472,7 @@ export interface FieldMapper {
      * @param field - Field properties from the search index configuration
      * @returns Provider-specific mapping object, or null if the type is unsupported
      */
-    mapFieldType(field: {
-        fieldType: string;
-        isAutocomplete?: boolean;
-        isFacetable?: boolean;
-        customAnalyzer?: string | null;
-        /** Provider-specific field settings (from providerFieldSettings JSON column) */
-        providerFieldSettings?: Record<string, unknown>;
-    }): Record<string, unknown> | null;
+    mapFieldType(field: FieldMapperInput): Record<string, unknown> | null;
 
     /**
      * Get the correct field path for aggregation/faceting queries.
