@@ -13,6 +13,7 @@ import * as dataSourceService from '@/features/data-source/data-source.service';
 import { getConnector } from '@/features/data-source/external-search/external-search.service';
 import { findDocumentByField, resolveIdField } from '@/features/data-source/external-search/external-document';
 import type { ExternalSearchHit } from '@/features/data-source/external-search/external-search.types';
+import { searchAndLearn } from '@/features/data-source/external-search/search-and-learn';
 import { executeFileStoreLookup } from './file-store';
 import {
   IDENTIFIER_FIELD,
@@ -265,7 +266,7 @@ async function lookupFromExternalSource(
 
   // Fallback, as for managed indexes: the "id" is often a name or title the planner
   // took from an earlier answer. Only a hit that is the record asked for is returned.
-  const searched = await connector.search(source, { query: documentId, offset: 0, limit: FALLBACK_CANDIDATES }, fields);
+  const searched = await searchAndLearn(connector, source.dataSourceId, source, { query: documentId, offset: 0, limit: FALLBACK_CANDIDATES }, fields);
   const resolved = resolveMatch(documentId, searched.hits, roles);
   if (resolved.several) return severalMatch(documentId, resolved.several, roles);
   const match = resolved.one;

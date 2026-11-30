@@ -18,6 +18,7 @@ import type {
 import { resolveExternalConnection } from './external-connection';
 import * as dataSourceService from '../data-source.service';
 import { getExternalDocument } from './external-document';
+import { searchAndLearn } from './search-and-learn';
 import type {
   ExternalSearchConnector,
   ExternalSearchHit,
@@ -63,7 +64,7 @@ export async function searchExternalSource(
   request: ExternalSearchRequest,
 ): Promise<ExternalSourceSearch> {
   const { ds, connection, connector, fields } = await resolveExternalSource(dataSourceId);
-  const result = await connector.search(connection, request, fields);
+  const result = await searchAndLearn(connector, ds.id, connection, request, fields);
 
   return { dataSource: { id: ds.id, name: ds.name, fields }, result };
 }

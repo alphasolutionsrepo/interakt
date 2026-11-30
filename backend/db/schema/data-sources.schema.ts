@@ -216,6 +216,8 @@ export interface DataSourceField {
    * that sees a value refreshes it.
    */
   valueTypeLocked?: boolean;
+  /** Set when a search learned the value type because Sitecore refused the other one; a rediscovery keeps it */
+  valueTypeLearned?: boolean;
   /**
    * The field name to use in filter and sort expressions when it differs from `name`.
    * Elasticsearch `text` fields are not exact-matchable, but usually carry a `keyword`

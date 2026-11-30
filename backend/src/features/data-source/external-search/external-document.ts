@@ -9,6 +9,7 @@
 
 import 'server-only';
 
+import { searchAndLearn } from './search-and-learn';
 import { ExternalSearchError, type ExternalConnection, type ExternalSearchConnector, type ExternalSearchHit } from './external-search.types';
 
 import type { DataSourceField } from '@/db/schema/data-sources.schema';
@@ -57,8 +58,11 @@ async function searchByField(
   fields: DataSourceField[],
   onFailure: 'ignore' | 'throw',
 ): Promise<{ hit?: ExternalSearchHit; applied: boolean }> {
-  const result = await connector
-    .search(connection, { query: '*', offset: 0, limit: 1, filters: [{ field, operator: 'eq', value: documentId }] }, fields)
+  const request = { query: '*', offset: 0, limit: 1, filters: [{ field, operator: 'eq' as const, value: documentId }] };
+  // Through searchAndLearn when the source is known, so a value type Sitecore taught the retry is saved
+  const result = await (connection.dataSourceId
+    ? searchAndLearn(connector, connection.dataSourceId, connection, request, fields)
+    : connector.search(connection, request, fields))
     .catch((error: unknown) => {
       if (onFailure === 'throw') {
         // An engine that answers 400 refused the filter itself (an id attribute it cannot filter on, or a value of the wrong type):

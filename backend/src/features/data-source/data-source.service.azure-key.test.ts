@@ -8,7 +8,20 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const repository = vi.hoisted(() => ({ getDataSourceById: vi.fn(), updateDataSource: vi.fn(async () => ({})) }));
+const repository = vi.hoisted(() => {
+  const schemas: unknown[] = [];
+  return {
+    schemas,
+    getDataSourceById: vi.fn(),
+    updateDataSource: vi.fn(async () => ({})),
+    // The health check writes its schema under a row lock over what is stored (nothing, here)
+    updateSchemaLocked: vi.fn(async (_id: string, change: (schema: null) => unknown) => {
+      const next = change(null);
+      if (next) schemas.push(next);
+      return Boolean(next);
+    }),
+  };
+});
 vi.mock('./data-source.repository', () => repository);
 vi.mock('@/features/search-experience/search-experience.cache', () => ({ invalidateByDataSource: vi.fn() }));
 vi.mock('@/features/search-index/search-index.repository', () => ({}));
@@ -39,8 +52,8 @@ describe('Azure AI Search schema discovery', () => {
 
     await performHealthCheck('ds-key');
 
-    const saved = (repository.updateDataSource.mock.calls as unknown as unknown[][]).at(-1)?.[1] as { schema?: { fields: Array<{ name: string; isKey?: boolean }> } };
-    const fields = saved.schema?.fields ?? [];
+    const saved = repository.schemas.at(-1) as { fields: Array<{ name: string; isKey?: boolean }> } | undefined;
+    const fields = saved?.fields ?? [];
     expect(fields.find((f) => f.name === 'sku')?.isKey).toBe(true);
     expect(fields.find((f) => f.name === 'title')?.isKey).toBeUndefined();
     // and the save validation does not strip it

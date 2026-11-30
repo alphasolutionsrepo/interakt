@@ -9,7 +9,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const repository = vi.hoisted(() => ({ getDataSourceById: vi.fn(), updateDataSource: vi.fn(async () => ({})) }));
+const repository = vi.hoisted(() => ({ getDataSourceById: vi.fn(), updateDataSource: vi.fn(async () => ({})), updateSchemaLocked: vi.fn(async () => true) }));
 vi.mock('./data-source.repository', () => repository);
 vi.mock('@/features/search-experience/search-experience.cache', () => ({ invalidateByDataSource: vi.fn() }));
 vi.mock('@/features/search-index/search-index.repository', () => ({}));
