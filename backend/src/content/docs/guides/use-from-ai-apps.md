@@ -17,7 +17,7 @@ Two things, both read-only:
 
 It can never change anything. It reaches the same sources the experience searches, and only the fields the experience shows. A field you keep out of search results stays out for AI apps too: on an Interakt index, switch off **Include in response** for the field; on an external data source, switch off **Retrievable** in the data source's field settings.
 
-The AI app writes its own search words, so Interakt's query understanding is not used for these searches, and no Interakt AI model runs for them. The experience's limits apply as usual, and its searches show up in Analytics as coming from an AI app.
+The AI app writes its own search words, so Interakt's query understanding (an AI model call) is not used for these searches. A semantic or hybrid index still turns the query into an embedding, as it does for any search. The experience's limits apply as usual, and its searches show up in Analytics as coming from an AI app.
 
 ## Turn it on
 

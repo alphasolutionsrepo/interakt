@@ -24,8 +24,8 @@ import { z } from '@/shared/validation/zod';
 
 /**
  * The experience as an AI app searches it: without query understanding. The calling app's own
- * model already writes a focused query, and an open address must not run Interakt's model for
- * anyone who calls it.
+ * model already writes a focused query, and an open address must not run Interakt's language
+ * model for anyone who calls it. A semantic or hybrid index still embeds the query, as any search does.
  */
 export function withoutQueryUnderstanding(experience: SearchExperienceWithIndexes): SearchExperienceWithIndexes {
   const aiConfig = experience.aiConfig;
