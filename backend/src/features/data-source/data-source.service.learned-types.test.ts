@@ -8,7 +8,7 @@
  */
 
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DataSourceField } from '@/db/schema/data-sources.schema';
 import { dataSources } from '@/db/schema';
@@ -21,7 +21,7 @@ vi.mock('@/features/search-index/search-index.repository', () => ({}));
 vi.mock('@/features/secrets/secrets.service', () => ({ resolveSecret: vi.fn() }));
 vi.mock('@/features/tools/tools.service', () => ({}));
 
-import { saveLearnedValueTypes } from './data-source.service';
+import { performHealthCheck, saveLearnedValueTypes } from './data-source.service';
 
 const field = (name: string, extra: Partial<DataSourceField> = {}): DataSourceField => ({
   name, displayName: name, type: 'text', providerType: 'string', valueType: 'text',
@@ -48,6 +48,40 @@ const typeOf = (fields: DataSourceField[], name: string) => fields.find((f) => f
 beforeAll(async () => { testDb = await createAppTestDb(); }, 60_000);
 afterAll(() => testDb.close());
 beforeEach(() => vi.clearAllMocks());
+
+describe('health check and a type learned while it runs', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('keeps a value type a search saved after the check read the source', async () => {
+    await store([field('year'), field('site')]);
+    await testDb.db.update(dataSources).set({
+      config: {
+        provider: 'sitecore_search',
+        connection: { url: 'https://discover.sitecorecloud.io/discover/v2/123', indexName: 'rfk_global_search', authType: 'none' },
+        providerSettings: { fixedFilters: [] },
+      },
+    } as never).where(eq(dataSources.id, id));
+
+    // The search that learns the type lands while the check is waiting on Sitecore, after the
+    // check has read the stored schema. Sitecore returns year as text, which discovery would
+    // otherwise sample as a text value.
+    let first = true;
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      if (first) {
+        first = false;
+        await saveLearnedValueTypes(id, { year: 'number' });
+      }
+      return new Response(JSON.stringify({
+        widgets: [{ rfk_id: 'rfk_global_search', total_item: 1, content: [{ id: 'a', year: '2024', site: 'www' }] }],
+      }));
+    }));
+
+    await performHealthCheck(id);
+
+    const year = (await stored()).fields.find((f) => f.name === 'year');
+    expect(year).toMatchObject({ valueType: 'number', valueTypeLearned: true });
+  });
+});
 
 describe('saveLearnedValueTypes', () => {
   it('sets the learned type on the field and leaves the other fields alone', async () => {
@@ -77,6 +111,8 @@ describe('saveLearnedValueTypes', () => {
     expect((await stored()).row.updatedAt).toEqual(before);
   });
 
+  // PGlite runs one transaction at a time, so this can't tell FOR UPDATE from its absence; it does
+  // fail on a plain read-then-write outside a transaction, which is the lost update the lock stops.
   it('keeps every type when saves for different fields run at the same time', async () => {
     await store([field('year'), field('site'), field('level')]);
 

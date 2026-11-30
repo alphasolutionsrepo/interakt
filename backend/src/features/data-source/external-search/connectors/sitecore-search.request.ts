@@ -141,7 +141,7 @@ const WRONG_TYPE = /filter value '([^']*)'[^"]*not of the expected type/i;
  * The field types to send again after Sitecore refused a filter value's type: the field
  * the refused value belongs to, as the other type (text becomes number, number becomes
  * text). Nothing when the refusal isn't about a value's type, names a value no filter
- * has, or the value would go out unchanged (a value that can't be a number stays as is).
+ * has, or more than one field carries (it can't tell which is meant), or the value would go out unchanged (a value that can't be a number stays as is).
  *
  * @param refusal - Sitecore's error message
  * @returns the types to resend with, and the ones that changed (field name → type)
@@ -163,11 +163,16 @@ export function otherValueTypes(
   });
   collect(clauses);
 
+  const carries = (values: unknown[]) =>
+    values.some((v) => (typeof v === 'string' || typeof v === 'number') && String(v) === refused);
+  // The refusal doesn't say which field it is about. With the value on several fields (set by
+  // hand or not), flipping them all could break a correctly typed one, so don't guess.
+  if ([...valuesByField.values()].filter(carries).length > 1) return undefined;
+
   const next = new Map(fieldTypes);
   const changed: Record<string, string> = {};
   for (const [field, values] of valuesByField) {
-    const named = values.some((v) => (typeof v === 'string' || typeof v === 'number') && String(v) === refused);
-    if (!named) continue;
+    if (!carries(values)) continue;
     const known = fieldTypes?.get(field);
     const current = known ?? (values.some((v) => typeof v === 'number') ? 'number' : 'text');
     if (current !== 'text' && current !== 'number') continue;

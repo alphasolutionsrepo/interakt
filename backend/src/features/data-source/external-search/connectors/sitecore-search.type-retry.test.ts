@@ -139,6 +139,29 @@ describe('Sitecore search retried with the other value type', () => {
     expect(result.learnedValueTypes).toEqual({ year: 'number' });
   });
 
+  it("doesn't guess when the refused value is on more than one field: one request, the original error", async () => {
+    numberYear.mockImplementation(async (_url, init) => {
+      const filters = JSON.parse(String(init?.body)).widget.items[0].search.filter.filters as Array<{ value: unknown }>;
+      return filters.some((f) => typeof f.value === 'string') ? refused('2024') : ok();
+    });
+
+    await expect(sitecoreSearchConnector.search(
+      connection(),
+      request([...yearFilter, { field: 'site', operator: 'eq', value: '2024' }]),
+      [field('year', 'text'), field('site', 'text')],
+    )).rejects.toThrow(/not of the expected type/);
+    expect(numberYear).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't guess when the value is on a field set by hand and another field", async () => {
+    await expect(sitecoreSearchConnector.search(
+      connection(),
+      request([...yearFilter, { field: 'site', operator: 'eq', value: '2024' }]),
+      [field('year', 'text'), field('site', 'text', { valueTypeLocked: true })],
+    )).rejects.toThrow(/not of the expected type/);
+    expect(numberYear).toHaveBeenCalledTimes(1);
+  });
+
   it('retries a type set by hand, but never reports it', async () => {
     const result = await sitecoreSearchConnector.search(connection(), request(), [field('year', 'text', { valueTypeLocked: true })]);
 

@@ -13,7 +13,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const repository = vi.hoisted(() => ({ getDataSourceById: vi.fn(), updateDataSource: vi.fn() }));
+const repository = vi.hoisted(() => ({ getDataSourceById: vi.fn(), updateDataSource: vi.fn(), updateSchemaLocked: vi.fn() }));
 vi.mock('./data-source.repository', () => repository);
 vi.mock('@/features/search-experience/search-experience.cache', () => ({ invalidateByDataSource: vi.fn() }));
 vi.mock('@/features/search-index/search-index.repository', () => ({}));
@@ -51,6 +51,10 @@ const sitecoreDefault = async (_url: string, init?: RequestInit) => {
 };
 const sitecore = vi.fn(sitecoreDefault);
 
+/** The schema the health check wrote, through the locked update */
+let written: { fields: DataSourceField[] } | undefined;
+const savedSchema = () => written as { fields: DataSourceField[] };
+
 /** The filter each call sent, in order */
 const sentFilters = () => sitecore.mock.calls.map(
   (call) => JSON.parse(String((call[1] as RequestInit).body)).widget.items[0].search.filter,
@@ -62,6 +66,14 @@ beforeEach(() => {
   sitecore.mockImplementation(sitecoreDefault);
   vi.stubGlobal('fetch', sitecore);
   repository.updateDataSource.mockResolvedValue({});
+  // The locked schema write: the change runs on the schema the source was read with, and what it returns is kept
+  written = undefined;
+  repository.updateSchemaLocked.mockImplementation(async (_id: string, change: (s: unknown) => unknown) => {
+    const current = (await repository.getDataSourceById.mock.results[0]?.value)?.schema ?? null;
+    const next = change(current);
+    if (next) written = next as { fields: DataSourceField[] };
+    return Boolean(next);
+  });
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -75,8 +87,8 @@ describe('health check on a Sitecore source whose fixed filter is written as tex
     expect(result.documentCount).toBe(1);
     expect(result.schema?.fields.find((f) => f.name === 'year')?.valueType).toBe('number');
     // and saved, for later searches
-    const saved = repository.updateDataSource.mock.calls[0][1] as { schema: { fields: DataSourceField[] } };
-    expect(saved.schema.fields.find((f) => f.name === 'year')?.valueType).toBe('number');
+    const saved = savedSchema();
+    expect(saved.fields.find((f) => f.name === 'year')?.valueType).toBe('number');
     const converted = { type: 'and', filters: [{ type: 'eq', name: 'year', value: 2024 }] };
     const asWritten = { type: 'and', filters: [{ type: 'eq', name: 'year', value: '2024' }] };
     // probe; discovery: scoped (refused), whole widget to learn types, scoped again; profiling,
@@ -222,8 +234,7 @@ describe('health check on a Sitecore source whose fixed filter is written as tex
       });
     };
     const savedCategory = () =>
-      (repository.updateDataSource.mock.calls[0][1] as { schema: { fields: DataSourceField[] } })
-        .schema.fields.find((f) => f.name === 'category_id');
+      savedSchema().fields.find((f) => f.name === 'category_id');
 
     it('takes the type discovery learned, so the source recovers', async () => {
       staleSource(false);
@@ -242,7 +253,7 @@ describe('health check on a Sitecore source whose fixed filter is written as tex
       expect(result.status).toBe('error');
       expect(result.message).toMatch(/^Searches with this source's fixed filters fail/);
       // Discovery kept the hand-set type and was refused, so the stored schema isn't rewritten
-      expect(repository.updateDataSource.mock.calls[0][1]).not.toHaveProperty('schema');
+      expect(repository.updateSchemaLocked).not.toHaveBeenCalled();
     });
 
     // Sitecore holds year as a number but returns it as text; rating has no type yet
@@ -269,7 +280,7 @@ describe('health check on a Sitecore source whose fixed filter is written as tex
       const result = await performHealthCheck('ds-1');
 
       expect(result.status).toBe('healthy');
-      const saved = (repository.updateDataSource.mock.calls[0][1] as { schema: { fields: DataSourceField[] } }).schema.fields;
+      const saved = savedSchema().fields;
       expect(saved.find((f) => f.name === 'year')).toMatchObject({ valueType: 'number', valueTypeLocked: true });
       expect(saved.find((f) => f.name === 'rating')?.valueType).toBe('number');
     });
@@ -311,7 +322,7 @@ describe('health check on a Sitecore source with a type a search learned', () =>
 
     await performHealthCheck('ds-1');
 
-    const saved = (repository.updateDataSource.mock.calls[0][1] as { schema: { fields: DataSourceField[] } }).schema.fields;
+    const saved = savedSchema().fields;
     expect(saved.find((f) => f.name === 'rating')).toMatchObject({ valueType: 'number', valueTypeLearned: true });
   });
 
@@ -321,7 +332,7 @@ describe('health check on a Sitecore source with a type a search learned', () =>
 
     await performHealthCheck('ds-1');
 
-    const saved = (repository.updateDataSource.mock.calls[0][1] as { schema: { fields: DataSourceField[] } }).schema.fields;
+    const saved = savedSchema().fields;
     expect(saved.find((f) => f.name === 'rating')?.valueType).toBe('text');
   });
 });

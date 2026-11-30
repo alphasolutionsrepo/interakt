@@ -137,18 +137,18 @@ export async function updateDataSource(id: string, data: Partial<NewDataSource>)
  * after the other, each seeing the other's result, so neither loses an update; a plain
  * `updateDataSource` still can, so only partial changes made from a read need this.
  *
- * @returns whether the schema was written (false: no such source, no schema or no change)
+ * @param change - gets the stored schema (null when there is none yet)
+ * @returns whether the schema was written (false: no such source or no change)
  */
 export async function updateSchemaLocked(
   id: string,
-  change: (schema: DataSourceSchema) => DataSourceSchema | null,
+  change: (schema: DataSourceSchema | null) => DataSourceSchema | null,
 ): Promise<boolean> {
   try {
     return await db.transaction(async (tx) => {
       const [row] = await tx.select().from(dataSources).where(eq(dataSources.id, id)).for('update');
-      const schema = row?.schema as DataSourceSchema | null | undefined;
-      if (!schema) return false;
-      const next = change(schema);
+      if (!row) return false;
+      const next = change((row.schema as DataSourceSchema | null) ?? null);
       if (!next) return false;
       await tx.update(dataSources).set({ schema: next as never, updatedAt: new Date() }).where(eq(dataSources.id, id));
       return true;

@@ -181,10 +181,15 @@ export async function performHealthCheck(id: string): Promise<HealthCheckResult>
     lastHealthCheckAt: new Date(),
     ...(result.documentCount !== undefined && { documentCount: result.documentCount }),
     ...(result.storageSizeBytes !== undefined && { storageSizeBytes: result.storageSizeBytes }),
-    ...(result.schema && {
-      schema: mergeOperatorFieldEdits(ds.schema as DataSourceSchema | null, result.schema) as never,
-    }),
   });
+
+  // The schema is merged under the row lock, over what is stored NOW rather than what the check
+  // read when it started: a value type a search learned, or an edit an operator saved, while the
+  // check ran is kept.
+  const discovered = result.schema;
+  if (discovered) {
+    await repository.updateSchemaLocked(id, (current) => mergeOperatorFieldEdits(current, discovered));
+  }
 
   return result;
 }
@@ -201,7 +206,7 @@ export async function saveLearnedValueTypes(id: string, types: Record<string, st
   try {
     // Under a row lock, so a concurrent save or an admin edit of the schema can't be lost
     const saved = await repository.updateSchemaLocked(id, (schema) => {
-      if (!schema.fields) return null;
+      if (!schema?.fields) return null;
       let changed = false;
       const fields = schema.fields.map((f) => {
         const learned = types[f.name];
