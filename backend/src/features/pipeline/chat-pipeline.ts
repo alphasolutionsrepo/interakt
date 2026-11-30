@@ -30,6 +30,7 @@ import { classifyMessage } from '@/features/guardrails/message-classifier';
 import { withAnalyticsSource } from '@/features/analytics/analytics-source-context';
 import { withSpan } from '@/features/telemetry';
 import { ATTR } from '@/features/telemetry/attribute-keys';
+import { runWithVisitorInputs } from '@/features/telemetry/redact-visitor-text';
 import { applyOutputGuardrail, DEFAULT_OUTPUT_BLOCK_MESSAGE, outputGuardrailDecision } from '@/features/guardrails/output-guardrail';
 
 import * as sessionsService from '@/features/sessions/sessions.service';
@@ -97,7 +98,9 @@ export interface ChatPipelineResult {
  */
 export async function runChatPipeline(input: ChatPipelineInput): Promise<ChatPipelineResult> {
   const mode = resolvePipelineMode(input.experience.pipelineMode, input.experience.id);
-  return withSpan(
+  // The visitor's message is known to everything in the turn (model calls, tools, the turn's
+  // span), so a failure that repeats it is recorded without it when the experience may not keep it
+  return runWithVisitorInputs({ query: input.message, experienceId: input.experience.id }, () => withSpan(
     {
       name: 'chat.ai_experience.turn',
       attributes: {
@@ -110,7 +113,7 @@ export async function runChatPipeline(input: ChatPipelineInput): Promise<ChatPip
       },
     },
     () => withAnalyticsSource(input.analyticsSource ?? 'api', () => _runChatPipeline(input)),
-  );
+  ));
 }
 
 async function _runChatPipeline(input: ChatPipelineInput): Promise<ChatPipelineResult> {

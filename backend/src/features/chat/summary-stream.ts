@@ -25,6 +25,7 @@ import { buildSummarySystemPrompt, formatFieldsForContext } from '@/features/cha
 import { resolveSummaryLanguage, summaryLanguageLine } from '@/features/chat/summary-language';
 import { selectFieldPassages } from '@/features/chat/summary-context';
 import { contentForLog } from '@/features/telemetry/log-content';
+import { inputsOfRequest, runWithVisitorInputs } from '@/features/telemetry/redact-visitor-text';
 
 const logger = createLogger('summary-stream');
 
@@ -80,7 +81,8 @@ export function createSummaryStream(
   return new ReadableStream({
     // One trace per summary (search_experience.summary), with the model call nested
     // in it, so summaries show on the Traces page next to searches and chat turns.
-    start: (controller) => withSpan(
+    // The query and filters the visitor sent are known to the model call and the span below
+    start: (controller) => runWithVisitorInputs({ ...inputsOfRequest(validated), experienceId: experience.id }, () => withSpan(
       {
         name: 'search_experience.summary',
         experienceId: experience.id,
@@ -93,7 +95,7 @@ export function createSummaryStream(
         },
       },
       (span) => streamSummary(controller, span),
-    ),
+    )),
     cancel: () => {
       cancelled = true;
       modelRequest.abort();

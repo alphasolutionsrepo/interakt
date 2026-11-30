@@ -108,6 +108,17 @@ describe('the failure log of a request, by the telemetry level of the experience
     expect(logs[0].message).toBe('Failed to parse query [redacted:query]' );
   });
 
+  it('a text failure is redacted from the scope\'s inputs and experience, and kept at full', async () => {
+    const { runWithVisitorInputs } = await import('@/features/telemetry/redact-visitor-text');
+    const inScope = (experienceId: string) => runWithVisitorInputs({ query: QUERY, experienceId }, async () => describeError(`Failed to parse query [${QUERY}]`, 500, {}));
+    await inScope('exp-metadata');
+    expect(logs[0]).toMatchObject({ message: 'Failed to parse query [redacted:query]', context: { contentRedacted: true } });
+    logs.length = 0;
+    await inScope('exp-full');
+    expect(logs[0].message).toContain('48213');
+    expect(logs[0].context).not.toHaveProperty('contentRedacted');
+  });
+
   it('full: the log keeps the exact text and details, unmarked, though the route passes no experience', () => {
     const error = failure();
     attachVisitorInputs(error, { query: QUERY, experienceId: 'exp-full' });
