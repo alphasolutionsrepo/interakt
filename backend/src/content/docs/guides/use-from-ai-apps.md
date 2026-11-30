@@ -15,7 +15,7 @@ Two things, both read-only:
 - **Search**: finds documents that match a question and returns each one with an id, a title, a link and a short snippet.
 - **Get document**: returns the full text and details of one document the search found.
 
-It can never change anything. It reaches the same sources the experience searches, and only the fields the experience shows. A field you keep out of search results stays out for AI apps too.
+It can never change anything. It reaches the same sources the experience searches, and only the fields the experience shows. A field you keep out of search results stays out for AI apps too: on an Interakt index, switch off **Include in response** for the field; on an external data source, switch off **Retrievable** in the data source's field settings.
 
 The experience's limits apply as usual, and its searches show up in Analytics as coming from an AI app.
 
