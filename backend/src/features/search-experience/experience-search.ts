@@ -34,6 +34,7 @@ import type { FacetResult, FacetType, SearchHit, SearchRequest, SearchResponse, 
 import { SEARCH_DEFAULTS, SearchError } from '@/features/search/search.types';
 import * as searchIndexService from '@/features/search-index/search-index.service';
 import { ATTR, shouldLogContent, withSpan } from '@/features/telemetry';
+import { inputsOfRequest, runWithVisitorInputs } from '@/features/telemetry/redact-visitor-text';
 import { failureLevel } from '@/shared/errors/to-app-error';
 import { createLogger } from '@/shared/logger/logger';
 
@@ -93,7 +94,18 @@ export class NoSourcesError extends Error {
  * @throws NoSourcesError when no active source matches the request
  * @throws SearchError when every source fails
  */
-export async function executeExperienceSearch(
+export function executeExperienceSearch(
+  experience: SearchExperienceWithIndexes,
+  publicRequest: PublicSearchRequest,
+  options: ExperienceSearchOptions
+): Promise<ExperienceSearchResult> {
+  // The one place every search of an experience starts, managed, external or otherwise: what
+  // the visitor typed is known to everything below, so an engine's failure that repeats it is
+  // recorded without it when the experience may not keep it
+  return runWithVisitorInputs({ ...inputsOfRequest(publicRequest), experienceId: experience.id }, () => runExperienceSearch(experience, publicRequest, options));
+}
+
+async function runExperienceSearch(
   experience: SearchExperienceWithIndexes,
   publicRequest: PublicSearchRequest,
   options: ExperienceSearchOptions
@@ -121,71 +133,117 @@ export async function executeExperienceSearch(
       }
 
       const externalFields = await loadExternalFields(external);
-      const { request, interpretation, externalQuery } = await buildSearchRequest(
-        publicRequest,
-        experience,
-        indexes,
-        external.length > 0,
-        externalFields,
-        options
-      );
-
-      // Query understanding infers filters from the managed index's fields; an external
-      // engine gets the visitor's filters and, when rewritten, search terms for the query.
-      const externalRequest: SearchRequest = {
-        ...request,
-        query: externalQuery,
-        filters: publicRequest.filters as SearchRequest['filters'],
-      };
-
-      const hitOrigins = new WeakMap<SearchHit, HitOrigin>();
-      const failedSources: HitOrigin[] = [];
-      const results = await executeMultiIndexSearch(
-        indexes,
-        external,
-        externalFields,
-        { managed: request, external: externalRequest, visitorQuery: publicRequest.query },
-        experience,
-        options,
-        hitOrigins,
-        failedSources
-      );
-
-      // Label facets ("Content Type" rather than "contentType") from the field config,
-      // once here rather than making every client humanize field names.
-      span.setAttribute(ATTR.SEARCH_SOURCE_COUNT, indexes.length + external.length);
-      span.setAttribute(ATTR.SEARCH_TOTAL_RESULTS, results.total.value);
-      span.setAttribute(ATTR.SEARCH_RETURNED, results.hits.length);
-      if (failedSources.length > 0) span.setAttribute(ATTR.SEARCH_FAILED_SOURCES, failedSources.length);
-
-      const facetLabels = await collectFacetLabels(indexes, externalFields);
-      results.facets = results.facets?.map((f) => ({ ...f, label: facetLabels.get(f.field) ?? undefined }));
-
-      return {
-        results,
-        sourcesSearched: [
-          ...indexes.map((idx) => ({
-            id: idx.searchIndex.id,
-            name: idx.searchIndex.name,
-            displayName: idx.searchIndex.displayName,
-          })),
-          ...external.map((src) => ({
-            id: src.dataSource.id,
-            name: src.dataSource.name,
-            displayName: src.dataSource.name,
-          })),
-        ],
-        hitOrigins,
-        failedSources,
-        interpretation,
-      };
+      // Field names, sort and fields the visitor sent that no index here knows are the visitor's
+      // own words (an engine's error repeats them): redacted like a value. Known names stay.
+      const unknown = await unknownFieldNames(publicRequest, indexes, externalFields);
+      return runWithVisitorInputs({ filterValues: unknown }, () => searchSources(experience, publicRequest, options, indexes, external, externalFields, span));
     }
   );
+}
+
+async function searchSources(
+  experience: SearchExperienceWithIndexes,
+  publicRequest: PublicSearchRequest,
+  options: ExperienceSearchOptions,
+  indexes: Array<SearchExperienceIndex & { searchIndex: { id: string; name: string; displayName: string } }>,
+  external: SearchExperienceExternalSourceWithDetails[],
+  externalFields: Map<string, DataSourceField[]>,
+  span: { setAttribute(key: string, value: number): unknown },
+): Promise<ExperienceSearchResult> {
+  const { request, interpretation, externalQuery } = await buildSearchRequest(
+    publicRequest,
+    experience,
+    indexes,
+    external.length > 0,
+    externalFields,
+    options
+  );
+
+  // Query understanding infers filters from the managed index's fields; an external
+  // engine gets the visitor's filters and, when rewritten, search terms for the query.
+  const externalRequest: SearchRequest = {
+    ...request,
+    query: externalQuery,
+    filters: publicRequest.filters as SearchRequest['filters'],
+  };
+
+  const hitOrigins = new WeakMap<SearchHit, HitOrigin>();
+  const failedSources: HitOrigin[] = [];
+  const results = await executeMultiIndexSearch(
+    indexes,
+    external,
+    externalFields,
+    { managed: request, external: externalRequest, visitorQuery: publicRequest.query },
+    experience,
+    options,
+    hitOrigins,
+    failedSources
+  );
+
+  // Label facets ("Content Type" rather than "contentType") from the field config,
+  // once here rather than making every client humanize field names.
+  span.setAttribute(ATTR.SEARCH_SOURCE_COUNT, indexes.length + external.length);
+  span.setAttribute(ATTR.SEARCH_TOTAL_RESULTS, results.total.value);
+  span.setAttribute(ATTR.SEARCH_RETURNED, results.hits.length);
+  if (failedSources.length > 0) span.setAttribute(ATTR.SEARCH_FAILED_SOURCES, failedSources.length);
+
+  const facetLabels = await collectFacetLabels(indexes, externalFields);
+  results.facets = results.facets?.map((f) => ({ ...f, label: facetLabels.get(f.field) ?? undefined }));
+
+  return {
+    results,
+    sourcesSearched: [
+      ...indexes.map((idx) => ({
+        id: idx.searchIndex.id,
+        name: idx.searchIndex.name,
+        displayName: idx.searchIndex.displayName,
+      })),
+      ...external.map((src) => ({
+        id: src.dataSource.id,
+        name: src.dataSource.name,
+        displayName: src.dataSource.name,
+      })),
+    ],
+    hitOrigins,
+    failedSources,
+    interpretation,
+  };
 }
 
 // ============================================================================
 // HELPERS
 // ============================================================================
+
+/**
+ * The field names a request names (filters, sort, facets, field lists) that none of the
+ * experience's indexes has. A name that is a field of an index stays (it is how failures are
+ * debugged); one that isn't was typed by the visitor.
+ */
+async function unknownFieldNames(
+  request: PublicSearchRequest,
+  indexes: Array<SearchExperienceIndex & { searchIndex: { id: string } }>,
+  externalFields: Map<string, DataSourceField[]>,
+): Promise<string[]> {
+  const known = new Set<string>();
+  for (const fields of externalFields.values()) for (const f of fields) known.add(f.name);
+  for (const idx of indexes) {
+    const index = await searchIndexService.getSearchIndexById(idx.searchIndexId);
+    for (const f of index?.fields ?? []) known.add(f.fieldName);
+  }
+  const named: string[] = [];
+  const walk = (clauses: unknown[] | undefined, depth = 0) => {
+    for (const c of (clauses ?? []).slice(0, 200)) {
+      const { field, filters } = (c ?? {}) as { field?: unknown; filters?: unknown[] };
+      if (typeof field === 'string') named.push(field);
+      if (depth < 8) walk(filters, depth + 1);
+    }
+  };
+  walk(request.filters);
+  named.push(...(request.sort ?? []).map((s) => s.field), ...(request.facets ?? []).map((f) => f.field), ...(request.includeFields ?? []), ...(request.excludeFields ?? []));
+  // A sub-field of a known one ("title.keyword") is known too
+  const isKnown = (name: string) => known.has(name) || known.has(name.split('.')[0]);
+  return [...new Set(named.filter((n) => typeof n === 'string' && n.length > 0 && !isKnown(n)))];
+}
 
 function resolveIndexesToSearch(
   experience: SearchExperienceWithIndexes,

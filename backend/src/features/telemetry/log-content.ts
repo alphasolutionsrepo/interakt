@@ -11,6 +11,7 @@ import { trace } from '@opentelemetry/api';
 import { ATTR } from './attribute-keys';
 import { redactDeep, redactVisitorText, mergeVisitorInputs, visitorInputsFor, type VisitorInputs } from './redact-visitor-text';
 import { getTelemetryDetailLevel, shouldLogContent } from './telemetry.config';
+import type { TelemetryDetailLevel } from './telemetry.types';
 
 /**
  * Whether a log line may keep visitors' words. With an experience, its own telemetry level
@@ -55,8 +56,8 @@ export interface RedactionMarker {
 }
 
 /** Why the record was redacted: the level that doesn't keep content */
-export function redactionMarker(experienceId?: string): RedactionMarker {
-  const level = getTelemetryDetailLevel(experienceId);
+export function redactionMarker(experienceId?: string, captured?: TelemetryDetailLevel): RedactionMarker {
+  const level = captured ?? getTelemetryDetailLevel(experienceId);
   // A request that follows its trace's decision may not keep content though its own level reads 'full'
   return { contentRedacted: true, redactionReason: `telemetry level ${level === 'full' ? 'metadata' : level}` };
 }
@@ -65,6 +66,11 @@ export function redactionMarker(experienceId?: string): RedactionMarker {
 function resolve(experienceId: string | undefined, error: unknown, inputs: VisitorInputs | undefined) {
   const all = mergeVisitorInputs(visitorInputsFor(error), inputs);
   return { all, experience: experienceId ?? all.experienceId };
+}
+
+/** Whether the words may be kept: the level the work ran at when it was captured, else the experience's */
+function keeps(all: VisitorInputs, experience: string | undefined): boolean {
+  return all.level ? all.level === 'full' : mayLogContent(experience);
 }
 
 /**
@@ -80,9 +86,9 @@ export function redactedForStorage(
   options: { inputs?: VisitorInputs; error?: unknown } = {},
 ): { text: string; redacted: boolean; marker?: RedactionMarker } {
   const { all, experience } = resolve(experienceId, options.error, options.inputs);
-  if (mayLogContent(experience)) return { text, redacted: false };
+  if (keeps(all, experience)) return { text, redacted: false };
   const out = redactVisitorText(text, all);
-  return out === text ? { text, redacted: false } : { text: out, redacted: true, marker: redactionMarker(experience) };
+  return out === text ? { text, redacted: false } : { text: out, redacted: true, marker: redactionMarker(experience, all.level) };
 }
 
 /** Log or record fields for a reason text: `{ [name]: text }` plus the marker when it was redacted */
@@ -106,7 +112,7 @@ export function redactedError(
   inputs?: VisitorInputs,
 ): { error: unknown; redacted: boolean; marker?: RedactionMarker } {
   const { all, experience } = resolve(experienceId, error, inputs);
-  if (!(error instanceof Error) || mayLogContent(experience)) return { error, redacted: false };
+  if (!(error instanceof Error) || keeps(all, experience)) return { error, redacted: false };
   const message = redactVisitorText(error.message, all);
   const stack = error.stack ? redactVisitorText(error.stack, all) : undefined;
   const cause = error.cause === undefined ? undefined : redactedError(error.cause, experience, all);
@@ -116,7 +122,7 @@ export function redactedError(
   const copy = Object.assign(Object.create(Object.getPrototypeOf(error)) as Error, fields.value, { message, name: error.name });
   if (cause) copy.cause = cause.error;
   Object.defineProperty(copy, 'stack', { value: stack, configurable: true, writable: true });
-  return { error: copy, redacted: true, marker: redactionMarker(experience) };
+  return { error: copy, redacted: true, marker: redactionMarker(experience, all.level) };
 }
 
 /**
@@ -129,7 +135,20 @@ export function redactedDetails(
   options: { inputs?: VisitorInputs; error?: unknown } = {},
 ): { details: unknown; redacted: boolean; marker?: RedactionMarker } {
   const { all, experience } = resolve(experienceId, options.error, options.inputs);
-  if (mayLogContent(experience)) return { details, redacted: false };
+  if (keeps(all, experience)) return { details, redacted: false };
   const { value: out, changed } = redactDeep(details, all);
-  return changed ? { details: out, redacted: true, marker: redactionMarker(experience) } : { details, redacted: false };
+  return changed ? { details: out, redacted: true, marker: redactionMarker(experience, all.level) } : { details, redacted: false };
+}
+
+/**
+ * A log line's fields with the visitor's words replaced in every text (names, sort lists and
+ * an engine's error that repeats them) below 'full', and the marker when anything was.
+ */
+export function redactedLogFields(
+  fields: Record<string, unknown>,
+  experienceId?: string,
+  options: { inputs?: VisitorInputs; error?: unknown } = {},
+): Record<string, unknown> {
+  const { details, marker } = redactedDetails(fields, experienceId, options);
+  return { ...(details as Record<string, unknown>), ...marker };
 }

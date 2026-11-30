@@ -14,7 +14,7 @@ import type { LogLine } from '@/shared/test/log-recorder';
 const logs = vi.hoisted(() => [] as LogLine[]);
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
 
-import { clearAllTelemetryOverrides, initializeTelemetryConfig, setExperienceTelemetryOverride } from '@/features/telemetry/telemetry.config';
+import { clearAllTelemetryOverrides, initializeTelemetryConfig, runWithTelemetryLevel, setExperienceTelemetryOverride } from '@/features/telemetry/telemetry.config';
 import { attachVisitorInputs } from '@/features/telemetry/redact-visitor-text';
 import { describeError } from '@/shared/api/response';
 import { AppError } from '@/shared/errors/app-error';
@@ -136,5 +136,27 @@ describe('the failure log of a request, by the telemetry level of the experience
     logs.length = 0;
     describeError(await throwing('exp-metadata'), 500, {});
     expect(loggedText()).not.toMatch(/jane|48213/i);
+  });
+});
+
+describe('the level the work ran at decides, not the one where the failure is logged', () => {
+  const QUERY = 'jane.doe@example.org AND (order 48213';
+  const failAt = async (level: 'full' | 'off', experienceId: string) => {
+    const { runWithVisitorInputs } = await import('@/features/telemetry/redact-visitor-text');
+    // The route logs the failure after the request's level scope has ended
+    const error = await runWithTelemetryLevel(level, () => runWithVisitorInputs({ query: QUERY, experienceId }, async () => { throw new SearchError(`Failed to parse query [${QUERY}]`, 'INVALID_QUERY'); })).catch((e) => e);
+    describeError(error, 400, { operation: 'searchBySlug' });
+  };
+
+  it('a request run at Full for an experience at metadata is logged as written, unmarked', async () => {
+    await failAt('full', 'exp-metadata');
+    expect(loggedText()).toContain('48213');
+    expect(logs[0].context).not.toHaveProperty('contentRedacted');
+  });
+
+  it('a request run at Off for an experience at Full is logged redacted, naming the level it ran at', async () => {
+    await failAt('off', 'exp-full');
+    expect(loggedText()).not.toMatch(/jane|48213/i);
+    expect(logs[0].context).toMatchObject({ contentRedacted: true, redactionReason: 'telemetry level off' });
   });
 });

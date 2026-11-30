@@ -20,6 +20,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 import { ATTR } from './attribute-keys';
+import { getTelemetryDetailLevel } from './telemetry.config';
+import type { TelemetryDetailLevel } from './telemetry.types';
 
 export const REDACTED_QUERY = '[redacted:query]';
 export const REDACTED_VALUE = '[redacted:value]';
@@ -31,6 +33,8 @@ export interface VisitorInputs {
   filterValues?: unknown[];
   /** The experience the work is for: its telemetry level decides whether the text may be kept */
   experienceId?: string;
+  /** The telemetry level the work ran at, decided where the inputs were captured (a request's level, say, is not known where the failure is logged) */
+  level?: TelemetryDetailLevel;
 }
 
 /**
@@ -176,6 +180,7 @@ export function mergeVisitorInputs(a: VisitorInputs | undefined, b: VisitorInput
     query: [a?.query ?? [], b?.query ?? []].flat(),
     filterValues: [...(a?.filterValues ?? []), ...(b?.filterValues ?? [])],
     experienceId: b?.experienceId ?? a?.experienceId,
+    level: b?.level ?? a?.level,
   };
 }
 
@@ -190,13 +195,27 @@ export function currentVisitorInputs(): VisitorInputs {
  * (the API's error log).
  */
 export async function runWithVisitorInputs<T>(inputs: VisitorInputs, fn: () => Promise<T>): Promise<T> {
-  const merged = mergeVisitorInputs(scope.getStore(), inputs);
+  const merged = mergeVisitorInputs(scope.getStore(), {
+    ...inputs,
+    level: inputs.level ?? (inputs.experienceId ? getTelemetryDetailLevel(inputs.experienceId) : undefined),
+  });
   try {
     return await scope.run(merged, fn);
   } catch (error) {
     attachVisitorInputs(error, merged);
     throw error;
   }
+}
+
+/**
+ * Add to the inputs of the scope the work is running in (the earlier messages of a chat, known
+ * only after the session loads). Does nothing outside a scope.
+ */
+export function noteVisitorInputs(inputs: VisitorInputs): void {
+  const store = scope.getStore();
+  if (!store) return;
+  store.query = [store.query ?? [], inputs.query ?? []].flat();
+  store.filterValues = [...(store.filterValues ?? []), ...(inputs.filterValues ?? [])];
 }
 
 /** Remember on an error what the visitor typed, so its text can be redacted wherever it is logged */
