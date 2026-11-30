@@ -237,3 +237,24 @@ describe('withToolAnalytics, a failure that repeats an argument the model passed
     expect(await run('exp-full')).toBe('No record found for id "ord-48213-jane" (name: Jane Doe)');
   });
 });
+
+describe('withToolAnalytics, field names and settings in a tool\'s arguments', () => {
+  beforeEach(() => {
+    initializeTelemetryConfig().enabled = true;
+    setExperienceTelemetryOverride('exp-metadata', 'metadata');
+  });
+  afterEach(() => {
+    clearAllTelemetryOverrides();
+    initializeTelemetryConfig().enabled = false;
+  });
+
+  it('stay readable in a stored failure while the value the visitor gave is replaced', async () => {
+    trackToolExecution.mockClear();
+    const echo = { success: false, data: null, error: 'Cannot sort on price (searchType lexical) for brand ord-48213-jane, direction asc, status filter' };
+    const context = { ...turnContext(), experienceId: 'exp-metadata' } as TurnContext;
+    await withToolAnalytics(vi.fn().mockResolvedValue(echo), context, 'turn-req-1')('tool-1', 'catalog-search', {
+      sortBy: 'price', searchType: 'lexical', brand: 'ord-48213-jane', filters: [{ field: 'status', operator: 'eq', value: 'open' }], sort: [{ field: 'price', direction: 'asc' }],
+    });
+    expect(trackToolExecution.mock.calls[0][0].errorMessage).toBe('Cannot sort on price (searchType lexical) for brand [redacted:value], direction asc, status filter');
+  });
+});

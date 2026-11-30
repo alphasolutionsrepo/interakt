@@ -34,7 +34,7 @@ import type { FacetResult, FacetType, SearchHit, SearchRequest, SearchResponse, 
 import { SEARCH_DEFAULTS, SearchError } from '@/features/search/search.types';
 import * as searchIndexService from '@/features/search-index/search-index.service';
 import { ATTR, shouldLogContent, withSpan } from '@/features/telemetry';
-import { inputsOfRequest, runWithVisitorInputs } from '@/features/telemetry/redact-visitor-text';
+import { inputsOfRequest, noteVisitorInputs, runWithVisitorInputs } from '@/features/telemetry/redact-visitor-text';
 import { failureLevel } from '@/shared/errors/to-app-error';
 import { createLogger } from '@/shared/logger/logger';
 
@@ -339,6 +339,13 @@ async function buildSearchRequest(
   ]);
 
   const filters = interpreted.filters as SearchRequest['filters'];
+
+  // A rewritten query and the filters inferred from the question are made of the visitor's
+  // words: what an engine echoes of them is redacted like what they typed
+  noteVisitorInputs({
+    ...inputsOfRequest({ query: interpreted.query, filters }),
+    query: [interpreted.query, rewrite?.query].filter((q): q is string => typeof q === 'string'),
+  });
 
   // Handle facets: either use explicit facets from request or auto-generate from facetable fields
   let facets: SearchRequest['facets'] | undefined;

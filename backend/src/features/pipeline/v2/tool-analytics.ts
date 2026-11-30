@@ -117,7 +117,7 @@ export function withToolAnalytics(
           : result?.error;
         // The failure can repeat what the visitor typed: stored without it below 'full' telemetry
         const errorMessage = rawError
-          ? redactedForStorage(rawError, turnContext.experienceId, { inputs: inputsOfToolArguments(parameters), error: thrown }).text
+          ? redactedForStorage(rawError, turnContext.experienceId, { inputs: inputsOfToolArguments(parameters, Object.keys(toolDef?.inputSchema?.properties ?? {})), error: thrown }).text
           : undefined;
 
         trackToolExecution({

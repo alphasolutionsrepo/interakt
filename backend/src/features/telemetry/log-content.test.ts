@@ -9,7 +9,7 @@ import { trace } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ATTR } from './attribute-keys';
-import { contentForLog, mayLogContent, reasonFields, redactedError, redactedForStorage, redactionMarker } from './log-content';
+import { contentForLog, mayLogContent, reasonFields, redactedDetails, redactedError, redactedForStorage, redactionMarker } from './log-content';
 import { runWithVisitorInputs } from './redact-visitor-text';
 import {
   clearAllTelemetryOverrides,
@@ -146,5 +146,21 @@ describe('failure and reason text', () => {
     const plain = new Error('all shards failed');
     expect(redactedError(plain, 'exp-metadata', inputs)).toEqual({ error: plain, redacted: false });
     expect(redactedError(error, 'exp-full', inputs)).toEqual({ error, redacted: false });
+  });
+});
+
+describe('when redacting fails', () => {
+  const broken = { get query(): string { throw new Error('boom'); } } as never;
+
+  it('never throws and never falls back to the raw text', () => {
+    expect(redactedForStorage('secret words', 'exp-metadata', { inputs: broken })).toMatchObject({ text: '[redacted:error text]', redacted: true, marker: { contentRedacted: true } });
+    const error = redactedError(new Error('secret words'), 'exp-metadata', broken);
+    expect((error.error as Error).message).toBe('[redacted:error text]');
+    expect(redactedDetails({ a: 'secret words' }, 'exp-metadata', { inputs: broken }).details).toBe('[redacted:error text]');
+  });
+
+  it('also when the level or the inputs cannot be read', () => {
+    const unreadable = { get experienceId(): string { throw new Error('boom'); } } as never;
+    expect(redactedForStorage('secret words', undefined, { inputs: unreadable }).text).toBe('[redacted:error text]');
   });
 });

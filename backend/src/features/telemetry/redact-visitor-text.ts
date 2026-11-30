@@ -19,6 +19,8 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
+// Registers the log redaction: wherever the visitor's text is put in scope, the logger knows how to use it
+import './log-content';
 import { ATTR } from './attribute-keys';
 import { getTelemetryDetailLevel } from './telemetry.config';
 import type { TelemetryDetailLevel } from './telemetry.types';
@@ -140,7 +142,8 @@ function redact(message: string, inputs: VisitorInputs): string {
   // Placeholders go in as markers and are written out at the end, so a later input
   // ("red") is never found inside an earlier placeholder ("[redacted:query]")
   const marker = (placeholder: string) => `${MARK_OPEN}${placeholder === REDACTED_QUERY ? 'Q' : 'V'}${MARK_CLOSE}`;
-  let out = message;
+  // A placeholder already in the message (an earlier redaction) is kept, never matched again
+  let out = message.replaceAll(REDACTED_QUERY, marker(REDACTED_QUERY)).replaceAll(REDACTED_VALUE, marker(REDACTED_VALUE));
   for (const { text, placeholder: written } of found) {
     const placeholder = marker(written);
     for (const spelling of spellings(text)) {
@@ -326,22 +329,42 @@ export function redactDeep(value: unknown, inputs: VisitorInputs): { value: unkn
 }
 
 const STRUCTURE_KEYS = new Set(['field', 'operator', 'direction']);
+/** Values a tool's arguments take from a fixed set: how to search, not what the visitor said */
+const KNOWN_SETTINGS: ReadonlySet<string> = new Set([
+  'eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'in', 'nin', 'contains', 'prefix', 'exists', 'missing', 'range', 'and', 'or', 'not',
+  'asc', 'desc', 'lexical', 'semantic', 'hybrid', 'auto', 'terms', 'histogram', 'date_range', 'date_histogram', 'true', 'false',
+]);
 
 /**
  * What a tool was given as visitor text: its `query`, and every other string or number in its
  * arguments (a Find Record's id or name, anything the model passed on) as a value. Bounded
- * like a request.
+ * like a request. Not the visitor's: a clause's structure (field, operator, direction), a
+ * fixed setting (an operator, a sort direction, a search type), a name that is a field the
+ * request itself names, and any of `knownNames` (the fields of the experience's indexes),
+ * so field names and settings stay readable in failures.
  */
-export function inputsOfToolArguments(args: Record<string, unknown> | undefined | null): VisitorInputs {
+export function inputsOfToolArguments(
+  args: Record<string, unknown> | undefined | null,
+  knownNames: Iterable<string> = [],
+): VisitorInputs {
   const { query, ...rest } = args ?? {};
+  const known = new Set<string>(knownNames);
+  const named = (node: unknown, depth: number) => {
+    if (depth > MAX_REQUEST_DEPTH || typeof node !== 'object' || node === null) return;
+    for (const [key, n] of Object.entries(node)) {
+      if (key === 'field' && typeof n === 'string') known.add(n);
+      else named(n, depth + 1);
+    }
+  };
+  named(rest, 0);
   const values: unknown[] = [];
   let nodes = 0;
   const walk = (node: unknown, depth: number) => {
     if (depth > MAX_REQUEST_DEPTH || ++nodes > MAX_REQUEST_NODES) return;
-    if (typeof node === 'string' || typeof node === 'number') values.push(node);
-    else if (Array.isArray(node)) node.forEach((n) => walk(n, depth + 1));
+    if (typeof node === 'string' || typeof node === 'number') {
+      if (!known.has(String(node)) && !KNOWN_SETTINGS.has(String(node))) values.push(node);
+    } else if (Array.isArray(node)) node.forEach((n) => walk(n, depth + 1));
     else if (typeof node === 'object' && node !== null) {
-      // The structure of a clause (which field, which operator, which way) is not the visitor's
       for (const [key, n] of Object.entries(node)) if (!STRUCTURE_KEYS.has(key)) walk(n, depth + 1);
     }
   };

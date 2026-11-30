@@ -9,7 +9,8 @@
 import { trace } from '@opentelemetry/api';
 
 import { ATTR } from './attribute-keys';
-import { redactDeep, redactVisitorText, mergeVisitorInputs, visitorInputsFor, type VisitorInputs } from './redact-visitor-text';
+import { registerLogRecordRedactor } from '@/shared/logger/pino-logger';
+import { REDACTION_FAILED_TEXT, currentVisitorInputs, redactDeep, redactVisitorText, mergeVisitorInputs, visitorInputsFor, type VisitorInputs } from './redact-visitor-text';
 import { getTelemetryDetailLevel, shouldLogContent } from './telemetry.config';
 import type { TelemetryDetailLevel } from './telemetry.types';
 
@@ -80,7 +81,7 @@ function keeps(all: VisitorInputs, experience: string | undefined): boolean {
  * were captured for. `redacted` is true only when something was replaced; `marker` is then
  * the fields to log beside it.
  */
-export function redactedForStorage(
+function redactForStorage(
   text: string,
   experienceId?: string,
   options: { inputs?: VisitorInputs; error?: unknown } = {},
@@ -89,6 +90,46 @@ export function redactedForStorage(
   if (keeps(all, experience)) return { text, redacted: false };
   const out = redactVisitorText(text, all);
   return out === text ? { text, redacted: false } : { text: out, redacted: true, marker: redactionMarker(experience, all.level) };
+}
+
+/** What a record is marked with when redacting it failed: the words are not kept, and it says why */
+const FAILED_MARKER: RedactionMarker = { contentRedacted: true, redactionReason: 'redaction failed' };
+
+/** Redaction never throws, and never falls back to the raw text */
+export function redactedForStorage(
+  text: string,
+  experienceId?: string,
+  options: { inputs?: VisitorInputs; error?: unknown } = {},
+): { text: string; redacted: boolean; marker?: RedactionMarker } {
+  try {
+    return redactForStorage(text, experienceId, options);
+  } catch {
+    return { text: REDACTION_FAILED_TEXT, redacted: true, marker: FAILED_MARKER };
+  }
+}
+
+export function redactedError(
+  error: unknown,
+  experienceId?: string,
+  inputs?: VisitorInputs,
+): { error: unknown; redacted: boolean; marker?: RedactionMarker } {
+  try {
+    return redactError(error, experienceId, inputs);
+  } catch {
+    return { error: new Error(REDACTION_FAILED_TEXT), redacted: true, marker: FAILED_MARKER };
+  }
+}
+
+export function redactedDetails(
+  details: unknown,
+  experienceId?: string,
+  options: { inputs?: VisitorInputs; error?: unknown } = {},
+): { details: unknown; redacted: boolean; marker?: RedactionMarker } {
+  try {
+    return redactDetails(details, experienceId, options);
+  } catch {
+    return { details: REDACTION_FAILED_TEXT, redacted: true, marker: FAILED_MARKER };
+  }
 }
 
 /** Log or record fields for a reason text: `{ [name]: text }` plus the marker when it was redacted */
@@ -106,7 +147,7 @@ export function reasonFields(
  * An error as it may be logged: the same error at 'full' or when it repeats nothing,
  * otherwise a copy (same name and fields, cause chain kept) whose message and stack are redacted.
  */
-export function redactedError(
+function redactError(
   error: unknown,
   experienceId?: string,
   inputs?: VisitorInputs,
@@ -115,7 +156,7 @@ export function redactedError(
   if (!(error instanceof Error) || keeps(all, experience)) return { error, redacted: false };
   const message = redactVisitorText(error.message, all);
   const stack = error.stack ? redactVisitorText(error.stack, all) : undefined;
-  const cause = error.cause === undefined ? undefined : redactedError(error.cause, experience, all);
+  const cause = error.cause === undefined ? undefined : redactError(error.cause, experience, all);
   // Its own fields stay (status, provider, code, details): only the words in them are replaced
   const fields = redactDeep({ ...error }, all);
   if (message === error.message && stack === error.stack && !cause?.redacted && !fields.changed) return { error, redacted: false };
@@ -129,7 +170,7 @@ export function redactedError(
  * Structured details (an error's `details`) as they may be logged: keys and non-text values
  * stay, text that repeats the visitor's words has them replaced.
  */
-export function redactedDetails(
+function redactDetails(
   details: unknown,
   experienceId?: string,
   options: { inputs?: VisitorInputs; error?: unknown } = {},
@@ -152,3 +193,59 @@ export function redactedLogFields(
   const { details, marker } = redactedDetails(fields, experienceId, options);
   return { ...(details as Record<string, unknown>), ...marker };
 }
+
+// ============================================================================
+// EVERY LOG LINE
+// ============================================================================
+
+/** The fields of a log line that carry what an engine or provider said */
+const ENGINE_TEXT_FIELDS = ['message', 'msg', 'error', 'err', 'reason', 'details', 'summary'];
+
+/**
+ * A log line as the shared logger writes it. Where the work runs knowing what the visitor typed
+ * (runWithVisitorInputs) and its level is below 'full', the message and the fields that carry
+ * engine or provider text (error, err, reason, details, summary) have the visitor's words
+ * replaced, and the line is marked. Anything else, and every line outside such a scope, is
+ * returned as it is. Text a helper already redacted stays as it is. Never throws.
+ */
+export function redactLogRecord(
+  message: string,
+  context?: Record<string, unknown>,
+): { message: string; context?: Record<string, unknown> } {
+  try {
+    const all = currentVisitorInputs();
+    if (!all.query?.length && !all.filterValues?.length) return { message, context };
+    if (keeps(all, all.experienceId)) return { message, context };
+
+    let changed = false;
+    const redactField = (value: unknown): unknown => {
+      if (typeof value === 'string') {
+        const out = redactVisitorText(value, all);
+        changed ||= out !== value;
+        return out;
+      }
+      if (value instanceof Error) {
+        const out = redactError(value, all.experienceId, all);
+        changed ||= out.redacted;
+        return out.error;
+      }
+      if (typeof value === 'object' && value !== null) {
+        const out = redactDeep(value, all);
+        changed ||= out.changed;
+        return out.changed ? out.value : value;
+      }
+      return value;
+    };
+
+    const out = redactField(message) as string;
+    const fields = context && Object.fromEntries(Object.entries(context).map(([k, v]) => [k, ENGINE_TEXT_FIELDS.includes(k) ? redactField(v) : v]));
+    if (!changed) return { message, context };
+    const marker = redactionMarker(all.experienceId, all.level);
+    return { message: out, context: { ...fields, ...(fields?.contentRedacted === undefined && marker) } };
+  } catch {
+    return { message: REDACTION_FAILED_TEXT, context: { ...FAILED_MARKER } };
+  }
+}
+
+// Every log line the shared logger writes passes through it
+registerLogRecordRedactor(redactLogRecord);
