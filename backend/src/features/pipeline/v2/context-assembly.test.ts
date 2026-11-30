@@ -17,6 +17,8 @@ vi.mock('@/shared/logger/logger', () => ({
 // IMPORTS
 // ============================================================================
 
+import { currentVisitorInputs, runWithVisitorInputs } from '@/features/telemetry/redact-visitor-text';
+
 import { assembleContext } from './context-assembly';
 import type {
   SessionData,
@@ -651,5 +653,35 @@ describe('S2: Context Assembly', () => {
       expect(result.summary).toContain('1 tools');
       expect(result.summary).toContain('0 memories');
     });
+  });
+});
+
+describe('what the visitor said earlier in the session', () => {
+  const message = (role: string, content: string, i: number) => ({ role, content, createdAt: new Date(2026, 0, 1, 0, i) });
+
+  it("is added to the turn's visitor inputs: their messages, newest first, not the assistant's, at most 9", async () => {
+    const messages = [
+      ...Array.from({ length: 12 }, (_, i) => message('user', `visitor message number ${i}`, i)),
+      message('assistant', 'assistant reply words', 30),
+    ];
+    const deps = makeDeps({
+      sessionLoader: { getSessionWithWindow: vi.fn().mockResolvedValue(makeSessionData({ messages: messages as never })), createSession: vi.fn() },
+    });
+
+    let seen: ReturnType<typeof currentVisitorInputs> | undefined;
+    await runWithVisitorInputs({ query: 'current message', experienceId: 'exp-1' }, async () => {
+      await assembleContext(makeInput(), deps);
+      seen = currentVisitorInputs();
+    });
+
+    expect(seen?.query).toEqual(['current message', ...Array.from({ length: 9 }, (_, i) => `visitor message number ${11 - i}`)]);
+  });
+
+  it('does nothing outside a scope', async () => {
+    const deps = makeDeps({
+      sessionLoader: { getSessionWithWindow: vi.fn().mockResolvedValue(makeSessionData({ messages: [message('user', 'hello there', 1)] as never })), createSession: vi.fn() },
+    });
+    await expect(assembleContext(makeInput(), deps)).resolves.toBeDefined();
+    expect(currentVisitorInputs()).toEqual({});
   });
 });

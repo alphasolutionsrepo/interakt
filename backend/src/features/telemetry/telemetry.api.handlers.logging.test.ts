@@ -18,6 +18,9 @@ const config = vi.hoisted(() => ({
   setExperienceTelemetryOverride: vi.fn(),
   clearExperienceTelemetryOverride: vi.fn(),
   clearAllTelemetryOverrides: vi.fn(),
+  // What the error log keeps of the visitor's words
+  shouldLogContent: () => false,
+  getTelemetryDetailLevel: () => 'metadata',
 }));
 vi.mock('./telemetry.config', () => config);
 vi.mock('./telemetry-query.service', () => ({}));

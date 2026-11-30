@@ -23,7 +23,8 @@ import {
 } from '@opentelemetry/api';
 
 import { ATTR } from './attribute-keys';
-import { isTelemetryEnabled } from './telemetry.config';
+import { redactVisitorText, mergeVisitorInputs, visitorInputsFor, visitorInputsFromAttributes } from './redact-visitor-text';
+import { isTelemetryEnabled, shouldLogContent } from './telemetry.config';
 import type { SpanOptions, StreamSpanOptions } from './telemetry.types';
 
 import { getAnalyticsSourceContext } from '@/features/analytics/analytics-source-context';
@@ -79,6 +80,52 @@ function turnAbandonedStep(error: unknown): string | undefined {
   return typeof step === 'string' ? step : undefined;
 }
 
+
+/** Whether the span may keep visitors' words: the decision its trace made when it started */
+function mayKeepContent(span: Span, experienceId?: string): boolean {
+  const recorded = (span as unknown as { attributes?: Record<string, unknown> }).attributes?.[ATTR.CONTENT_RECORDED];
+  return typeof recorded === 'boolean' ? recorded : shouldLogContent(experienceId);
+}
+
+/**
+ * End a span in error. Below 'full' telemetry the status message and the exception
+ * (message and stack) have the visitor's words replaced by placeholders, and the span says
+ * so; at 'full' the error is recorded as it is. Every wrapper below ends failures here, so
+ * a new span can't store an engine's echo of a query by mistake.
+ */
+function recordFailure(span: Span, error: unknown, options: SpanOptions): void {
+  const message = error instanceof Error ? error.message : 'Unknown error';
+  if (mayKeepContent(span, options.experienceId)) {
+    span.setStatus({ code: SpanStatusCode.ERROR, message });
+    span.recordException(error as Error);
+    return;
+  }
+  const inputs = mergeVisitorInputs(visitorInputsFor(error), visitorInputsFromAttributes(options.attributes ?? {}));
+  const redacted = redactVisitorText(message, inputs);
+  span.setStatus({ code: SpanStatusCode.ERROR, message: redacted });
+  let changed = redacted !== message;
+  if (error instanceof Error) {
+    const stack = error.stack ? redactVisitorText(error.stack, inputs) : undefined;
+    changed ||= stack !== error.stack;
+    span.recordException({ name: error.name, message: redacted, stack });
+  } else {
+    span.recordException(redacted);
+  }
+  if (changed) span.setAttribute(ATTR.CONTENT_REDACTED, true);
+}
+
+/** A failure a step returned instead of throwing: its text is redacted like an error's */
+function recordFailedResult(span: Span, failure: string, options: SpanOptions): void {
+  if (mayKeepContent(span, options.experienceId)) {
+    span.setStatus({ code: SpanStatusCode.ERROR, message: failure });
+    return;
+  }
+  const inputs = mergeVisitorInputs(visitorInputsFor(), visitorInputsFromAttributes(options.attributes ?? {}));
+  const redacted = redactVisitorText(failure, inputs);
+  span.setStatus({ code: SpanStatusCode.ERROR, message: redacted });
+  if (redacted !== failure) span.setAttribute(ATTR.CONTENT_REDACTED, true);
+}
+
 // ============================================================================
 // withSpan — Wrap an async function in a span
 // ============================================================================
@@ -123,7 +170,8 @@ export async function withSpan<T>(
       try {
         const result = await fn(span);
         const failure = options.errorFor?.(result);
-        span.setStatus(failure ? { code: SpanStatusCode.ERROR, message: failure } : { code: SpanStatusCode.OK });
+        if (failure) recordFailedResult(span, failure, options);
+        else span.setStatus({ code: SpanStatusCode.OK });
         return result;
       } catch (error) {
         // Nobody waits for the turn any more (the visitor left, or it timed out): it stopped
@@ -134,11 +182,7 @@ export async function withSpan<T>(
           span.setAttribute(ATTR.TURN_ABANDONED, abandonedAt);
           throw error;
         }
-        span.setStatus({
-          code: SpanStatusCode.ERROR,
-          message: error instanceof Error ? error.message : 'Unknown error',
-        });
-        span.recordException(error as Error);
+        recordFailure(span, error, options);
         throw error;
       } finally {
         span.end();
@@ -166,11 +210,7 @@ export function withSpanSync<T>(options: SpanOptions, fn: (span: Span) => T): T 
     span.setStatus({ code: SpanStatusCode.OK });
     return result;
   } catch (error) {
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: error instanceof Error ? error.message : 'Unknown error',
-    });
-    span.recordException(error as Error);
+    recordFailure(span, error, options);
     throw error;
   } finally {
     span.end();
@@ -244,11 +284,7 @@ export async function* withStreamSpan<T>(
 
     span.setStatus({ code: SpanStatusCode.OK });
   } catch (error) {
-    span.setStatus({
-      code: SpanStatusCode.ERROR,
-      message: error instanceof Error ? error.message : 'Unknown error',
-    });
-    span.recordException(error as Error);
+    recordFailure(span, error, options);
     throw error;
   } finally {
     span.end();

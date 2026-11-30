@@ -17,6 +17,8 @@ import { getAnalyticsSourceContext } from '@/features/analytics/analytics-source
 import { embed } from '@/features/embedding/embedding.service';
 import * as kbRepository from '@/features/knowledge-base/knowledge-base.repository';
 import { getExperienceContext } from '@/features/search/search.service';
+import { redactedForStorage } from '@/features/telemetry/log-content';
+import { inputsOfRequest } from '@/features/telemetry/redact-visitor-text';
 import { createLogger } from '@/shared/logger/logger';
 import { isUuidShape } from '@/shared/utils/uuid';
 
@@ -89,7 +91,8 @@ export async function executeFileStoreSearch(
     resultsReturned: data?.totalCount ?? 0,
     durationMs: Date.now() - startTime,
     success: result.success,
-    errorMessage: result.success ? undefined : result.error,
+    // An error text may repeat the query: kept only where the experience's telemetry allows it
+    errorMessage: result.success || result.error === undefined ? undefined : redactedForStorage(result.error, ctx?.experienceId, { inputs: inputsOfRequest({ query }) }).text,
   }, ctx?.experienceId);
   return result;
 }

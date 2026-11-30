@@ -15,7 +15,7 @@ import type { ExportResult } from '@opentelemetry/core';
 import { ExportResultCode, suppressTracing } from '@opentelemetry/core';
 import { createLogger } from '@/shared/logger/logger';
 import { ATTR, CONTENT_ATTRIBUTES, CONTENT_EVENTS } from './attribute-keys';
-import { storableSpanData } from './content-policy';
+import { storableFailureText, storableSpanData } from './content-policy';
 import { scrubCredentials } from '@/shared/errors/error-detail';
 
 const logger = createLogger('postgres-span-exporter');
@@ -132,7 +132,11 @@ export class PostgresSpanExporter implements SpanExporter {
 
   private spanToRow(span: ReadableSpan): Record<string, unknown> {
     // Below 'full' telemetry, content is dropped here, where every span is written
-    const { attributes: attrs, events } = storableSpanData(span.attributes as Record<string, unknown>, span.events);
+    const stored = storableSpanData(span.attributes as Record<string, unknown>, span.events);
+    // ...and so are the visitor's words in its failure text, which the span's own content names
+    const failure = storableFailureText(span.attributes as Record<string, unknown>, span.status.message, stored.events);
+    const events = failure.events;
+    const attrs = failure.redacted ? { ...stored.attributes, [ATTR.CONTENT_REDACTED]: true } : stored.attributes;
     const startMs = hrTimeToMs(span.startTime);
     const endMs = hrTimeToMs(span.endTime);
 
@@ -147,7 +151,7 @@ export class PostgresSpanExporter implements SpanExporter {
       endTime: new Date(endMs),
       durationMs: Math.round(endMs - startMs),
       statusCode: STATUS_CODES[span.status.code] ?? 'UNSET',
-      statusMessage: span.status.message ? scrubCredentials(span.status.message) : null,
+      statusMessage: failure.statusMessage ? scrubCredentials(failure.statusMessage) : null,
 
       // Denormalized fields — use undefined for missing values so Drizzle
       // omits them from the INSERT (avoids passing empty string to uuid columns)

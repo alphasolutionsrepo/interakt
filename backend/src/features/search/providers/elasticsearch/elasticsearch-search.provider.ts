@@ -30,7 +30,7 @@ import type {
     AutocompleteResult,
 } from '../search-provider.interface';
 import type { GetDocumentResult } from '../search-engine-provider.interface';
-import { failureText } from '../search-engine-provider.interface';
+import { logSearchFailure, failedDocumentLookup } from '../search-engine-provider.interface';
 import {
     buildSearchBody,
     buildLexicalSearchBody,
@@ -42,7 +42,7 @@ import {
     createRRFConfig,
     type RRFConfig,
 } from '../../hybrid-fusion';
-import { contentForLog, mayLogContent } from '@/features/telemetry/log-content';
+import { contentForLog, mayLogContent, redactedLogFields } from '@/features/telemetry/log-content';
 
 const logger = createLogger('elasticsearch-search-provider');
 
@@ -146,14 +146,7 @@ export class ElasticsearchSearchProvider implements SearchProvider {
 
             return result;
         } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-
-            // Passed on: whoever answers the caller logs it
-            logger.debug('Search execution failed', {
-                indexName: context.indexName,
-                searchType,
-                error: errorMessage,
-            });
+            const errorMessage = logSearchFailure(logger, 'Search execution failed', { indexName: context.indexName, searchType }, error);
 
             if (error instanceof SearchError) {
                 // A refused search (400) answers as the filter or sort to fix, or as a failure.
@@ -286,10 +279,7 @@ export class ElasticsearchSearchProvider implements SearchProvider {
                 return { found: false };
             }
 
-            const message = failureText(error, 'Failed to get document');
-            // The search service turns it into a failure, and whoever answers logs it
-            logger.debug('Failed to get document by ID', { indexName, ...contentForLog({ documentId }), error: message });
-            return { found: false, error: message, cause: error };
+            return failedDocumentLookup(logger, 'Failed to get document by ID', { indexName, documentId }, error, 'Failed to get document');
         }
     }
 
@@ -370,11 +360,11 @@ export class ElasticsearchSearchProvider implements SearchProvider {
             };
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            logger.error('Failed to fetch distinct values', {
+            logger.error('Failed to fetch distinct values', redactedLogFields({
                 indexName,
                 fieldName,
                 error: errorMessage,
-            });
+            }, undefined, { error }));
 
             throw new SearchError(
                 `Failed to fetch distinct values for field "${fieldName}": ${errorMessage}`,
@@ -603,20 +593,22 @@ export class ElasticsearchSearchProvider implements SearchProvider {
 
             if (ES_QUERY_LOGGING_ENABLED) {
                 esQueryLogger.error('ES query failed', {
-                    index: indexName,
-                    took,
-                    error: error instanceof Error ? error.message : 'Unknown error',
+                    ...redactedLogFields({
+                        index: indexName,
+                        took,
+                        error: error instanceof Error ? error.message : 'Unknown error',
+                    }, undefined, { error }),
                     ...(mayLogContent() && { query: truncateForLog(searchBody) }),
                 });
             }
 
-            logger.debug('ES query failed', {
+            logger.debug('ES query failed', redactedLogFields({
                 index: indexName,
                 took,
                 error: error instanceof Error ? error.message : 'Unknown error',
                 errorType: this.isIndexNotFoundError(error) ? 'INDEX_NOT_FOUND' :
                            this.isSearchPhaseExecutionError(error) ? 'SEARCH_PHASE_ERROR' : 'UNKNOWN',
-            });
+            }, undefined, { error }));
 
             // An index that is gone is not the caller's doing: it stays a failure (the
             // engine's error goes along as the cause), and its name stays out of the API response
