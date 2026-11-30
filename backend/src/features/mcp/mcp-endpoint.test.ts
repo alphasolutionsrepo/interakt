@@ -62,6 +62,7 @@ import { GET as getDocumentRest } from '@/app/api/v1/documents/[documentId]/rout
 import { POST } from '@/app/api/v1/mcp/[slug]/route';
 import { searchExperiences } from '@/db/schema';
 import { forgetAzureKeyFields } from '@/features/data-source/external-search/engines/azure-ai-search';
+import * as repository from '@/features/search-experience/search-experience.repository';
 import * as service from '@/features/search-experience/search-experience.service';
 import { rateLimiter } from '@/shared/api/rate-limit';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
@@ -200,6 +201,23 @@ describe('who may reach an experience', () => {
 
 describe('limits', () => {
   beforeEach(() => rateLimiter.clear());
+
+  it('stops a flood from one caller before looking anything up, whatever the address or method', async () => {
+    const ip = '203.0.113.99';
+    const lookups = vi.spyOn(repository, 'getSearchExperienceBySlug');
+    for (let i = 0; i < 300; i++) {
+      expect((await rpc(`no-such-${i % 3}`, { jsonrpc: '2.0', id: i, method: 'tools/list' }, {}, ip)).status).toBe(404);
+    }
+    expect(lookups).toHaveBeenCalled();
+    lookups.mockClear();
+    const refused = await rpc('es', { jsonrpc: '2.0', id: 301, method: 'tools/list' }, {}, ip);
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get('retry-after')).toBeTruthy();
+    expect(lookups).not.toHaveBeenCalled();
+    // Another caller is not affected
+    expect((await rpc('es', { jsonrpc: '2.0', id: 302, method: 'tools/list' }, {}, '203.0.113.100')).status).toBe(200);
+    lookups.mockRestore();
+  }, 30_000);
 
   it('counts tool calls per caller, answers 429 with Retry-After, and does not count listing tools', async () => {
     const ip = '203.0.113.7';

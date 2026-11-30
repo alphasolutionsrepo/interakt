@@ -28,6 +28,8 @@ import { refuseExperienceIfOff } from '@/features/feature-switches/gate';
 import * as repository from '@/features/search-experience/search-experience.repository';
 import * as service from '@/features/search-experience/search-experience.service';
 import type { SearchExperienceWithIndexes } from '@/features/search-experience/search-experience.types';
+import { clientKey, clientLabel, limitFor } from '@/shared/api/client-ip';
+import { rateLimiter } from '@/shared/api/rate-limit';
 import { apiResponse } from '@/shared/api/response';
 import { createLogger } from '@/shared/logger/logger';
 
@@ -35,6 +37,12 @@ const logger = createLogger('mcp-endpoint');
 
 /** A request body larger than this is refused; a tool call is a few hundred bytes. */
 const MAX_BODY_BYTES = 100_000;
+/**
+ * Every MCP request a client sends, of any kind and to any address, before anything is looked
+ * up: an AI app sends a few handshake and listing requests per session, so this sits well
+ * above the per-experience tool-call limits and only stops a flood.
+ */
+const REQUESTS_PER_CLIENT_PER_MINUTE = 300;
 
 /** The one answer for every experience that can't be reached this way, whatever the reason. */
 function unavailable(): NextResponse {
@@ -105,6 +113,13 @@ export async function handleMcpRequest(request: NextRequest, slug: string): Prom
   if (!originAllowed(request)) {
     logger.warn('MCP request from another site refused', { slug });
     return apiResponse.forbidden('Requests from web pages are not accepted');
+  }
+
+  const client = clientKey(request);
+  const { retryAfter } = rateLimiter.check(`mcp:${client.key}:requests`, limitFor(client, REQUESTS_PER_CLIENT_PER_MINUTE), 60_000);
+  if (retryAfter) {
+    logger.warn('MCP requests over the per-client limit', { client: clientLabel(client), retryAfter });
+    return apiResponse.tooManyRequests(retryAfter);
   }
 
   const experience = await reachableExperience(slug);

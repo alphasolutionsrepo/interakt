@@ -45,6 +45,18 @@ export async function findDocumentByField(
   /** 'ignore' (Find Record): a failed search finds nothing, and the lookup tries something else. 'throw': a failing source is a failure. */
   onFailure: 'ignore' | 'throw' = 'ignore',
 ): Promise<ExternalSearchHit | undefined> {
+  return (await searchByField(connector, connection, field, documentId, fields, onFailure)).hit;
+}
+
+/** findDocumentByField, also saying whether the engine applied the id filter at all */
+async function searchByField(
+  connector: ExternalSearchConnector,
+  connection: ExternalConnection & { dataSourceId?: string },
+  field: string,
+  documentId: string,
+  fields: DataSourceField[],
+  onFailure: 'ignore' | 'throw',
+): Promise<{ hit?: ExternalSearchHit; applied: boolean }> {
   const result = await connector
     .search(connection, { query: '*', offset: 0, limit: 1, filters: [{ field, operator: 'eq', value: documentId }] }, fields)
     .catch((error: unknown) => {
@@ -68,7 +80,8 @@ export async function findDocumentByField(
       });
       return null;
     });
-  return result && result.unappliedFilters.length === 0 ? result.hits[0] : undefined;
+  const applied = Boolean(result) && result!.unappliedFilters.length === 0;
+  return { hit: applied ? result!.hits[0] : undefined, applied };
 }
 
 /**
@@ -88,10 +101,16 @@ export async function getExternalDocument(
   // then the engine's own id
   const fromHit = hitIdField && fields.some((f) => f.name === hitIdField) ? hitIdField : undefined;
   const tried = [...new Set([fromHit, resolveIdField(fields), documentIdField].filter((f): f is string => Boolean(f)))];
+  let anyApplied = false;
   for (const field of tried) {
     // A source that fails is not "no such document": only a search that answers with no hit is
-    const hit = await findDocumentByField(connector, connection, field, documentId, fields, 'throw');
+    const { hit, applied } = await searchByField(connector, connection, field, documentId, fields, 'throw');
     if (hit) return hit;
+    anyApplied ||= applied;
+  }
+  // No id filter could be applied: nothing was looked for, so this is not "no such document"
+  if (!anyApplied) {
+    throw new ExternalSearchError(connector.displayName, `${connector.displayName} cannot fetch a document by id: no id filter could be applied (tried ${tried.map((f) => `'${f}'`).join(', ')})`, 400);
   }
   return null;
 }

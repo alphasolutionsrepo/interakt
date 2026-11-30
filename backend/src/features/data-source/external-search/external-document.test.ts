@@ -168,7 +168,7 @@ describe('an engine without get-by-id (Sitecore Search)', () => {
     expect(searched).toEqual(['sku', '_id']);
   });
 
-  it('does not trust a hit when the engine could not apply the id filter', async () => {
+  it('does not trust a hit when the engine could not apply the id filter, and says it cannot fetch by id rather than "not found"', async () => {
     const connector: ExternalSearchConnector = {
       provider: 'x', displayName: 'X',
       capabilities: { facets: false, paging: true, sort: false, highlights: false },
@@ -176,6 +176,8 @@ describe('an engine without get-by-id (Sitecore Search)', () => {
         return { hits: [{ id: 'arbitrary', score: 1, source: {} }], total: 1, took: 0, unappliedFilters: [{ field: 'sku', operator: 'eq', reason: 'not filterable' }], unappliedSort: [] } as never;
       },
     };
-    expect(await getExternalDocument(connector, sitecore, 'k', fields)).toBeNull();
+    const failed = await getExternalDocument(connector, sitecore, 'k', fields).catch((e: unknown) => e);
+    expect(failed).toMatchObject({ name: 'ExternalSearchError', provider: 'X' });
+    expect((failed as Error).message).toMatch(/cannot fetch a document by id: no id filter could be applied \(tried 'sku'\)/);
   });
 });
