@@ -101,7 +101,7 @@ function documentSources(experience: SearchExperienceWithIndexes): DocumentSourc
       name: idx.searchIndex.name,
       kind: 'index',
       get: async (documentId) => {
-        const doc = await searchService.getDocumentByIdFromIndex(idx.searchIndexId, documentId);
+        const doc = await searchService.getDocumentByIdFromIndex(idx.searchIndexId, documentId, { asSearchShows: true });
         return doc && { id: doc.id, fields: doc.fields, indexId: doc.indexId, indexName: doc.indexName, kind: 'index' };
       },
     }));

@@ -133,6 +133,7 @@ export const azureAISearchConnector: ExternalSearchConnector = {
         includeHighlights: !!highlightFields,
         highlightFields,
         selectFields: request.selectFields,
+        keyField: fields?.find((f) => f.isKey)?.name,
         filter: filters.odata,
         orderBy: sort.odataOrderBy,
         facets: request.facets?.map((f) => ({ field: f.field, size: f.size ?? 10 })),

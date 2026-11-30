@@ -182,6 +182,7 @@ const dataSourceFieldSchema = z.object({
   isFacetable: z.boolean().default(false),
   isFilterable: z.boolean().default(false),
   isRetrievable: z.boolean().optional(),
+  isKey: z.boolean().optional(),
   isSortable: z.boolean().optional(),
   description: z.string().max(500).optional(),
   providerType: z.string().optional(),

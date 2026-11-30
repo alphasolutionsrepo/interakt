@@ -315,7 +315,7 @@ describe('the fetch tool', () => {
   it('gets a document of a managed index', async () => {
     managed.get.mockResolvedValue({ id: 'd1', fields: { title: 'Managed doc', summary: 'In an index.', url: '/docs/d1' }, indexId: sources.managed, indexName: 'docs-idx' });
     const result = await fetchDoc('managed', `index:${sources.managed}:d1`);
-    expect(managed.get).toHaveBeenCalledWith(sources.managed, 'd1');
+    expect(managed.get).toHaveBeenCalledWith(sources.managed, 'd1', { asSearchShows: true });
     expect(result.structuredContent).toMatchObject({ id: `index:${sources.managed}:d1`, title: 'Managed doc', url: '/docs/d1' });
   });
 
@@ -378,10 +378,21 @@ describe('fetch when things go wrong', () => {
     expect((await fetchDoc('partial', `external:${sources.azure}:a1`)).result.isError).toBe(true);
   });
 
+  it('is a source failure, not "not found", when Elasticsearch says the index is missing or refuses the request', async () => {
+    for (const [status, error] of [[404, { type: 'index_not_found_exception', reason: 'no such index' }], [401, { type: 'security_exception', reason: 'bad key' }], [400, { type: 'illegal_argument_exception', reason: 'bad' }]] as const) {
+      vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ error, status }), { status, headers: { 'content-type': 'application/json' } }));
+      const { result } = await fetchDoc('es', `external:${sources.es}:a1`);
+      expect(result.isError, String(status)).toBe(true);
+      expect(result.content[0].text, String(status)).not.toBe('Document not found.');
+    }
+  });
+
   it("gives every Azure search hit an id that fetch finds, from the index's own key field (an index keyed on sku)", async () => {
     const { result } = await answerOf(await rpc('azuresku', toolCall('search', { query: 'charging' })));
     const hit = result.structuredContent.results[0];
     expect(hit.id).toBe(`external:${sources.azureSku}:a1`);
+    // The key field comes from the stored schema: no request for the index definition (it needs an admin key)
+    expect(engines.requests.filter((r) => /^\/indexes\/[^/]+$/.test(new URL(r.path, 'https://x.test').pathname))).toEqual([]);
     const doc = (await fetchDoc('azuresku', hit.id)).result;
     expect(doc.isError).toBeFalsy();
     expect(doc.structuredContent).toMatchObject({ title: 'Wireless charging' });

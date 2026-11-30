@@ -182,6 +182,8 @@ export interface DataSourceField {
   isFilterable: boolean;
   /** Whether the field can be returned in search results. Defaults to true when not set (for backwards compat with existing schemas). */
   isRetrievable?: boolean;
+  /** Azure AI Search: the index's key field, found when the schema was discovered. A hit's id is its value, and a document is fetched by it. */
+  isKey?: boolean;
   /**
    * Whether the provider permits ordering by this field. Azure declares it per field and
    * rejects the whole request when an unsortable field is used, so an unknown value

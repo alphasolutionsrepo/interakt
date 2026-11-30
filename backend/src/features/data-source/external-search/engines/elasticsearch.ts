@@ -62,12 +62,14 @@ async function esRequest<T>(
     'Elasticsearch',
     `${endpoint}/${config.indexName}${path}`,
     { method: body ? 'POST' : 'GET', headers: buildHeaders(config), ...(body && { body: JSON.stringify(body) }) },
-    (json) => {
-      // The root cause says what failed; the top-level reason is often just "all shards failed"
-      const error = (json as { error?: { reason?: string; type?: string; root_cause?: Array<{ reason?: string }> } } | undefined)?.error;
-      return error?.root_cause?.[0]?.reason ?? error?.reason ?? error?.type;
-    },
+    esReason,
   );
+}
+
+/** The root cause says what failed; the top-level reason is often just "all shards failed" */
+function esReason(json: unknown): string | undefined {
+  const error = (json as { error?: { reason?: string; type?: string; root_cause?: Array<{ reason?: string }> } } | undefined)?.error;
+  return error?.root_cause?.[0]?.reason ?? error?.reason ?? error?.type;
 }
 
 // ============================================================================
@@ -246,9 +248,22 @@ export async function callElasticsearchGetDocument(
   config: ElasticsearchConfig,
   id: string,
 ): Promise<OperationResult> {
-  const res = await esRequest<{ _id?: string; found?: boolean; _source?: Record<string, unknown> }>(config, `/_doc/${encodeURIComponent(id)}`);
-  if (res.error?.status === 404) return { success: true, data: { found: false } };
-  if (res.error || !res.json) return res.error ?? { success: false, error: 'Elasticsearch returned no response' };
+  // encodeURIComponent leaves "." and ".." alone, and they would address the index or its parent
+  if (id === '' || id === '.' || id === '..') return { success: true, data: { found: false } };
+  const endpoint = config.endpoint.replace(/\/$/, '');
+  let body: { found?: boolean } | undefined;
+  const res = await callEngine<{ _id?: string; found?: boolean; _source?: Record<string, unknown> }>(
+    'Elasticsearch',
+    `${endpoint}/${config.indexName}/_doc/${encodeURIComponent(id)}`,
+    { method: 'GET', headers: buildHeaders(config) },
+    (json) => {
+      body = json as { found?: boolean } | undefined;
+      return esReason(json);
+    },
+  );
+  // Only Elasticsearch's own "no such document" ({ found: false }) is not found: a missing index,
+  // a refused request or a wrong key is the source failing
+  if (res.error) return res.error.status === 404 && body?.found === false ? { success: true, data: { found: false } } : res.error;
   if (res.json.found === false) return { success: true, data: { found: false } };
   return { success: true, data: { found: true, id: String(res.json._id ?? id), data: res.json._source ?? {} } };
 }

@@ -49,6 +49,25 @@ describe('Elasticsearch', () => {
   });
 });
 
+describe('Elasticsearch failures that are not "no such document"', () => {
+  const es = connection('elasticsearch', 'https://es.test', 'items');
+
+  it.each([
+    [404, { error: { type: 'index_not_found_exception', reason: 'no such index [items]' }, status: 404 }],
+    [401, { error: { type: 'security_exception', reason: 'unable to authenticate' } }],
+    [400, { error: { type: 'illegal_argument_exception', reason: 'bad id' } }],
+  ])('rejects on HTTP %i', async (status, body) => {
+    stub(() => reply(body, status));
+    await expect(getExternalDocument(elasticsearchConnector, es, 'x', [])).rejects.toThrow(new RegExp(`HTTP ${status}`));
+  });
+
+  it.each(['', '.', '..'])('does not ask the engine for the id %j (it would address the index, not a document)', async (id) => {
+    const fetchMock = stub(() => reply({ found: true, _source: {} }));
+    expect(await getExternalDocument(elasticsearchConnector, es, id, [])).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('Azure AI Search', () => {
   const azure = connection('azure-ai-search', 'https://azure.test', 'items');
 
@@ -56,6 +75,15 @@ describe('Azure AI Search', () => {
     const fetchMock = stub(() => reply({ '@odata.context': 'x', key: "o'neil", name: 'Pan' }));
     expect(await getExternalDocument(azureAISearchConnector, azure, "o'neil", [])).toEqual({ id: "o'neil", score: 0, source: { key: "o'neil", name: 'Pan' } });
     expect(fetchMock.mock.calls[0][0]).toBe("https://azure.test/indexes/items/docs('o''neil')?api-version=2024-07-01");
+  });
+
+  it('answers null for a key Azure says is invalid, and fails for any other refusal', async () => {
+    stub(() => reply({ error: { message: 'Invalid document key: keys can only contain letters' } }, 400));
+    expect(await getExternalDocument(azureAISearchConnector, azure, 'a b', [])).toBeNull();
+    for (const [status, message] of [[400, 'The request is invalid. The api-key is not valid'], [400, 'Parameter name: api-version'], [401, 'Access denied due to invalid key'], [403, 'Forbidden']] as const) {
+      stub(() => reply({ error: { message } }, status));
+      await expect(getExternalDocument(azureAISearchConnector, azure, 'a', []), `${status} ${message}`).rejects.toThrow(/Azure AI Search returned HTTP/);
+    }
   });
 
   it('answers null for a key the index does not have', async () => {

@@ -22,6 +22,8 @@ interface AzureVectorQuery {
 }
 
 interface AzureSearchInput {
+  /** The index's key field (from discovery): a hit's id is its value. Without it, a field named id or key. */
+  keyField?: string;
   query: string;
   maxResults: number;
   includeHighlights?: boolean;
@@ -66,30 +68,11 @@ async function azureRequest(
   );
 }
 
-const KEY_FIELD_TTL_MS = 10 * 60_000;
-const keyFields = new Map<string, { field: string | undefined; expires: number }>();
-
-/**
- * The name of the index's key field, from its definition (read once, then kept for ten minutes;
- * a failed read is kept for one). undefined when the definition can't be read.
- */
-async function azureKeyField(config: AzureConfig): Promise<string | undefined> {
-  const endpoint = config.endpoint.replace(/\/$/, '');
-  const cacheKey = `${endpoint}/${config.indexName}`;
-  const cached = keyFields.get(cacheKey);
-  if (cached && cached.expires > Date.now()) return cached.field;
-
-  const called = await azureRequest(config, `${endpoint}/indexes/${config.indexName}?api-version=${AZURE_API_VERSION}`, { method: 'GET' });
-  const fields = (called.json as { fields?: Array<{ name?: string; key?: boolean }> } | undefined)?.fields;
-  const field = fields?.find((f) => f.key === true)?.name;
-  keyFields.set(cacheKey, { field, expires: Date.now() + (called.error ? 60_000 : KEY_FIELD_TTL_MS) });
-  return field;
-}
-
 export async function callAzureAISearch(
   config: AzureConfig,
   input: AzureSearchInput,
 ): Promise<OperationResult> {
+  const keyField = input.keyField;
   const endpoint = config.endpoint.replace(/\/$/, '');
   const url = `${endpoint}/indexes/${config.indexName}/docs/search?api-version=${AZURE_API_VERSION}`;
 
@@ -146,7 +129,6 @@ export async function callAzureAISearch(
 
   const called = await azureRequest(config, url, { method: 'POST', body: JSON.stringify(body) });
   if (called.error) return called.error;
-  const keyField = await azureKeyField(config);
   const json = called.json as {
     '@odata.count'?: number;
     '@search.facets'?: Record<string, Array<{ value: unknown; count?: number }>>;
@@ -160,8 +142,8 @@ export async function callAzureAISearch(
     data: {
       results: docs.map((doc) => {
         const { '@search.score': score, '@search.highlights': highlights, ...fields } = doc;
-        // The index's key field, so a hit's id is the key a document is fetched by; an index whose
-        // definition can't be read falls back to a field named id or key
+        // The index's key field, so a hit's id is the key a document is fetched by; a schema discovered
+        // before keys were recorded falls back to a field named id or key
         const id = String(
           (keyField ? fields[keyField] : undefined) ?? fields.id ?? fields.key ?? fields.Id ?? fields.Key ?? '',
         );
@@ -188,6 +170,9 @@ export async function callAzureAISearch(
  * GET {endpoint}/indexes/{indexName}/docs('{key}'): the document with that key.
  * Normalized to { found: false } when the index has no such document.
  */
+/** Azure's words for a document key that can't be one ("Invalid document key: ..."), not for the caller's API key */
+const isInvalidDocumentKey = (message: string) => /invalid|malformed|can only contain/i.test(message) && /(?<!api[- ])\bkey\b/i.test(message);
+
 export async function callAzureGetDocument(
   config: AzureConfig,
   key: string,
@@ -196,8 +181,9 @@ export async function callAzureGetDocument(
   // A quote in a key is doubled inside the quoted literal
   const url = `${endpoint}/indexes/${config.indexName}/docs('${encodeURIComponent(key.replace(/'/g, "''"))}')?api-version=${AZURE_API_VERSION}`;
   const called = await azureRequest(config, url, { method: 'GET' });
-  // A key Azure rejects as malformed (400) is a key no document has, as a missing one (404) is
-  if (called.error?.status === 404 || called.error?.status === 400) return { success: true, data: { found: false } };
+  // A missing key (404), and a key Azure says is malformed (400 naming the key), are keys no document has;
+  // any other refusal (a wrong API key, a bad request) is the source failing
+  if (called.error?.status === 404 || (called.error?.status === 400 && isInvalidDocumentKey(called.error.error ?? ''))) return { success: true, data: { found: false } };
   if (called.error) return called.error;
   const { '@odata.context': _context, ...fields } = called.json as Record<string, unknown>;
   return { success: true, data: { found: true, id: key, data: fields } };

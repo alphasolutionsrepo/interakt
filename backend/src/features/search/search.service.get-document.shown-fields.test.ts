@@ -33,11 +33,17 @@ vi.mock('./providers', () => ({ providerRegistry: { list: () => [provider], get:
 import { getDocumentByIdFromIndex } from './search.service';
 
 describe('getDocumentByIdFromIndex', () => {
-  it('returns no fields when every field is turned off for responses, as a search hit does', async () => {
+  it('returns no fields when every field is turned off for responses, as a search hit does, for a public caller', async () => {
     context.value = { indexName: 'products', defaultResponseFields: [], showsNoFields: true, searchProvider: 'stub' };
-    const doc = await getDocumentByIdFromIndex('idx', 'd1');
+    const doc = await getDocumentByIdFromIndex('idx', 'd1', { asSearchShows: true });
     expect(doc?.id).toBe('d1');
     expect(doc?.fields).toEqual({});
+  });
+
+  it('still returns the whole document to Find Record (no option), as before', async () => {
+    context.value = { indexName: 'products', defaultResponseFields: [], showsNoFields: true, searchProvider: 'stub' };
+    const doc = await getDocumentByIdFromIndex('idx', 'd1');
+    expect(doc?.fields).toEqual({ title: 'Pan', internalCost: 4 });
   });
 
   it('asks the engine for the shown fields only, and returns what it gives', async () => {

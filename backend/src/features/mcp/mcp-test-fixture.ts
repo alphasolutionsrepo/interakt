@@ -51,7 +51,7 @@ const ENGINE_URL: Record<Provider, { url: string; indexName: string }> = {
   sitecore_search: { url: 'https://discover.example.test/discover/v2/1', indexName: 'rfk_articles' },
 };
 
-async function addSource(db: AppTestDb['db'], provider: Provider, name: string, endpoint = ENGINE_URL[provider]) {
+async function addSource(db: AppTestDb['db'], provider: Provider, name: string, endpoint = ENGINE_URL[provider], fields: object[] = FIELDS) {
   const [source] = await db.insert(dataSources).values({
     name,
     slug: name.toLowerCase().replace(/\W+/g, '-'),
@@ -61,7 +61,7 @@ async function addSource(db: AppTestDb['db'], provider: Provider, name: string, 
       connection: { url: endpoint.url, authType: 'none', credentials: { secretRef: '' }, indexName: endpoint.indexName },
       searchDefaults: { searchType: 'lexical', maxResults: 20, includeHighlights: false },
     },
-    schema: { fields: FIELDS, discoveredFrom: 'manual' },
+    schema: { fields, discoveredFrom: 'manual' },
   } as never).returning();
   return source.id as string;
 }
@@ -110,7 +110,9 @@ export async function seedSources(db: AppTestDb['db']): Promise<{ managed: strin
     es: await addSource(db, 'elasticsearch', 'ES docs'),
     esOther: await addSource(db, 'elasticsearch', 'Other ES', { url: 'https://other-es.example.test', indexName: 'other' }),
     azure: await addSource(db, 'azure_ai_search', 'Azure docs'),
-    azureSku: await addSource(db, 'azure_ai_search', 'Azure sku docs', { url: 'https://azure-sku.example.test', indexName: 'skus' }),
+    azureSku: await addSource(db, 'azure_ai_search', 'Azure sku docs', { url: 'https://azure-sku.example.test', indexName: 'skus' },
+      // Discovery recorded this index's key field: `sku`
+      [{ name: 'sku', displayName: 'SKU', type: 'text', isKey: true, isSearchable: false, isFacetable: false, isFilterable: true }, ...FIELDS.filter((f) => f.name !== 'id')]),
     sitecore: await addSource(db, 'sitecore_search', 'Sitecore docs'),
   };
 }

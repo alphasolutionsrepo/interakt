@@ -803,7 +803,8 @@ export interface GetDocumentResponse {
  */
 export async function getDocumentById(
     identifier: SearchIndexIdentifier,
-    documentId: string
+    documentId: string,
+    options: { /** Show the document as a search hit shows it: an index that shows no fields gives its id only (public callers) */ asSearchShows?: boolean } = {},
 ): Promise<GetDocumentResponse | null> {
     try {
         // Get search index
@@ -830,8 +831,7 @@ export async function getDocumentById(
 
         return {
             id: result.id!,
-            // With every field turned off for responses, a document shows as a search hit does: its id only
-            fields: context.showsNoFields ? {} : result.source ?? {},
+            fields: options.asSearchShows && context.showsNoFields ? {} : result.source ?? {},
             indexId: searchIndex.id,
             indexName: searchIndex.name,
         };
@@ -862,9 +862,10 @@ export async function getDocumentById(
  */
 export async function getDocumentByIdFromIndex(
     indexId: string,
-    documentId: string
+    documentId: string,
+    options?: Parameters<typeof getDocumentById>[2],
 ): Promise<GetDocumentResponse | null> {
-    return getDocumentById({ id: indexId }, documentId);
+    return getDocumentById({ id: indexId }, documentId, options);
 }
 
 /**
