@@ -120,6 +120,17 @@ describe('an engine without get-by-id (Sitecore Search)', () => {
     expect(JSON.stringify(JSON.parse(fetchMock.mock.calls[0][1]!.body as string).widget.items[0].search.filter)).toContain('"name":"sku","value":"p1"');
   });
 
+  it("filters on the item's id attribute first, which search hits take their id from, even when another field is marked as the id", async () => {
+    const both = [
+      { name: 'unique_id', displayName: 'Unique id', type: 'text', role: 'id' as const, isSearchable: false, isFacetable: false, isFilterable: true },
+      { name: 'id', displayName: 'Id', type: 'text', role: 'id' as const, isSearchable: false, isFacetable: false, isFilterable: true },
+    ];
+    const fetchMock = stub(() => answer([{ id: 'p1', unique_id: 'u-9', name: 'Pan' }]));
+    const hit = await getExternalDocument(sitecoreSearchConnector, sitecore, 'p1', both);
+    expect(hit?.source).toMatchObject({ id: 'p1', name: 'Pan' });
+    expect(JSON.stringify(JSON.parse(fetchMock.mock.calls[0][1]!.body as string).widget.items[0].search.filter)).toContain('"name":"id","value":"p1"');
+  });
+
   it('rejects when the source fails (HTTP error), which is not "no such document"', async () => {
     stub(() => reply({ error: 'down' }, 503));
     await expect(getExternalDocument(sitecoreSearchConnector, sitecore, 'p1', fields)).rejects.toThrow(/HTTP 503/);

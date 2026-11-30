@@ -109,6 +109,11 @@ export interface ExternalConnectorCapabilities {
    * a field of the document (Elasticsearch's `_id`). Find Record looks an id up there too.
    */
   documentIdField?: string;
+  /**
+   * The field whose value is the id this connector gives a hit (Sitecore's item `id`). Fetching a
+   * document by that id tries this field first, whatever field the schema marks as the id.
+   */
+  hitIdField?: string;
 }
 
 export interface ExternalSearchConnector {

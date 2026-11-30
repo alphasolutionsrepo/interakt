@@ -415,6 +415,21 @@ describe('fetch when things go wrong', () => {
     }
   });
 
+  it('answers the REST documents route with an error that does not repeat what a failing engine said', async () => {
+    engines = stubEngines({ down: true });
+    for (const id of [ids.es, ids.azure, ids.sitecore]) {
+      const [{ accessToken }] = await testDb.db.select().from(searchExperiences).where(eq(searchExperiences.id, id));
+      const res = await getDocumentRest(
+        new NextRequest('http://interakt.test/api/v1/documents/a1', { headers: { 'x-access-token': accessToken, 'x-forwarded-for': '10.7.7.7' } }),
+        { params: Promise.resolve({ documentId: 'a1' }) },
+      );
+      expect(res.status).toBe(503);
+      const body = await res.text();
+      expect(JSON.parse(body)).toMatchObject({ code: 'UPSTREAM_UNAVAILABLE' });
+      expect(body).not.toMatch(/example\.test|"down"|\bdown\b/);
+    }
+  });
+
   it('finds another source\'s document when one source is down', async () => {
     engines = stubEngines({ down: ['azure.example.test'] });
     // The id names the Elasticsearch source: only it is asked, so the Azure outage does not matter

@@ -83,9 +83,12 @@ export async function getExternalDocument(
 ): Promise<ExternalSearchHit | null> {
   if (connector.getDocument) return connector.getDocument(connection, documentId);
 
-  const { documentIdField } = connector.capabilities;
-  const idField = resolveIdField(fields);
-  for (const field of documentIdField && documentIdField !== idField ? [idField, documentIdField] : [idField]) {
+  const { documentIdField, hitIdField } = connector.capabilities;
+  // The field the hit's id came from first (when the schema has it), then the schema's id field,
+  // then the engine's own id
+  const fromHit = hitIdField && fields.some((f) => f.name === hitIdField) ? hitIdField : undefined;
+  const tried = [...new Set([fromHit, resolveIdField(fields), documentIdField].filter((f): f is string => Boolean(f)))];
+  for (const field of tried) {
     // A source that fails is not "no such document": only a search that answers with no hit is
     const hit = await findDocumentByField(connector, connection, field, documentId, fields, 'throw');
     if (hit) return hit;
