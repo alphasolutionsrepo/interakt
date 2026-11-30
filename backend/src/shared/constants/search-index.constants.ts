@@ -871,7 +871,6 @@ export function filterOperatorRequiresValue(operator: ComputedFilterOperator): b
  * @deprecated Import from '@/features/search/providers/elasticsearch/elasticsearch.constants' instead.
  */
 export {
-    ES_LANGUAGES,
     REFRESH_INTERVALS,
     type ESLanguage,
     type RefreshInterval,

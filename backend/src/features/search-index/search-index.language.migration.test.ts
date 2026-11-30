@@ -50,11 +50,13 @@ describe('migration 0044', () => {
     expect(await language('es_danish')).toBe('danish');
   });
 
-  it('is listed in the journal after 0043', () => {
+  it('is listed in the journal right after 0043, with a later timestamp', () => {
     const journal = JSON.parse(readFileSync(path.join(__dirname, '../../../db/drizzle/meta/_journal.json'), 'utf8'));
-    const tags = journal.entries.map((e: { tag: string }) => e.tag);
-    expect(tags.at(-1)).toBe('0044_azure_index_language_standard');
-    expect(journal.entries.at(-1).when).toBeGreaterThan(journal.entries.at(-2).when);
+    const at = journal.entries.findIndex((e: { tag: string }) => e.tag === '0044_azure_index_language_standard');
+    expect(at).toBeGreaterThan(0);
+    expect(journal.entries[at - 1].tag.startsWith('0043_')).toBe(true);
+    // drizzle applies a migration only when its timestamp is later than the last one applied
+    expect(journal.entries[at].when).toBeGreaterThan(journal.entries[at - 1].when);
   });
 });
 

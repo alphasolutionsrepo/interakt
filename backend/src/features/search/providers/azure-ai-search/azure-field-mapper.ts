@@ -18,7 +18,7 @@ import {
     getAzureLanguageAnalyzer,
 } from './azure-constants';
 import { LANGUAGE_ANALYSED_FIELD_TYPES } from '@/shared/constants/search-index.constants';
-import type { FieldMapper } from '../search-engine-provider.interface';
+import type { FieldMapper, FieldMapperInput } from '../search-engine-provider.interface';
 
 // Text-like field types that support faceting via the filterable flag
 const TEXT_FIELD_TYPES = new Set([
@@ -48,16 +48,7 @@ export class AzureFieldMapper implements FieldMapper {
      * The flag therefore only ever adds capability — no input makes a field less
      * filterable than it is now.
      */
-    mapFieldType(field: {
-        fieldType: string;
-        isAutocomplete?: boolean;
-        isFacetable?: boolean;
-        isSearchable?: boolean;
-        customAnalyzer?: string | null;
-        /** The index language; picks the analyzer for searchable text fields. */
-        language?: string | null;
-        providerFieldSettings?: Record<string, unknown>;
-    }): Record<string, unknown> | null {
+    mapFieldType(field: FieldMapperInput): Record<string, unknown> | null {
         const edmType = FIELD_TYPE_TO_EDM[field.fieldType];
         if (!edmType) {
             return null; // Unknown type — skip
