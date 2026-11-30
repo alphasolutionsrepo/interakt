@@ -27,7 +27,10 @@ const MAX_NUMBER_LIST = 32;
 const VECTOR_NAME = /embedding|vector/i;
 
 export interface McpSearchHit {
-  id: string;
+  /** The id fetch takes; null when the source gave this hit no usable id (see fetchable) */
+  id: string | null;
+  /** false when the hit has no id, so it can't be fetched */
+  fetchable: boolean;
   title: string;
   url: string | null;
   snippet: string;
@@ -122,7 +125,8 @@ export function shapeHit(
   const fields = displayFields(config);
   const link = firstText(hit.source, fields, 'link');
   return {
-    id: encodeDocumentId(origin, hit.id),
+    id: hit.id ? encodeDocumentId(origin, hit.id) : null,
+    fetchable: hit.id !== '',
     title: titleOf(hit.source, fields, hit.id),
     url: link ? safeUrl(link) : null,
     snippet: cut(firstText(hit.source, fields, 'description', 'subtitle', 'secondary'), SNIPPET_CHARS),

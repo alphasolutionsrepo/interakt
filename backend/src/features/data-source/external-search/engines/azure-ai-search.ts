@@ -99,8 +99,11 @@ export async function callAzureAISearch(
     body.facets = input.facets.map((f) => `${f.field},count:${f.size}`);
   }
 
+  // A narrowed response still carries the key field: it is every hit's id (stripped again below
+  // unless the caller asked for it)
+  const addedKey = !!keyField && !!input.selectFields?.length && !input.selectFields.includes(keyField);
   if (input.selectFields?.length) {
-    body.select = input.selectFields.join(',');
+    body.select = (addedKey ? [...input.selectFields, keyField] : input.selectFields).join(',');
   }
 
   if (input.includeHighlights && input.highlightFields) {
@@ -147,6 +150,7 @@ export async function callAzureAISearch(
         const id = String(
           (keyField ? fields[keyField] : undefined) ?? fields.id ?? fields.key ?? fields.Id ?? fields.Key ?? '',
         );
+        if (addedKey && keyField) delete fields[keyField];
         return { id, score: (score as number) ?? 0, data: fields, highlights };
       }),
       totalCount: json['@odata.count'] ?? docs.length,
@@ -171,8 +175,15 @@ export async function callAzureAISearch(
  * Normalized to { found: false } when the index has no such document.
  */
 /** Azure's words for a document key that can't be one ("Invalid document key: ..."), not for the caller's API key */
-/** A 404 about the index ("The index 'x' was not found") is the source failing; one about the document is not */
-const namesIndex = (message: string) => /\bindex\b/i.test(message);
+/**
+ * Lookup Document's 404. Azure's REST reference for it (learn.microsoft.com/en-us/rest/api/searchservice/documents/get,
+ * read 30 Nov 2026) lists only 200 and "ErrorResponse" for other statuses and does not say what a 404 body holds,
+ * so this is unverified against the service: a missing document is a 404 with no particular message, and a missing
+ * index is a 404 whose message names the configured index (\"The index 'x' for service 'y' was not found\"). Only a
+ * "not found" message naming the configured index in quotes is the source failing; a key that merely contains
+ * the word "index" is a missing document.
+ */
+const namesConfiguredIndex = (message: string, indexName: string) => /not found/i.test(message) && message.includes(`'${indexName}'`);
 
 const isInvalidDocumentKey = (message: string) => /invalid|malformed|can only contain/i.test(message) && /(?<!api[- ])\bkey\b/i.test(message);
 
@@ -186,7 +197,7 @@ export async function callAzureGetDocument(
   const called = await azureRequest(config, url, { method: 'GET' });
   // A missing document (404 that doesn't name the index), and a key Azure says is malformed (400 naming the key), are keys no document has;
   // any other refusal (a wrong API key, a bad request) is the source failing
-  if ((called.error?.status === 404 && !namesIndex(called.error.error ?? '')) || (called.error?.status === 400 && isInvalidDocumentKey(called.error.error ?? ''))) return { success: true, data: { found: false } };
+  if ((called.error?.status === 404 && !namesConfiguredIndex(called.error.error ?? '', config.indexName)) || (called.error?.status === 400 && isInvalidDocumentKey(called.error.error ?? ''))) return { success: true, data: { found: false } };
   if (called.error) return called.error;
   const { '@odata.context': _context, ...fields } = called.json as Record<string, unknown>;
   return { success: true, data: { found: true, id: key, data: fields } };

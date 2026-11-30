@@ -124,7 +124,9 @@ export async function handleMcpRequest(request: NextRequest, slug: string): Prom
   }
 
   const access = mcpExperienceAccess(experience);
-  for (let call = toolCallsIn(body); call > 0; call--) {
+  // The 2026-07-28 protocol also names the method in a header; a body and header that disagree count as a call
+  const headerCall = request.headers.get('mcp-method') === 'tools/call' ? 1 : 0;
+  for (let call = Math.max(toolCallsIn(body), headerCall); call > 0; call--) {
     const refused = checkPublicAccess(request, access);
     if (refused) return refused;
   }

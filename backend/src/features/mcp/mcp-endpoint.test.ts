@@ -22,6 +22,18 @@ vi.mock('@/features/telemetry', async (original) => ({
 }));
 const tracked = vi.hoisted(() => ({ searches: [] as Array<{ source?: string; experienceSlug?: string }> }));
 vi.mock('@/features/analytics', () => ({ trackSearch: (event: { source?: string; experienceSlug?: string }) => { tracked.searches.push(event); } }));
+const logged = vi.hoisted(() => ({ infos: [] as string[] }));
+vi.mock('@/shared/logger/logger', async (original) => {
+  const real = await original<typeof import('@/shared/logger/logger')>();
+  return {
+    ...real,
+    createLogger: (name: string) => {
+      const logger = real.createLogger(name);
+      if (name !== 'mcp-tools') return logger;
+      return new Proxy(logger, { get: (target, key) => (key === 'info' ? (message: string) => { logged.infos.push(message); } : Reflect.get(target, key)) });
+    },
+  };
+});
 const managed = vi.hoisted(() => ({ get: vi.fn(), search: vi.fn() }));
 vi.mock('@/features/search/search.service', async (original) => ({
   ...(await original<typeof import('@/features/search/search.service')>()),
@@ -53,6 +65,7 @@ beforeAll(async () => {
   ids.sitecore = await seedExperience(db, { slug: 'sitecore', external: [sources.sitecore] });
   ids.other = await seedExperience(db, { slug: 'other', external: [sources.esOther] });
   ids.azureSku = await seedExperience(db, { slug: 'azuresku', external: [sources.azureSku] });
+  ids.azureNoKey = await seedExperience(db, { slug: 'azurenokey', external: [sources.azureNoKey] });
   ids.partial = await seedExperience(db, { slug: 'partial', external: [sources.es, sources.azure] });
   ids.managed = await seedExperience(db, { slug: 'managed', managed: [sources.managed] });
   ids.hidden = await seedExperience(db, { slug: 'hidden', external: [sources.es], displayConfig: DISPLAY_CONFIG_WITH_HIDDEN_DESCRIPTION });
@@ -242,8 +255,8 @@ describe('the search tool', () => {
     const { result } = await answerOf(res);
     expect(result.isError).toBeFalsy();
     expect(result.structuredContent.results).toEqual([
-      { id: `external:${sources.es}:a1`, title: 'Wireless charging', url: 'https://docs.example.test/charging', snippet: 'How to charge without a cable.' },
-      { id: `external:${sources.es}:a2`, title: 'Warranty', url: 'https://docs.example.test/warranty', snippet: 'What the warranty covers.' },
+      { id: `external:${sources.es}:a1`, fetchable: true, title: 'Wireless charging', url: 'https://docs.example.test/charging', snippet: 'How to charge without a cable.' },
+      { id: `external:${sources.es}:a2`, fetchable: true, title: 'Warranty', url: 'https://docs.example.test/warranty', snippet: 'What the warranty covers.' },
     ]);
     expect(JSON.parse(result.content[0].text)).toEqual(result.structuredContent);
   });
@@ -268,7 +281,7 @@ describe('the search tool', () => {
       pagination: { page: 1, pageSize: 10, totalPages: 1, totalItems: 1, hasNextPage: false, hasPreviousPage: false },
     });
     const { result } = await answerOf(await rpc('managed', toolCall('search', { query: 'doc' })));
-    expect(result.structuredContent.results).toEqual([{ id: `index:${sources.managed}:d1`, title: 'Managed doc', url: '/docs/d1', snippet: 'In an index.' }]);
+    expect(result.structuredContent.results).toEqual([{ id: `index:${sources.managed}:d1`, fetchable: true, title: 'Managed doc', url: '/docs/d1', snippet: 'In an index.' }]);
   });
 
   it('answers a failing source with an error result an AI app can read, not a stack trace', async () => {
@@ -397,6 +410,51 @@ describe('fetch when things go wrong', () => {
     const doc = (await fetchDoc('azuresku', hit.id)).result;
     expect(doc.isError).toBeFalsy();
     expect(doc.structuredContent).toMatchObject({ title: 'Wireless charging' });
+  });
+});
+
+describe('a source whose hits have no usable id', () => {
+  it('returns each hit without an id, says it cannot be fetched, and logs the source once', async () => {
+    for (let i = 0; i < 2; i++) {
+      const { result } = await answerOf(await rpc('azurenokey', toolCall('search', { query: 'charging' })));
+      const { results, note } = result.structuredContent;
+      expect(results.map((r: { id: unknown; fetchable: boolean; title: string }) => [r.id, r.fetchable, r.title])).toEqual([[null, false, 'Wireless charging'], [null, false, 'Warranty']]);
+      expect(note).toMatch(/cannot be fetched/);
+    }
+    expect(logged.infos.filter((m) => /no id/.test(m))).toHaveLength(1);
+  });
+
+  it('marks hits with an id as fetchable', async () => {
+    const { result } = await answerOf(await rpc('es', toolCall('search', { query: 'charging' })));
+    expect(result.structuredContent.results.every((r: { fetchable: boolean }) => r.fetchable)).toBe(true);
+    expect(result.structuredContent.note).toBeUndefined();
+  });
+});
+
+describe('the 2026-07-28 request shape', () => {
+  beforeEach(() => rateLimiter.clear());
+  const envelope = { 'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientInfo': { name: 'c', version: '1' }, 'io.modelcontextprotocol/clientCapabilities': {} };
+  const modern = (method: string, params: Record<string, unknown> = {}, headerMethod = method, ip = '192.0.2.77') =>
+    rpc('limited', { jsonrpc: '2.0', id: 1, method, params: { ...params, _meta: envelope } },
+      { 'mcp-protocol-version': '2026-07-28', 'mcp-method': headerMethod, ...(method === 'tools/call' && { 'mcp-name': 'search' }) }, ip);
+
+  it('counts tools/call, answering 429 past the limit, and does not count server/discover or tools/list', async () => {
+    for (let i = 0; i < 4; i++) {
+      expect((await modern('server/discover')).status).toBe(200);
+      expect((await modern('tools/list')).status).toBe(200);
+    }
+    expect((await modern('tools/call', { name: 'search', arguments: { query: 'a' } })).status).toBe(200);
+    expect((await modern('tools/call', { name: 'search', arguments: { query: 'b' } })).status).toBe(200);
+    const third = await modern('tools/call', { name: 'search', arguments: { query: 'c' } });
+    expect(third.status).toBe(429);
+    expect(third.headers.get('retry-after')).toBeTruthy();
+  });
+
+  it('counts a request whose header says tools/call even when its body says otherwise', async () => {
+    // The SDK itself refuses the mismatch (400); it was counted first
+    expect((await modern('tools/list', {}, 'tools/call')).status).not.toBe(429);
+    expect((await modern('tools/list', {}, 'tools/call')).status).not.toBe(429);
+    expect((await modern('tools/list', {}, 'tools/call')).status).toBe(429);
   });
 });
 

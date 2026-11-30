@@ -103,7 +103,7 @@ export async function seedExperience(db: AppTestDb['db'], seed: ExperienceSeed):
 }
 
 /** The sources every MCP test uses: one managed index and an external source of each engine. */
-export async function seedSources(db: AppTestDb['db']): Promise<{ managed: string; es: string; esOther: string; azure: string; azureSku: string; sitecore: string }> {
+export async function seedSources(db: AppTestDb['db']): Promise<{ managed: string; es: string; esOther: string; azure: string; azureSku: string; azureNoKey: string; sitecore: string }> {
   const [managed] = await db.insert(searchIndex).values({ name: 'docs-idx', displayName: 'Docs', searchType: 'keyword', createdBy: U } as never).returning();
   return {
     managed: managed.id,
@@ -113,6 +113,9 @@ export async function seedSources(db: AppTestDb['db']): Promise<{ managed: strin
     azureSku: await addSource(db, 'azure_ai_search', 'Azure sku docs', { url: 'https://azure-sku.example.test', indexName: 'skus' },
       // Discovery recorded this index's key field: `sku`
       [{ name: 'sku', displayName: 'SKU', type: 'text', isKey: true, isSearchable: false, isFacetable: false, isFilterable: true }, ...FIELDS.filter((f) => f.name !== 'id')]),
+    // The same index, discovered before keys were recorded: no field is marked as the key
+    azureNoKey: await addSource(db, 'azure_ai_search', 'Azure no key docs', { url: 'https://azure-sku.example.test', indexName: 'skus' },
+      [{ name: 'sku', displayName: 'SKU', type: 'text', isSearchable: false, isFacetable: false, isFilterable: true }, ...FIELDS.filter((f) => f.name !== 'id')]),
     sitecore: await addSource(db, 'sitecore_search', 'Sitecore docs'),
   };
 }

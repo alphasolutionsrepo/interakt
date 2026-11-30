@@ -19,7 +19,7 @@ const config: SearchExperienceDisplayConfig = {
 describe('a search hit', () => {
   it('takes title, link and snippet from the display field roles, a dotted field name reaching into the document', () => {
     const hit = { id: 'd1', score: 1, source: { name: 'Pan', page: { url: 'https://shop.test/pan' }, subtitle: 'Non-stick' } };
-    expect(shapeHit(hit, origin, config)).toEqual({ id: `index:${SOURCE}:d1`, title: 'Pan', url: 'https://shop.test/pan', snippet: 'Non-stick' });
+    expect(shapeHit(hit, origin, config)).toEqual({ id: `index:${SOURCE}:d1`, fetchable: true, title: 'Pan', url: 'https://shop.test/pan', snippet: 'Non-stick' });
   });
 
   it('falls back to a title-like field and the id when the display config names none', () => {

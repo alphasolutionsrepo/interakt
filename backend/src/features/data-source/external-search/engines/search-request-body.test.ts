@@ -41,6 +41,19 @@ describe('callAzureAISearch', () => {
     expect(sentBody().filter).toBe("brand eq 'Vesper'");
   });
 
+  it('adds the key field to a narrowed $select so every hit has its id, and strips it again unless asked for', async () => {
+    fetchMock.mockImplementation(async () => Response.json({ value: [{ '@search.score': 1, sku: 'k1', title: 'Pan' }] }));
+    const narrowed = await callAzureAISearch(AZURE, { query: 'pan', maxResults: 10, selectFields: ['title'], keyField: 'sku' });
+    expect(sentBody().select).toBe('title,sku');
+    expect(narrowed.data).toMatchObject({ results: [{ id: 'k1', data: { title: 'Pan' } }] });
+    expect((narrowed.data as { results: Array<{ data: object }> }).results[0].data).not.toHaveProperty('sku');
+
+    fetchMock.mockClear();
+    const asked = await callAzureAISearch(AZURE, { query: 'pan', maxResults: 10, selectFields: ['title', 'sku'], keyField: 'sku' });
+    expect(sentBody().select).toBe('title,sku');
+    expect((asked.data as { results: Array<{ data: object }> }).results[0].data).toHaveProperty('sku', 'k1');
+  });
+
   it('sends orderby', async () => {
     await callAzureAISearch(AZURE, { query: '', maxResults: 10, orderBy: 'published desc' });
 

@@ -77,6 +77,13 @@ describe('Azure AI Search', () => {
     expect(fetchMock.mock.calls[0][0]).toBe("https://azure.test/indexes/items/docs('o''neil')?api-version=2024-07-01");
   });
 
+  it('treats a 404 as a missing document when only the key says "index", and as the source failing when it names the configured index', async () => {
+    stub(() => reply({ error: { message: "Document 'index-1' was not found in the index" } }, 404));
+    expect(await getExternalDocument(azureAISearchConnector, azure, 'index-1', [])).toBeNull();
+    stub(() => reply({ error: { message: "The index 'items' for service 'acme' was not found." } }, 404));
+    await expect(getExternalDocument(azureAISearchConnector, azure, 'index-1', [])).rejects.toThrow(/HTTP 404/);
+  });
+
   it('answers null for a key Azure says is invalid, and fails for any other refusal', async () => {
     stub(() => reply({ error: { message: 'Invalid document key: keys can only contain letters' } }, 400));
     expect(await getExternalDocument(azureAISearchConnector, azure, 'a b', [])).toBeNull();

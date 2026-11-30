@@ -19,7 +19,18 @@ import { getExperienceDocument } from '@/features/search-experience/experience-d
 import { executeExperienceSearch, NoSourcesError } from '@/features/search-experience/experience-search';
 import type { SearchExperienceWithIndexes } from '@/features/search-experience/search-experience.types';
 import { describeError } from '@/shared/api/response';
+import { createLogger } from '@/shared/logger/logger';
 import { z } from '@/shared/validation/zod';
+
+const logger = createLogger('mcp-tools');
+/** Sources already reported as giving hits no id, so each is logged once */
+const reportedSources = new Set<string>();
+
+function noteUnfetchable(source: { id: string; name: string }) {
+  if (reportedSources.has(source.id)) return;
+  reportedSources.add(source.id);
+  logger.info('A search source gave a hit with no id, so AI apps cannot fetch it. Re-running the data source health check records the index key.', { sourceId: source.id, sourceName: source.name });
+}
 
 const SERVER_VERSION = '1.0.0';
 const DEFAULT_PAGE_SIZE = 10;
@@ -89,16 +100,20 @@ export function createExperienceMcpServer(experience: SearchExperienceWithIndexe
             { query, page: page ?? 1, pageSize: pageSize ?? DEFAULT_PAGE_SIZE },
             { source: 'mcp', signedInAdmin: false, mcpClientName: clientNameOf(ctx) },
           ));
+        const shaped = results.hits.flatMap((hit) => {
+          const origin = hitOrigins.get(hit);
+          if (!origin) return [];
+          if (hit.id === '') noteUnfetchable(origin);
+          return [shapeHit(hit, origin, experience.displayConfig)];
+        });
         return answer({
           query,
           total: results.total.value,
           page: results.pagination.page,
           pageSize: results.pagination.pageSize,
           totalPages: results.pagination.totalPages,
-          results: results.hits.flatMap((hit) => {
-            const origin = hitOrigins.get(hit);
-            return origin ? [shapeHit(hit, origin, experience.displayConfig)] : [];
-          }),
+          results: shaped,
+          ...(shaped.some((hit) => !hit.fetchable) && { note: 'Some results have no id, so they cannot be fetched; their title, link and snippet are given.' }),
           // A source failed while others answered
           ...(failedSources.length > 0 && { partial: true }),
         });
