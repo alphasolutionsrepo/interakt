@@ -6,6 +6,7 @@ import {
   attachVisitorInputs,
   currentVisitorInputs,
   inputsOfRequest,
+  inputsOfToolArguments,
   REDACTION_FAILED_TEXT,
   redactDeep,
   redactVisitorText,
@@ -209,6 +210,22 @@ describe('other ways a message writes the same text', () => {
   it('applies the minimum length to every message of a conversation alike', () => {
     expect(redactVisitorText('ok then, a book', { query: ['ok', 'hello world'] })).toBe('ok then, a book');
     expect(redactVisitorText('failed near [ok]', { query: ['ok'] })).toBe(`failed near ${Q}`);
+  });
+});
+
+describe('more than 10 queries in the scope', () => {
+  it('always looks for the first and the last, the innermost work\'s own query', () => {
+    const queries = Array.from({ length: 14 }, (_, i) => `visitor-${'abcdefghijklmn'[i]}-text`);
+    const out = redactVisitorText(`${queries[0]} / ${queries[13]} / ${queries[5]} / ${queries[12]}`, { query: queries });
+    expect(out).toBe(`${Q} / ${Q} / ${Q} / ${queries[12]}`);
+  });
+});
+
+describe('inputsOfToolArguments', () => {
+  it('takes the query, and every other string or number as a value, but not a clause\'s structure', () => {
+    const inputs = inputsOfToolArguments({ query: 'shirts', id: 'ord-1', n: 42, nested: { names: ['Jane Doe'] }, filters: [{ field: 'status', operator: 'eq', value: 'open' }], sort: [{ field: 'price', direction: 'asc' }] });
+    expect(inputs.query).toBe('shirts');
+    expect(inputs.filterValues).toEqual(['ord-1', 42, 'Jane Doe', 'open']);
   });
 });
 

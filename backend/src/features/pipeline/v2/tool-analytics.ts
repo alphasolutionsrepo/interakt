@@ -21,7 +21,7 @@
  */
 
 import { redactedForStorage } from '@/features/telemetry/log-content';
-import { inputsOfRequest } from '@/features/telemetry/redact-visitor-text';
+import { inputsOfToolArguments } from '@/features/telemetry/redact-visitor-text';
 import { createLogger } from '@/shared/logger/logger';
 import type { ToolExecutorFn } from './execution-loop';
 import type { TurnContext, ToolDefinitionV2 } from './v2.types';
@@ -117,7 +117,7 @@ export function withToolAnalytics(
           : result?.error;
         // The failure can repeat what the visitor typed: stored without it below 'full' telemetry
         const errorMessage = rawError
-          ? redactedForStorage(rawError, turnContext.experienceId, { inputs: inputsOfRequest(parameters as { query?: unknown; filters?: unknown }), error: thrown }).text
+          ? redactedForStorage(rawError, turnContext.experienceId, { inputs: inputsOfToolArguments(parameters), error: thrown }).text
           : undefined;
 
         trackToolExecution({

@@ -72,13 +72,19 @@ function candidates(inputs: VisitorInputs): Array<{ text: string; placeholder: s
     seen.add(trimmed.toLowerCase());
     out.push({ text: trimmed, placeholder });
   };
-  for (const query of [inputs.query ?? []].flat().slice(0, MAX_QUERIES)) if (typeof query === 'string') add(query, REDACTED_QUERY);
+  for (const query of boundedQueries([inputs.query ?? []].flat())) if (typeof query === 'string') add(query, REDACTED_QUERY);
   const queries = out.length;
   for (const value of flatten(inputs.filterValues ?? [])) add(value, REDACTED_VALUE);
   // The query is always looked for; of the values, the longest (most specific) first, and the rest beyond the cap are not
   const byLength = (a: { text: string }, b: { text: string }) => b.text.length - a.text.length;
   const values = out.slice(queries).sort(byLength).slice(0, MAX_CANDIDATES - queries);
   return [...out.slice(0, queries), ...values].sort(byLength);
+}
+
+/** At most MAX_QUERIES, the first (the turn's message) and the last (the innermost work's own query) always among them */
+function boundedQueries(queries: unknown[]): unknown[] {
+  if (queries.length <= MAX_QUERIES) return queries;
+  return [queries[0], ...queries.slice(1, MAX_QUERIES - 1), queries[queries.length - 1]];
 }
 
 function flatten(values: unknown[]): string[] {
@@ -317,4 +323,28 @@ export function redactDeep(value: unknown, inputs: VisitorInputs): { value: unkn
   } catch {
     return { value: REDACTION_FAILED_TEXT, changed: true };
   }
+}
+
+const STRUCTURE_KEYS = new Set(['field', 'operator', 'direction']);
+
+/**
+ * What a tool was given as visitor text: its `query`, and every other string or number in its
+ * arguments (a Find Record's id or name, anything the model passed on) as a value. Bounded
+ * like a request.
+ */
+export function inputsOfToolArguments(args: Record<string, unknown> | undefined | null): VisitorInputs {
+  const { query, ...rest } = args ?? {};
+  const values: unknown[] = [];
+  let nodes = 0;
+  const walk = (node: unknown, depth: number) => {
+    if (depth > MAX_REQUEST_DEPTH || ++nodes > MAX_REQUEST_NODES) return;
+    if (typeof node === 'string' || typeof node === 'number') values.push(node);
+    else if (Array.isArray(node)) node.forEach((n) => walk(n, depth + 1));
+    else if (typeof node === 'object' && node !== null) {
+      // The structure of a clause (which field, which operator, which way) is not the visitor's
+      for (const [key, n] of Object.entries(node)) if (!STRUCTURE_KEYS.has(key)) walk(n, depth + 1);
+    }
+  };
+  walk(rest, 0);
+  return { query: typeof query === 'string' ? query : undefined, filterValues: values };
 }

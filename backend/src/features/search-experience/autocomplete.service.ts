@@ -18,7 +18,8 @@ import * as searchIndexService from '@/features/search-index/search-index.servic
 import { getProviderFieldSettings } from '@/features/search-index/provider-settings.utils';
 import type { SearchExperienceWithIndexes } from './search-experience.types';
 import { DEFAULT_AUTOCOMPLETE_CONFIG } from './search-experience.types';
-import { contentForLog } from '@/features/telemetry/log-content';
+import { contentForLog, redactedError } from '@/features/telemetry/log-content';
+import { runWithVisitorInputs } from '@/features/telemetry/redact-visitor-text';
 
 const logger = createLogger('autocomplete-service');
 
@@ -66,7 +67,16 @@ export interface AutocompleteResponse {
 /**
  * Get autocomplete suggestions for a query
  */
-export async function getAutocompleteSuggestions(
+export function getAutocompleteSuggestions(
+  experience: SearchExperienceWithIndexes,
+  request: AutocompleteRequest
+): Promise<AutocompleteResponse> {
+  // What the visitor typed is known to everything below, so an engine's failure that repeats
+  // it is logged without it when the experience may not keep it
+  return runWithVisitorInputs({ query: request.query, experienceId: experience.id }, () => runAutocomplete(experience, request));
+}
+
+async function runAutocomplete(
   experience: SearchExperienceWithIndexes,
   request: AutocompleteRequest
 ): Promise<AutocompleteResponse> {
@@ -118,11 +128,13 @@ export async function getAutocompleteSuggestions(
       // An admin testing the experience gets the error; a visitor's type-ahead the other
       // indexes' suggestions, with the failure logged once
       if (!isPublicRequest()) throw failed[0].error;
+      const logged = redactedError(failed[0].error, experience.id);
       logger.error('Autocomplete failed for an index', {
         experienceId: experience.id,
         requestId: currentRequestId(),
         indexIds: failed.map((f) => f.index.indexId),
-        err: failed[0].error,
+        err: logged.error,
+        ...logged.marker,
       });
     }
 
@@ -147,7 +159,8 @@ export async function getAutocompleteSuggestions(
   } catch (error) {
     // Passed on to an admin; logged once by the answer
     if (!isPublicRequest()) throw error;
-    logger.error('Autocomplete failed', { experienceId: experience.id, requestId: currentRequestId(), err: error });
+    const logged = redactedError(error, experience.id);
+    logger.error('Autocomplete failed', { experienceId: experience.id, requestId: currentRequestId(), err: logged.error, ...logged.marker });
     return {
       suggestions: [],
       query: request.query,

@@ -210,3 +210,30 @@ describe('withToolAnalytics, a failure that repeats what the visitor typed', () 
     expect((await run('exp-full')).errorMessage).toBe(echo.error);
   });
 });
+
+describe('withToolAnalytics, a failure that repeats an argument the model passed on', () => {
+  const run = async (experienceId: string) => {
+    trackToolExecution.mockClear();
+    const echo = { success: false, data: null, error: 'No record found for id "ord-48213-jane" (name: Jane Doe)' };
+    const context = { ...turnContext(), experienceId } as TurnContext;
+    await withToolAnalytics(vi.fn().mockResolvedValue(echo), context, 'turn-req-1')('tool-1', 'find-record', { id: 'ord-48213-jane', name: 'Jane Doe', filters: [{ field: 'status', operator: 'eq', value: 'open' }] });
+    return trackToolExecution.mock.calls[0][0].errorMessage as string;
+  };
+  beforeEach(() => {
+    initializeTelemetryConfig().enabled = true;
+    setExperienceTelemetryOverride('exp-metadata', 'metadata');
+    setExperienceTelemetryOverride('exp-full', 'full');
+  });
+  afterEach(() => {
+    clearAllTelemetryOverrides();
+    initializeTelemetryConfig().enabled = false;
+  });
+
+  it('is stored with each argument replaced at metadata', async () => {
+    expect(await run('exp-metadata')).toBe('No record found for id [redacted:value] (name: [redacted:value])');
+  });
+
+  it('is stored as written at full', async () => {
+    expect(await run('exp-full')).toBe('No record found for id "ord-48213-jane" (name: Jane Doe)');
+  });
+});
