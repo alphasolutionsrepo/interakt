@@ -147,18 +147,27 @@ export function reasonFields(
  * An error as it may be logged: the same error at 'full' or when it repeats nothing,
  * otherwise a copy (same name and fields, cause chain kept) whose message and stack are redacted.
  */
+/** How far an error is walked: its causes, and its own fields (depth, and values in all) */
+const MAX_CAUSE_DEPTH = 5;
+const MAX_FIELD_DEPTH = 4;
+const MAX_FIELD_NODES = 200;
+
 function redactError(
   error: unknown,
   experienceId?: string,
   inputs?: VisitorInputs,
+  causeDepth = 0,
 ): { error: unknown; redacted: boolean; marker?: RedactionMarker } {
   const { all, experience } = resolve(experienceId, error, inputs);
   if (!(error instanceof Error) || keeps(all, experience)) return { error, redacted: false };
   const message = redactVisitorText(error.message, all);
   const stack = error.stack ? redactVisitorText(error.stack, all) : undefined;
-  const cause = error.cause === undefined ? undefined : redactError(error.cause, experience, all);
+  const cause = error.cause === undefined ? undefined
+    // A longer chain is cut: what is past the limit is not read, and not kept
+    : causeDepth >= MAX_CAUSE_DEPTH ? { error: new Error(REDACTION_FAILED_TEXT), redacted: true }
+    : redactError(error.cause, experience, all, causeDepth + 1);
   // Its own fields stay (status, provider, code, details): only the words in them are replaced
-  const fields = redactDeep({ ...error }, all);
+  const fields = redactDeep({ ...error }, all, { maxDepth: MAX_FIELD_DEPTH, maxNodes: MAX_FIELD_NODES });
   if (message === error.message && stack === error.stack && !cause?.redacted && !fields.changed) return { error, redacted: false };
   const copy = Object.assign(Object.create(Object.getPrototypeOf(error)) as Error, fields.value, { message, name: error.name });
   if (cause) copy.cause = cause.error;

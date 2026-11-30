@@ -51,6 +51,8 @@ const MAX_CANDIDATES = 50;
 const MAX_QUERIES = 10;
 const MAX_CANDIDATE_LENGTH = 2000;
 const MAX_STRINGS_SCANNED = 1000;
+/** The longest text redacted whole; one past it is cut */
+const MAX_TEXT_LENGTH = 20_000;
 const MAX_REQUEST_DEPTH = 8;
 const MAX_REQUEST_NODES = 1000;
 /** What is stored in place of a text when redacting it failed: never the raw text */
@@ -124,8 +126,9 @@ const looseWhitespace = (escaped: string) => escaped.replace(/\s+/g, '\\s+');
 
 /**
  * The message with every occurrence of the visitor's inputs replaced by its placeholder:
- * exact and case-insensitive, JSON-escaped, wrapped in brackets or quotes (the wrapper is
- * replaced too), and an echo the engine cut short. Text that repeats nothing is returned as is.
+ * exact and case-insensitive, JSON-escaped, URL-encoded, wrapped in brackets or quotes (the
+ * wrapper is replaced too), and an echo the engine cut short. Text that repeats nothing is
+ * returned as is. A text longer than MAX_TEXT_LENGTH is cut there first.
  */
 export function redactVisitorText(message: string, inputs: VisitorInputs): string {
   try {
@@ -136,53 +139,117 @@ export function redactVisitorText(message: string, inputs: VisitorInputs): strin
   }
 }
 
-function redact(message: string, inputs: VisitorInputs): string {
+/** Everything needed to redact against one set of inputs, built once */
+interface Matcher {
+  /** All candidates and their spellings in one pattern, a capture group per candidate; null with none */
+  main: RegExp | null;
+  /** The placeholder of each capture group of `main` */
+  placeholders: string[];
+  /** The start of each candidate cut-short echoes are looked for from */
+  cut: { head: string; text: string; placeholder: string }[];
+  /** The starts of `cut` as one pattern */
+  heads: RegExp | null;
+}
+
+const MARKER_Q = `${MARK_OPEN}Q${MARK_CLOSE}`;
+const MARKER_V = `${MARK_OPEN}V${MARK_CLOSE}`;
+const markerOf = (placeholder: string) => (placeholder === REDACTED_QUERY ? MARKER_Q : MARKER_V);
+
+function compile(inputs: VisitorInputs): Matcher {
   const found = candidates(inputs);
-  if (found.length === 0) return message;
-  // Placeholders go in as markers and are written out at the end, so a later input
-  // ("red") is never found inside an earlier placeholder ("[redacted:query]")
-  const marker = (placeholder: string) => `${MARK_OPEN}${placeholder === REDACTED_QUERY ? 'Q' : 'V'}${MARK_CLOSE}`;
-  // A placeholder already in the message (an earlier redaction) is kept, never matched again
-  let out = message.replaceAll(REDACTED_QUERY, marker(REDACTED_QUERY)).replaceAll(REDACTED_VALUE, marker(REDACTED_VALUE));
-  for (const { text, placeholder: written } of found) {
-    const placeholder = marker(written);
-    for (const spelling of spellings(text)) {
+  if (found.length === 0) return { main: null, placeholders: [], cut: [], heads: null };
+  const groups = found.map(({ text }) => {
+    const forms = spellings(text).flatMap((spelling) => {
       const body = looseWhitespace(escapeRegExp(spelling));
-      // [text], "text", 'text' (also as escaped inside JSON): the wrapper goes too
-      out = out.replace(new RegExp(`\\[${body}\\]|\\\\?"${body}\\\\?"|\\\\?'${body}\\\\?'`, 'gi'), placeholder);
-      if (text.length >= MIN_BARE_LENGTH) out = out.replace(new RegExp(body, 'gi'), placeholder);
+      // [text], "text", 'text' (also as escaped inside JSON): the wrapper goes too; the bare text follows
+      return [`\\[${body}\\]|\\\\?"${body}\\\\?"|\\\\?'${body}\\\\?'`, ...(text.length >= MIN_BARE_LENGTH ? [body] : [])];
+    });
+    return `(${forms.join('|')})`;
+  });
+  const cut = found
+    .filter(({ text }) => text.length > MIN_TRUNCATED_PREFIX)
+    .map(({ text, placeholder }) => ({ head: text.slice(0, MIN_TRUNCATED_PREFIX).toLowerCase(), text, placeholder: markerOf(placeholder) }));
+  const heads = cut.length === 0 ? null : new RegExp([...new Set(found.filter(({ text }) => text.length > MIN_TRUNCATED_PREFIX).map(({ text }) => escapeRegExp(text.slice(0, MIN_TRUNCATED_PREFIX))))].join('|'), 'gi');
+  return { main: new RegExp(groups.join('|'), 'gi'), placeholders: found.map((f) => markerOf(f.placeholder)), cut, heads };
+}
+
+// A scope's inputs are one object that grows (noteVisitorInputs): its matcher is kept with it
+// and dropped when it grows. Inputs built afresh for a call (an error's, merged) are found by content.
+const scopes = new WeakSet<object>();
+const matcherOfScope = new WeakMap<object, Matcher>();
+const matcherByContent = new Map<string, Matcher>();
+const MAX_CACHED_MATCHERS = 32;
+
+function matcherFor(inputs: VisitorInputs): Matcher {
+  const cached = matcherOfScope.get(inputs);
+  if (cached) return cached;
+  let key: string | undefined;
+  try {
+    key = JSON.stringify([inputs.query ?? [], (inputs.filterValues ?? []).slice(0, MAX_STRINGS_SCANNED)]);
+  } catch { /* not cacheable by content */ }
+  let matcher = key === undefined ? undefined : matcherByContent.get(key);
+  if (!matcher) {
+    matcher = compile(inputs);
+    if (key !== undefined) {
+      if (matcherByContent.size >= MAX_CACHED_MATCHERS) matcherByContent.delete(matcherByContent.keys().next().value as string);
+      matcherByContent.set(key, matcher);
     }
-    out = redactCutShortEcho(out, text, placeholder);
   }
-  return out.replaceAll(marker(REDACTED_QUERY), REDACTED_QUERY).replaceAll(marker(REDACTED_VALUE), REDACTED_VALUE);
+  if (scopes.has(inputs)) matcherOfScope.set(inputs, matcher);
+  return matcher;
+}
+
+function redact(message: string, inputs: VisitorInputs): string {
+  const matcher = matcherFor(inputs);
+  if (!matcher.main) return message;
+  // A longer text is cut: its tail is not read, and not kept
+  const text = message.length > MAX_TEXT_LENGTH ? `${message.slice(0, MAX_TEXT_LENGTH)}…` : message;
+  // Placeholders go in as markers and are written out at the end, so a later input
+  // ("red") is never found inside an earlier placeholder ("[redacted:query]"). One already in
+  // the message (an earlier redaction) is kept, never matched again
+  let out = text.replaceAll(REDACTED_QUERY, MARKER_Q).replaceAll(REDACTED_VALUE, MARKER_V);
+  matcher.main.lastIndex = 0;
+  out = out.replace(matcher.main, (...args) => {
+    for (let i = 0; i < matcher.placeholders.length; i++) if (args[i + 1] !== undefined) return matcher.placeholders[i];
+    return args[0];
+  });
+  out = redactCutShortEchoes(out, matcher);
+  return out.replaceAll(MARKER_Q, REDACTED_QUERY).replaceAll(MARKER_V, REDACTED_VALUE);
 }
 
 /**
- * An echo the engine cut off: the start of the text (at least 8 characters, not all of it)
+ * An echo the engine cut off: the start of a candidate (at least 8 characters, not all of it)
  * followed by an ellipsis, with a wrapper around it if there is one. One pass over the message.
  */
-function redactCutShortEcho(message: string, text: string, placeholder: string): string {
-  if (text.length <= MIN_TRUNCATED_PREFIX) return message;
+function redactCutShortEchoes(message: string, matcher: Matcher): string {
+  const { heads, cut } = matcher;
+  if (!heads) return message;
   // Positions come from matching the original message, never from a lowercased copy of it:
   // a character whose lowercase is longer ('İ') would shift every later position
   const same = (a: string, b: string) => a === b || a.toLowerCase() === b.toLowerCase();
-  const finder = new RegExp(escapeRegExp(text.slice(0, MIN_TRUNCATED_PREFIX)), 'gi');
   let out = '';
   let from = 0;
-  for (let found = finder.exec(message); found !== null; found = finder.exec(message)) {
+  heads.lastIndex = 0;
+  for (let found = heads.exec(message); found !== null; found = heads.exec(message)) {
     const at = found.index;
     if (at < from) continue;
-    let end = at + found[0].length;
-    let taken = MIN_TRUNCATED_PREFIX;
-    while (end < message.length && taken < text.length - 1 && same(message[end], text[taken])) { end++; taken++; }
-    const ellipsis = ELLIPSES.find((e) => message.startsWith(e, end));
-    if (!ellipsis) continue;
-    const open = at > from && '["\''.includes(message[at - 1]) ? 1 : 0;
-    const after = end + ellipsis.length;
-    const close = after < message.length && ']"\''.includes(message[after]) ? 1 : 0;
-    out += message.slice(from, at - open) + placeholder;
-    from = after + close;
-    finder.lastIndex = from;
+    const start = at + found[0].length;
+    const lowered = found[0].toLowerCase();
+    for (const { head, text, placeholder } of cut) {
+      if (head !== lowered) continue;
+      let end = start;
+      let taken = MIN_TRUNCATED_PREFIX;
+      while (end < message.length && taken < text.length - 1 && same(message[end], text[taken])) { end++; taken++; }
+      const ellipsis = ELLIPSES.find((e) => message.startsWith(e, end));
+      if (!ellipsis) continue;
+      const open = at > from && '["\''.includes(message[at - 1]) ? 1 : 0;
+      const after = end + ellipsis.length;
+      const close = after < message.length && ']"\''.includes(message[after]) ? 1 : 0;
+      out += message.slice(from, at - open) + placeholder;
+      from = after + close;
+      heads.lastIndex = from;
+      break;
+    }
   }
   return out + message.slice(from);
 }
@@ -223,6 +290,7 @@ export async function runWithVisitorInputs<T>(inputs: VisitorInputs, fn: () => P
     ...inputs,
     level: inputs.level ?? (inputs.experienceId ? getTelemetryDetailLevel(inputs.experienceId) : undefined),
   });
+  scopes.add(merged);
   try {
     return await scope.run(merged, fn);
   } catch (error) {
@@ -240,6 +308,8 @@ export function noteVisitorInputs(inputs: VisitorInputs): void {
   if (!store) return;
   store.query = [store.query ?? [], inputs.query ?? []].flat();
   store.filterValues = [...(store.filterValues ?? []), ...(inputs.filterValues ?? [])];
+  // What the scope looks for has grown: its matcher is built again on next use
+  matcherOfScope.delete(store);
 }
 
 /** Remember on an error what the visitor typed, so its text can be redacted wherever it is logged */
@@ -309,17 +379,26 @@ export function visitorInputsFromAttributes(attributes: Record<string, unknown>)
  * A structure (an error's details) with the visitor's words replaced in every text it holds.
  * Keys and non-text values stay. `changed` says whether anything was replaced.
  */
-export function redactDeep(value: unknown, inputs: VisitorInputs): { value: unknown; changed: boolean } {
+export function redactDeep(
+  value: unknown,
+  inputs: VisitorInputs,
+  limits: { maxDepth?: number; maxNodes?: number } = {},
+): { value: unknown; changed: boolean } {
+  const { maxDepth = 8, maxNodes = MAX_REQUEST_NODES } = limits;
   let changed = false;
+  let nodes = 0;
+  // Past a limit a value is replaced by the fixed text, not walked and not left as it is
+  const cutOff = () => { changed = true; return REDACTION_FAILED_TEXT; };
   const walk = (node: unknown, depth: number): unknown => {
     if (typeof node === 'string') {
       const out = redactVisitorText(node, inputs);
       changed ||= out !== node;
       return out;
     }
-    if (depth > 8 || typeof node !== 'object' || node === null) return node;
-    if (Array.isArray(node)) return node.map((v) => walk(v, depth + 1));
-    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v, depth + 1)]));
+    if (typeof node !== 'object' || node === null) return node;
+    if (depth >= maxDepth || ++nodes > maxNodes) return cutOff();
+    if (Array.isArray(node)) return node.map((v) => (++nodes > maxNodes ? cutOff() : walk(v, depth + 1)));
+    return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, ++nodes > maxNodes ? cutOff() : walk(v, depth + 1)]));
   };
   try {
     return { value: walk(value, 0), changed };
