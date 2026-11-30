@@ -13,11 +13,12 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const repository = vi.hoisted(() => ({ getDataSourceById: vi.fn(), updateDataSource: vi.fn() }));
+const repository = vi.hoisted(() => ({ getDataSourceById: vi.fn(), updateDataSource: vi.fn(), updateSchemaLocked: vi.fn() }));
 vi.mock('./data-source.repository', () => repository);
 vi.mock('@/features/search-experience/search-experience.cache', () => ({ invalidateByDataSource: vi.fn() }));
 vi.mock('@/features/search-index/search-index.repository', () => ({}));
-vi.mock('@/features/secrets/secrets.service', () => ({ resolveSecret: vi.fn() }));
+const resolveSecret = vi.hoisted(() => vi.fn());
+vi.mock('@/features/secrets/secrets.service', () => ({ resolveSecret }));
 vi.mock('@/features/tools/tools.service', () => ({}));
 
 import { performHealthCheck } from './data-source.service';
@@ -50,6 +51,10 @@ const sitecoreDefault = async (_url: string, init?: RequestInit) => {
 };
 const sitecore = vi.fn(sitecoreDefault);
 
+/** The schema the health check wrote, through the locked update */
+let written: { fields: DataSourceField[] } | undefined;
+const savedSchema = () => written as { fields: DataSourceField[] };
+
 /** The filter each call sent, in order */
 const sentFilters = () => sitecore.mock.calls.map(
   (call) => JSON.parse(String((call[1] as RequestInit).body)).widget.items[0].search.filter,
@@ -57,9 +62,18 @@ const sentFilters = () => sitecore.mock.calls.map(
 
 beforeEach(() => {
   vi.clearAllMocks();
+  sitecore.mockReset();
   sitecore.mockImplementation(sitecoreDefault);
   vi.stubGlobal('fetch', sitecore);
   repository.updateDataSource.mockResolvedValue({});
+  // The locked schema write: the change runs on the schema the source was read with, and what it returns is kept
+  written = undefined;
+  repository.updateSchemaLocked.mockImplementation(async (_id: string, change: (s: unknown) => unknown) => {
+    const current = (await repository.getDataSourceById.mock.results[0]?.value)?.schema ?? null;
+    const next = change(current);
+    if (next) written = next as { fields: DataSourceField[] };
+    return Boolean(next);
+  });
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -73,12 +87,13 @@ describe('health check on a Sitecore source whose fixed filter is written as tex
     expect(result.documentCount).toBe(1);
     expect(result.schema?.fields.find((f) => f.name === 'year')?.valueType).toBe('number');
     // and saved, for later searches
-    const saved = repository.updateDataSource.mock.calls[0][1] as { schema: { fields: DataSourceField[] } };
-    expect(saved.schema.fields.find((f) => f.name === 'year')?.valueType).toBe('number');
+    const saved = savedSchema();
+    expect(saved.fields.find((f) => f.name === 'year')?.valueType).toBe('number');
     const converted = { type: 'and', filters: [{ type: 'eq', name: 'year', value: 2024 }] };
     const asWritten = { type: 'and', filters: [{ type: 'eq', name: 'year', value: '2024' }] };
-    // probe; discovery: scoped (refused), whole widget to learn types, scoped again; profiling; count
-    expect(sentFilters()).toEqual([undefined, asWritten, undefined, converted, converted, converted]);
+    // probe; discovery: scoped (refused), whole widget to learn types, scoped again; profiling,
+    // whose total is the count
+    expect(sentFilters()).toEqual([undefined, asWritten, undefined, converted, converted]);
   });
 
   it("uses a stored type when this sample didn't see the attribute, or found no fields at all", async () => {
@@ -92,8 +107,8 @@ describe('health check on a Sitecore source whose fixed filter is written as tex
     sitecore.mockImplementationOnce(async () => answer([{ id: 'a', title: 'Linen shirt' }]));
     const missing = await performHealthCheck('ds-1');
     expect(missing.status).toBe('healthy');
-    // discovery within the fixed filters in one call, profiling, the count
-    expect(sentFilters().slice(1)).toEqual([converted, converted, converted]);
+    // discovery within the fixed filters in one call, profiling (its total is the count)
+    expect(sentFilters().slice(1)).toEqual([converted, converted]);
 
     // The sample is empty: no fields discovered
     sitecore.mockClear();
@@ -119,11 +134,12 @@ describe('health check on a Sitecore source whose fixed filter is written as tex
     sitecore
       .mockImplementationOnce(async () => new Response(JSON.stringify({ widgets: [{ rfk_id: 'rfk_global_search', total_item: 1, content: [{ id: 'a' }] }] })))
       .mockImplementationOnce(async () => new Response(JSON.stringify({ widgets: [{ rfk_id: 'rfk_global_search', total_item: 1, content: [{ id: 'a' }] }] })))
-      .mockImplementationOnce(async () => new Response(JSON.stringify({ widgets: [{ rfk_id: 'rfk_global_search', total_item: 1, content: [{ id: 'a' }] }] })))
+      .mockImplementationOnce(async () => new Response('{"message":"busy"}', { status: 503 }))
       .mockImplementationOnce(async () => new Response('{"message":"busy"}', { status: 503 }));
 
     const result = await performHealthCheck('ds-1');
 
+    // probe, discovery; profiling fails, so the count is its own request, and fails too
     expect(result.status).toBe('healthy');
     expect(result.documentCount).toBeUndefined();
     expect(result.message).not.toMatch(/fixed filters/);
@@ -136,7 +152,7 @@ describe('health check on a Sitecore source whose fixed filter is written as tex
     sitecore
       .mockImplementationOnce(ok)
       .mockImplementationOnce(ok)
-      .mockImplementationOnce(ok)
+      .mockImplementationOnce(async () => new Response('{"message":"busy"}', { status: 503 }))
       .mockImplementationOnce(async () => new Response('{"message":"busy"}', { status: 503 }));
 
     const result = await performHealthCheck('ds-1');
@@ -218,8 +234,7 @@ describe('health check on a Sitecore source whose fixed filter is written as tex
       });
     };
     const savedCategory = () =>
-      (repository.updateDataSource.mock.calls[0][1] as { schema: { fields: DataSourceField[] } })
-        .schema.fields.find((f) => f.name === 'category_id');
+      savedSchema().fields.find((f) => f.name === 'category_id');
 
     it('takes the type discovery learned, so the source recovers', async () => {
       staleSource(false);
@@ -238,7 +253,7 @@ describe('health check on a Sitecore source whose fixed filter is written as tex
       expect(result.status).toBe('error');
       expect(result.message).toMatch(/^Searches with this source's fixed filters fail/);
       // Discovery kept the hand-set type and was refused, so the stored schema isn't rewritten
-      expect(repository.updateDataSource.mock.calls[0][1]).not.toHaveProperty('schema');
+      expect(repository.updateSchemaLocked).not.toHaveBeenCalled();
     });
 
     // Sitecore holds year as a number but returns it as text; rating has no type yet
@@ -265,7 +280,7 @@ describe('health check on a Sitecore source whose fixed filter is written as tex
       const result = await performHealthCheck('ds-1');
 
       expect(result.status).toBe('healthy');
-      const saved = (repository.updateDataSource.mock.calls[0][1] as { schema: { fields: DataSourceField[] } }).schema.fields;
+      const saved = savedSchema().fields;
       expect(saved.find((f) => f.name === 'year')).toMatchObject({ valueType: 'number', valueTypeLocked: true });
       expect(saved.find((f) => f.name === 'rating')?.valueType).toBe('number');
     });
@@ -290,5 +305,120 @@ describe('health check on a Sitecore source whose fixed filter is written as tex
 
     expect(result.status).toBe('error');
     expect(result.schema).toBeUndefined();
+  });
+});
+
+describe('health check on a Sitecore source with a type a search learned', () => {
+  // Sitecore holds rating as a number but returns it as text in item content
+  const stored = (extra: Partial<DataSourceField>): DataSourceField[] => [
+    { name: 'rating', displayName: 'Rating', type: 'text', providerType: 'string', valueType: 'number', isSearchable: false, isFacetable: true, isFilterable: true, ...extra },
+  ];
+  const sampleWithTextRating = async () =>
+    new Response(JSON.stringify({ widgets: [{ rfk_id: 'rfk_global_search', total_item: 1, content: [{ id: 'b', rating: '4' }] }] }));
+
+  it('keeps the learned type when the sample shows the value as text', async () => {
+    repository.getDataSourceById.mockResolvedValue(source(stored({ valueTypeLearned: true }), null));
+    sitecore.mockImplementation(sampleWithTextRating);
+
+    await performHealthCheck('ds-1');
+
+    const saved = savedSchema().fields;
+    expect(saved.find((f) => f.name === 'rating')).toMatchObject({ valueType: 'number', valueTypeLearned: true });
+  });
+
+  it('takes the sampled type for a field nobody set or learned', async () => {
+    repository.getDataSourceById.mockResolvedValue(source(stored({}), null));
+    sitecore.mockImplementation(sampleWithTextRating);
+
+    await performHealthCheck('ds-1');
+
+    const saved = savedSchema().fields;
+    expect(saved.find((f) => f.name === 'rating')?.valueType).toBe('text');
+  });
+});
+
+describe('health check on a Sitecore source reuses what it already fetched', () => {
+  const storedYear: DataSourceField = { name: 'year', displayName: 'Year', type: 'number', providerType: 'number', valueType: 'number', isSearchable: false, isFacetable: false, isFilterable: false };
+  const withKey = (extra: Record<string, unknown> = {}) => {
+    const base = source([storedYear]);
+    repository.getDataSourceById.mockResolvedValue({
+      ...base,
+      config: {
+        ...base.config,
+        ...extra,
+        connection: { ...base.config.connection, authType: 'api_key', credentials: { secretRef: 'sitecore-key' } },
+      },
+    });
+  };
+  /** Answers by the request's limit: the count asks for 1 item, a sample for more; totals differ so the source of the figure shows */
+  const answer = (total: number, content: object[] = [{ id: 'a', year: 2024 }]) =>
+    new Response(JSON.stringify({ widgets: [{ rfk_id: 'rfk_global_search', total_item: total, content }] }));
+
+  beforeEach(() => resolveSecret.mockResolvedValue('the-key'));
+
+  it('looks the key up once and takes the count from the profiling sample', async () => {
+    withKey();
+    // probe, discovery, profiling: no count call is queued, so a fourth request would fail the check
+    sitecore.mockImplementationOnce(async () => answer(1));
+    sitecore.mockImplementationOnce(async () => answer(1));
+    sitecore.mockImplementationOnce(async () => answer(42));
+
+    const result = await performHealthCheck('ds-1');
+
+    expect(result.status).toBe('healthy');
+    expect(result.documentCount).toBe(42);
+    expect(result.message).toContain('42 docs');
+    expect(sitecore).toHaveBeenCalledTimes(3);
+    expect(resolveSecret).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts separately when profiling is turned off', async () => {
+    withKey({ profileSampleSize: 0 });
+    sitecore.mockImplementationOnce(async () => answer(1));
+    sitecore.mockImplementationOnce(async () => answer(1));
+    sitecore.mockImplementationOnce(async () => answer(7));
+
+    const result = await performHealthCheck('ds-1');
+
+    expect(result.documentCount).toBe(7);
+    // probe, discovery, count
+    expect(sitecore).toHaveBeenCalledTimes(3);
+    expect(resolveSecret).toHaveBeenCalledTimes(1);
+  });
+
+  it('counts separately when discovery finds no fields', async () => {
+    withKey();
+    sitecore.mockImplementationOnce(async () => answer(1));
+    sitecore.mockImplementationOnce(async () => answer(0, []));
+    sitecore.mockImplementationOnce(async () => answer(9));
+
+    const result = await performHealthCheck('ds-1');
+
+    expect(result.documentCount).toBe(9);
+    expect(sitecore).toHaveBeenCalledTimes(3);
+  });
+
+  it('counts separately when profiling fails', async () => {
+    withKey();
+    sitecore.mockImplementationOnce(async () => answer(1));
+    sitecore.mockImplementationOnce(async () => answer(1));
+    sitecore.mockImplementationOnce(async () => new Response('{"message":"busy"}', { status: 503 }));
+    sitecore.mockImplementationOnce(async () => answer(5));
+
+    const result = await performHealthCheck('ds-1');
+
+    expect(result.status).toBe('healthy');
+    expect(result.documentCount).toBe(5);
+    expect(sitecore).toHaveBeenCalledTimes(4);
+  });
+
+  it('is unhealthy when the vault cannot give the key, without asking Sitecore', async () => {
+    withKey();
+    resolveSecret.mockResolvedValue(null);
+
+    const result = await performHealthCheck('ds-1');
+
+    expect(result.status).toBe('error');
+    expect(sitecore).not.toHaveBeenCalled();
   });
 });

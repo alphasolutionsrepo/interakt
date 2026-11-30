@@ -16,7 +16,9 @@ const { storedFields, providerSettings } = vi.hoisted(() => ({
 }));
 
 vi.mock('@/features/analytics', () => ({ trackSearch: vi.fn() }));
+const { saveLearnedValueTypes } = vi.hoisted(() => ({ saveLearnedValueTypes: vi.fn(async () => undefined) }));
 vi.mock('@/features/data-source/data-source.service', () => ({
+  saveLearnedValueTypes,
   getDataSourceById: vi.fn(async () => ({
     id: 'ds',
     name: 'Sitecore',
@@ -60,6 +62,25 @@ afterEach(() => {
 });
 
 describe('search experience on a Sitecore source', () => {
+  it('resends a refused value as the other type and saves the type that worked', async () => {
+    // Sitecore holds year as text, but discovery saw numbers
+    const fetchMock = vi.fn(async (_url: string, init: { body: string }) => {
+      const value = JSON.parse(init.body).widget.items[0].search.filter.filters[0].value;
+      return typeof value === 'number'
+        ? { ok: false, status: 400, text: async () => `{"message":"filter value '${value}' not of the expected type"}` }
+        : { ok: true, text: async () => JSON.stringify({ widgets: [{ rfk_id: 'rfk_global_search', total_item: 0, content: [] }] }) };
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    saveLearnedValueTypes.mockClear();
+
+    await searchExternalSourceForExperience(
+      SOURCE, storedFields.value, { query: 'x', filters: [{ field: 'year', operator: 'eq', value: '2024' }] }, EXPERIENCE,
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(saveLearnedValueTypes).toHaveBeenCalledWith('ds', { year: 'text' });
+  });
+
   storedFields.value = inferSitecoreFields({
     items: [{ id: 'a', year: 2024, open: true }],
     total: 1,
