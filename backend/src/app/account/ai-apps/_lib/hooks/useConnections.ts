@@ -22,6 +22,10 @@ export function useDisconnect() {
       toast.success('App disconnected');
       queryClient.invalidateQueries({ queryKey: connectionKeys.all });
     },
-    onError: (error: unknown) => toast.error(errorText(error, 'Could not disconnect the app')),
+    onError: (error: unknown) => {
+      toast.error(errorText(error, 'Could not disconnect the app'));
+      // "Not found" means the connection is already gone (disconnected elsewhere); read the list again so its row goes
+      queryClient.invalidateQueries({ queryKey: connectionKeys.all });
+    },
   });
 }

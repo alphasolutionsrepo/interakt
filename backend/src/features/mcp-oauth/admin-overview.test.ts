@@ -6,7 +6,7 @@
  * neither is told "not allowed", and no row carries connection settings.
  */
 
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { buildOverview } from './admin-overview';
 
@@ -16,6 +16,7 @@ import { searchIndex } from '@/db/schema/search-index.schema';
 import { user } from '@/db/schema/users.schema';
 import { ADMIN_ROLE_ID, ALL_PERMISSIONS, effectivePermissions, VIEWER_DEFAULT_PERMISSIONS, type Permission } from '@/features/access/permissions';
 import type { UserAccess } from '@/features/access/user-access';
+import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 
 let testDb: AppTestDb;
@@ -34,6 +35,10 @@ beforeAll(async () => {
   } as never);
 }, 60_000);
 afterAll(async () => { await testDb.close(); });
+afterEach(async () => {
+  clearFeatureSwitchCache();
+  await setFeatureSwitches({ search: true, chat: true, 'managed-indexes': true });
+});
 
 const access = (permissions: readonly Permission[], isAdmin = false): UserAccess => ({
   userId: 'u1', roleId: isAdmin ? ADMIN_ROLE_ID : 'r1', roleName: isAdmin ? 'Admin' : 'Role', isAdmin, permissions: new Set(effectivePermissions([...permissions])),
@@ -80,5 +85,18 @@ describe('the overview tool', () => {
   it('tells a role with no permissions "not allowed" everywhere', async () => {
     const out = await buildOverview(access([]));
     expect([out.searchIndexes, out.searchExperiences, out.dataSources, out.chatExperiences]).toEqual(['not allowed', 'not allowed', 'not allowed', 'not allowed']);
+  });
+
+  it.each([
+    ['search', 'searchExperiences'],
+    ['chat', 'chatExperiences'],
+    ['managed-indexes', 'searchIndexes'],
+  ] as const)('says "turned off", not "not allowed", for a kind whose area (%s) an Admin switched off, and lists the rest', async (area, key) => {
+    clearFeatureSwitchCache();
+    await setFeatureSwitches({ [area]: false });
+    const out = await buildOverview(access(ALL_PERMISSIONS, true));
+    expect(out[key]).toBe('turned off');
+    const others = (['searchIndexes', 'searchExperiences', 'dataSources', 'chatExperiences'] as const).filter((k) => k !== key);
+    for (const k of others) expect(out[k]).not.toBe('turned off');
   });
 });

@@ -8,11 +8,15 @@
 
 import 'server-only';
 
-import { and, count, eq, gt, isNull, lt, or, type SQL } from 'drizzle-orm';
+import { and, count, eq, gt, inArray, isNull, lt, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/pg-core';
 import type { Adapter, AdapterPayload } from 'oidc-provider';
+
+import { REGISTRATION_LIMITS } from './oauth-config';
 
 import { db } from '@/db/index';
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
+
 
 const notExpired = (): SQL => or(isNull(oauthRecords.expiresAt), gt(oauthRecords.expiresAt, new Date()))!;
 
@@ -78,13 +82,33 @@ export class PostgresOAuthAdapter implements Adapter {
   }
 }
 
-/** Removes the records that have expired; returns how many went. */
+/**
+ * Removes the records that have expired, and the apps that registered themselves (dynamic client
+ * registration) and have not been used for `unusedClientDays`: no live grant, access token or
+ * refresh token names them. Registered apps have no expiry of their own, so this is what frees
+ * their place under the registration cap. Apps on the allow-list are never stored (the provider
+ * reads their metadata document), so none of them is touched. Returns how many records went.
+ */
 export async function deleteExpiredOAuthRecords(now = new Date()): Promise<number> {
-  const removed = await db.delete(oauthRecords).where(lt(oauthRecords.expiresAt, now)).returning({ id: oauthRecords.id });
-  return removed.length;
+  const expired = await db.delete(oauthRecords).where(lt(oauthRecords.expiresAt, now)).returning({ id: oauthRecords.id });
+  const uses = alias(oauthRecords, 'uses');
+  const cutoff = new Date(now.getTime() - REGISTRATION_LIMITS.unusedClientDays * 86_400_000);
+  const unused = await db
+    .delete(oauthRecords)
+    .where(and(
+      eq(oauthRecords.kind, 'Client'),
+      lt(oauthRecords.createdAt, cutoff),
+      notExists(db.select({ one: sql`1` }).from(uses).where(and(
+        inArray(uses.kind, ['Grant', 'AccessToken', 'RefreshToken']),
+        or(isNull(uses.expiresAt), gt(uses.expiresAt, now)),
+        sql`${uses.payload}->>'clientId' = ${oauthRecords.id}`,
+      ))),
+    ))
+    .returning({ id: oauthRecords.id });
+  return expired.length + unused.length;
 }
 
-/** How many apps have registered themselves (dynamic client registration) and not expired */
+/** How many apps have registered themselves (dynamic client registration) and are still stored (see deleteExpiredOAuthRecords) */
 export async function countRegisteredOAuthClients(): Promise<number> {
   const [row] = await db.select({ total: count() }).from(oauthRecords).where(and(eq(oauthRecords.kind, 'Client'), notExpired()));
   return row?.total ?? 0;

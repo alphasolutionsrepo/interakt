@@ -8,7 +8,9 @@
 
 import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { PostgresOAuthAdapter } from './oauth-adapter';
 
 import * as oneRoute from '@/app/api/ai-app-connections/[grantId]/route';
 import * as listRoute from '@/app/api/ai-app-connections/route';
@@ -101,6 +103,18 @@ describe('GET /api/ai-app-connections', () => {
     expect((await list()).body.data).toHaveLength(1);
   });
 
+  it('lists with ?scope=all only the people the caller may manage (and their own), so every row can be disconnected', async () => {
+    const [managerRole] = await testDb.db.insert(roles).values({ name: `Managers ${++n}`, permissions: ['users:manage', ...VIEWER_DEFAULT_PERMISSIONS] }).returning();
+    const manager = await makeUser(managerRole.id);
+    const viewer = await makeUser(VIEWER);
+    const admin = await makeUser(ADMIN_ROLE_ID);
+    await seedConnection(manager);
+    await seedConnection(viewer);
+    await seedConnection(admin);
+    as(manager);
+    expect((await list('?scope=all')).body.data!.map((c) => c.userId).sort()).toEqual([manager, viewer].sort());
+  });
+
   it('is 404 while the feature switch is off', async () => {
     await setFeatureSwitches({ 'ai-apps-admin': false });
     as(await makeUser(VIEWER));
@@ -152,7 +166,37 @@ describe('DELETE /api/ai-app-connections/[grantId]', () => {
   });
 });
 
+describe('disconnecting when the database fails half way', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('removes the tokens before the grant, so a failure never leaves a working token for an app no longer listed', async () => {
+    const me = await makeUser(VIEWER);
+    const grant = await seedConnection(me);
+    vi.spyOn(PostgresOAuthAdapter.prototype, 'destroy').mockRejectedValueOnce(new Error('database went away'));
+    as(me);
+    expect((await remove(grant)).status).toBe(500);
+    expect(await tokensOf(grant)).toBe(0);
+    // The grant is still there, so Disconnect can be tried again
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.id, grant))).toHaveLength(1);
+    expect((await remove(grant)).status).toBe(200);
+  });
+});
+
 describe('deactivating a user', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it('fails, and does not deactivate, when their apps can\'t be disconnected (a reactivation would bring them back)', async () => {
+    const person = await makeUser(VIEWER);
+    const grant = await seedConnection(person);
+    vi.spyOn(PostgresOAuthAdapter.prototype, 'revokeByGrantId').mockRejectedValueOnce(new Error('database went away'));
+    await expect(writeUserChanges(person, { isActive: false })).rejects.toThrow('database went away');
+    expect((await testDb.db.select().from(user).where(eq(user.id, person)))[0].isActive).toBe(true);
+    expect(await tokensOf(grant)).toBe(2);
+    // Tried again, it goes through
+    await writeUserChanges(person, { isActive: false });
+    expect(await tokensOf(grant)).toBe(0);
+  });
+
   it('disconnects their apps (the real write that every deactivation goes through), and no one else\'s', async () => {
     const gone = await makeUser(VIEWER);
     const stays = await makeUser(VIEWER);

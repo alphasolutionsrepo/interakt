@@ -86,12 +86,14 @@ export async function writeUserChanges(
   changes: AccessChanges,
   profile: Parameters<typeof roles.updateUserAccess>[2] = {},
 ): Promise<void> {
+  // A deactivated user's AI apps are disconnected first, and a failure stops the deactivation (it
+  // can be tried again): connections left behind would come back with the person on reactivation.
+  // Their tokens already stop working at once either way: access is read on every call.
+  if (changes.isActive === false) await disconnectAllForUser(targetUserId);
   const found = await conflictOnConstraint(() => roles.updateUserAccess(targetUserId, changes, profile), {
     foreignKey: 'That role was just deleted. Choose another role.',
   });
   if (!found) throw new NotFoundError('User not found');
-  // A deactivated user's AI apps are disconnected too (their tokens already stop working: access is read on every call)
-  if (changes.isActive === false) await disconnectAllForUser(targetUserId);
 }
 
 /** Check, then make, role / active changes (activate, deactivate). */

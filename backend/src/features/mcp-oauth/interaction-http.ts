@@ -5,11 +5,12 @@
  * redirect, and the signed-in Interakt user or the way to the login page and back.
  */
 
-import { auth } from '@/features/auth/auth.api.handlers';
 
-import type { Person } from './interaction-flow';
+import { problemFor, type Person } from './interaction-flow';
 import { OAUTH_PATHS } from './oauth-config';
 import { oauthRoute } from './oauth-route';
+
+import { auth } from '@/features/auth/auth.api.handlers';
 
 export const NO_STORE = { 'Cache-Control': 'no-store' } as const;
 
@@ -30,13 +31,19 @@ type InteractionContext = { params: Promise<{ uid: string }> };
 
 /**
  * An interaction route: off with the feature switch, the interaction id from the path, and the
- * signed-in Interakt user (or the login page and back) before the handler runs.
+ * signed-in Interakt user (or the login page and back) before the handler runs. A failure in the
+ * handler (the provider, a setup problem) goes to the consent page, which explains it.
  */
 export function interactionRoute(handler: (request: Request, uid: string, person: Person) => Promise<Response>) {
   return oauthRoute(async (request: Request, { params }: InteractionContext): Promise<Response> => {
     const { uid } = await params;
     const person = await interactionUserOrLogin(uid);
     if (person instanceof Response) return person;
-    return handler(request, uid, person);
+    try {
+      return await handler(request, uid, person);
+    } catch (error) {
+      // A browser is waiting: send it to the page that explains, not to a bare 500
+      return redirectTo(`${OAUTH_PATHS.consent(uid)}?problem=${problemFor(error)}`);
+    }
   });
 }

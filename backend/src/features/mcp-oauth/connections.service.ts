@@ -4,7 +4,7 @@
  * Connected AI apps: the grants people made when they allowed an AI app to use Interakt as
  * them. A grant is one person's permission for one app; its tokens (access and refresh) all
  * belong to it, so removing the grant disconnects the app at once. Also what deactivating a user
- * does: every grant of theirs goes.
+ * does: every grant of theirs goes (and a failure stops the deactivation).
  */
 
 import 'server-only';
@@ -97,25 +97,24 @@ export async function grantOwner(grantId: string): Promise<string | null> {
   return accountId ?? null;
 }
 
-/** Removes a grant and every token and code made under it: the app is disconnected at once */
+/**
+ * Removes a grant and every token and code made under it: the app is disconnected at once. The
+ * tokens go first, so a failure half way never leaves a working token for a grant that is no
+ * longer listed (the grant is still there to retry).
+ */
 export async function disconnect(grantId: string): Promise<void> {
-  await new PostgresOAuthAdapter('Grant').destroy(grantId);
   await new PostgresOAuthAdapter('Grant').revokeByGrantId(grantId);
+  await new PostgresOAuthAdapter('Grant').destroy(grantId);
 }
 
 /**
- * Disconnects every app a person connected (they were deactivated); returns how many grants went.
- * Never throws: deactivation already stops their tokens (access is read on every call), so a
- * failure here is logged and must not undo or fail the deactivation.
+ * Disconnects every app a person connected (they are being deactivated); returns how many
+ * grants went. Throws when it can't: the deactivation must not go ahead and leave grants that a
+ * later reactivation would bring back.
  */
 export async function disconnectAllForUser(userId: string): Promise<number> {
-  try {
-    const grants = await db.select({ id: oauthRecords.id }).from(oauthRecords).where(and(eq(oauthRecords.kind, 'Grant'), sql`${oauthRecords.payload}->>'accountId' = ${userId}`));
-    for (const { id } of grants) await disconnect(id);
-    if (grants.length) logger.info('Disconnected AI apps of a deactivated user', { userId, grants: grants.length });
-    return grants.length;
-  } catch (error) {
-    logger.error('Could not disconnect the AI apps of a deactivated user', error instanceof Error ? error : new Error(String(error)), { userId });
-    return 0;
-  }
+  const grants = await db.select({ id: oauthRecords.id }).from(oauthRecords).where(and(eq(oauthRecords.kind, 'Grant'), sql`${oauthRecords.payload}->>'accountId' = ${userId}`));
+  for (const { id } of grants) await disconnect(id);
+  if (grants.length) logger.info('Disconnected AI apps of a deactivated user', { userId, grants: grants.length });
+  return grants.length;
 }

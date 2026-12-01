@@ -2,10 +2,11 @@
 
 /** The storage on a real Postgres (PGlite with the migrations): what the provider's adapter interface asks for. */
 
-import { eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { countRegisteredOAuthClients, deleteExpiredOAuthRecords, PostgresOAuthAdapter } from './oauth-adapter';
+import { REGISTRATION_LIMITS } from './oauth-config';
 
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
@@ -89,5 +90,23 @@ describe('PostgresOAuthAdapter', () => {
     await clients.upsert('c2', { client_id: 'c2' }, 3600);
     await tokens().upsert('t', { jti: 't' }, 60);
     expect(await countRegisteredOAuthClients()).toBe(2);
+  });
+
+  it('removes registered apps unused for a month, frees the cap, and keeps an app a live grant or token names', async () => {
+    const clients = new PostgresOAuthAdapter('Client');
+    const old = new Date(Date.now() - (REGISTRATION_LIMITS.unusedClientDays + 1) * 86_400_000);
+    for (const id of ['idle', 'granted', 'tokened', 'ended', 'fresh']) await clients.upsert(id, { client_id: id }, 0);
+    await new PostgresOAuthAdapter('Grant').upsert('g1', { jti: 'g1', clientId: 'granted' }, 3600);
+    await tokens().upsert('t1', { jti: 't1', clientId: 'tokened' }, 3600);
+    await new PostgresOAuthAdapter('RefreshToken').upsert('r0', { jti: 'r0', clientId: 'ended' }, 60);
+    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(oauthRecords.id, 'r0'));
+    await testDb.db.update(oauthRecords).set({ createdAt: old }).where(and(eq(oauthRecords.kind, 'Client'), inArray(oauthRecords.id, ['idle', 'granted', 'tokened', 'ended'])));
+    expect(await countRegisteredOAuthClients()).toBe(5);
+
+    await deleteExpiredOAuthRecords();
+
+    const left = (await testDb.db.select({ id: oauthRecords.id }).from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).map((r) => r.id).sort();
+    expect(left).toEqual(['fresh', 'granted', 'tokened']);
+    expect(await countRegisteredOAuthClients()).toBe(3);
   });
 });

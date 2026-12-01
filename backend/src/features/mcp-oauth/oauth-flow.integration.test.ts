@@ -12,7 +12,7 @@ import { createHash, randomBytes } from 'node:crypto';
 
 import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ORIGIN = vi.hoisted(() => {
   process.env.NEXT_PUBLIC_APP_URL = 'http://localhost:3000';
@@ -23,14 +23,16 @@ const ORIGIN = vi.hoisted(() => {
 });
 
 import { disconnectAllForUser, listConnections } from './connections.service';
-import { answerConsent, beginInteraction, showConsent } from './interaction-flow';
-import { OAUTH_PATHS } from './oauth-config';
+import { answerConsent, beginInteraction, PROBLEM_TEXT, showConsent } from './interaction-flow';
+import { MCP_RATE_LIMIT, OAUTH_PATHS, REGISTRATION_LIMITS } from './oauth-config';
+import { getOAuthProvider } from './oauth-provider';
 
 import * as aasRoute from '@/app/.well-known/oauth-authorization-server/route';
 import * as prmRoute from '@/app/.well-known/oauth-protected-resource/[[...path]]/route';
 import * as oidcRoute from '@/app/.well-known/openid-configuration/route';
 import * as adminMcpRoute from '@/app/api/v1/admin/mcp/route';
 import * as oauthRoute from '@/app/oauth/[...path]/route';
+import * as consentPage from '@/app/oauth/interaction/[uid]/consent/page';
 import * as decisionRoute from '@/app/oauth/interaction/[uid]/decision/route';
 import * as interactionRoute from '@/app/oauth/interaction/[uid]/route';
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
@@ -45,6 +47,7 @@ let testDb: AppTestDb;
 let session: { user: { id: string; email: string } } | null = null;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; }, get analyticsDB() { return undefined; } }));
 vi.mock('@/features/auth/auth.api.handlers', () => ({ auth: async () => session }));
+vi.mock('next/headers', () => ({ headers: async () => new Headers({ host: 'localhost:3000' }) }));
 
 const MCP = `${ORIGIN}/api/v1/admin/mcp`;
 const REDIRECT = 'http://localhost:33418/callback';
@@ -234,6 +237,13 @@ describe('discovery', () => {
     expect(other.status).toBe(404);
   });
 
+  it('never lets a cache keep either document, so switching the feature off takes effect at once', async () => {
+    const prm = await prmRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-protected-resource`), { params: Promise.resolve({}) });
+    expect(prm.headers.get('cache-control')).toBe('no-store');
+    const aas = await aasRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`));
+    expect(aas.headers.get('cache-control') ?? '').not.toMatch(/public|max-age=[1-9]/);
+  });
+
   it('publishes the authorization server: code flow, S256 only, the issuer in the answer, apps by metadata document or registration', async () => {
     for (const route of [aasRoute, oidcRoute]) {
       const doc = await (await route.GET(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`))).json();
@@ -265,6 +275,16 @@ describe('registering an app', () => {
     const { res, body } = await register(['https://evil.example/steal']);
     expect(res.status).toBe(400);
     expect(body.error).toBe('invalid_redirect_uri');
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).toHaveLength(0);
+  });
+
+  it('refuses a registration body over the cap through the route, whatever length it declares, and stores nothing', async () => {
+    const big = JSON.stringify({ client_name: 'Big', redirect_uris: [REDIRECT], pad: 'x'.repeat(REGISTRATION_LIMITS.maxBodyBytes) });
+    const post = (headers: Record<string, string> = {}) => oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9', ...headers }, body: big }));
+    for (const res of [await post(), await post({ 'content-length': '10' })]) {
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: 'invalid_client_metadata', error_description: 'The registration is too large.' });
+    }
     expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).toHaveLength(0);
   });
 
@@ -445,6 +465,23 @@ describe('the admin MCP address', () => {
     expect(res.www).not.toContain('error=');
   });
 
+  it('answers 405 (Allow: POST) to a signed-in caller\'s GET or DELETE', async () => {
+    const { tokens } = await connect(await makeUser(ADMIN_ROLE_ID));
+    for (const route of [adminMcpRoute.GET, adminMcpRoute.DELETE]) {
+      const res = await route(new NextRequest(MCP, { headers: { authorization: `Bearer ${tokens.body.access_token}` } }));
+      expect(res.status).toBe(405);
+      expect(res.headers.get('allow')).toBe('POST');
+    }
+  });
+
+  it('limits calls per client address before the token is looked up, so a caller with no or wrong token is limited too', async () => {
+    const attempt = () => adminMcpRoute.POST(new NextRequest(MCP, { method: 'POST', headers: { authorization: 'Bearer wrong', 'x-test-ip': '198.51.100.77' }, body: '{}' }));
+    const answers: number[] = [];
+    for (let i = 0; i <= MCP_RATE_LIMIT.perAddress; i++) answers.push((await attempt()).status);
+    expect(answers.slice(0, MCP_RATE_LIMIT.perAddress).every((s) => s === 401)).toBe(true);
+    expect(answers.at(-1)).toBe(429);
+  }, 60_000);
+
   it('refuses a token it does not know, with invalid_token', async () => {
     const res = await mcp('not-a-token', 'tools/list');
     expect(res.status).toBe(401);
@@ -612,5 +649,95 @@ describe('the sign-in entry address and the consent page', () => {
     // still at the login prompt: nothing was finished by looking at the page
     const again = await entry(browser, uid);
     expect(again.headers.get('location')).toMatch(/\/oauth\/authorize\//);
+  });
+});
+
+describe('when a sign-in step fails', () => {
+  beforeEach(switchOn);
+  afterEach(() => vi.restoreAllMocks());
+
+  const entry = (browser: Browser, uid: string) => interactionRoute.GET(browser.request(`/oauth/interaction/${uid}`), { params: Promise.resolve({ uid }) });
+  async function started() {
+    const { body } = await register();
+    as(await makeUser(ADMIN_ROLE_ID));
+    const browser = new Browser();
+    const res = await browser.oauth(authorizeUrl({ clientId: body.client_id! }, pkce().challenge, 's'));
+    return { browser, uid: new URL(res.headers.get('location')!, ORIGIN).pathname.split('/').pop()! };
+  }
+  const pageText = async (uid: string, problem?: string) =>
+    JSON.stringify(await consentPage.default({ params: Promise.resolve({ uid }), searchParams: Promise.resolve({ problem }) }));
+
+  it('does not call a failure to read the interaction "expired": it is logged and the person is told something went wrong', async () => {
+    const { browser, uid } = await started();
+    const provider = await getOAuthProvider();
+    vi.spyOn(provider, 'interactionDetails').mockRejectedValue(new Error('database went away'));
+    const res = await entry(browser, uid);
+    expect(res.headers.get('location')).toBe(`/oauth/interaction/${uid}/consent?problem=failed`);
+    expect(PROBLEM_TEXT.failed).not.toBe(PROBLEM_TEXT.expired);
+  });
+
+  it('says "unsupported" for a prompt it has no step for', async () => {
+    const { browser, uid } = await started();
+    const provider = await getOAuthProvider();
+    vi.spyOn(provider, 'interactionDetails').mockResolvedValue({ uid, prompt: { name: 'select_account', details: {} }, params: {} } as never);
+    const res = await entry(browser, uid);
+    expect(res.headers.get('location')).toBe(`/oauth/interaction/${uid}/consent?problem=unsupported`);
+    expect(await pageText(uid, 'unsupported')).toContain(PROBLEM_TEXT.unsupported);
+  });
+
+  it('sends a failure inside the provider to the page that explains it, not to a bare 500', async () => {
+    const { browser, uid } = await started();
+    const provider = await getOAuthProvider();
+    vi.spyOn(provider, 'interactionResult').mockRejectedValue(new Error('database went away'));
+    const res = await entry(browser, uid);
+    expect(res.status).toBe(303);
+    expect(res.headers.get('location')).toBe(`/oauth/interaction/${uid}/consent?problem=failed`);
+  });
+
+  it('explains a setup problem (a missing key) on the route and on the consent page, instead of a bare 500', async () => {
+    const { browser, uid } = await started();
+    const saved = process.env.SECRETS_ENCRYPTION_KEY;
+    delete process.env.SECRETS_ENCRYPTION_KEY;
+    delete (globalThis as { __interaktOAuthProvider?: unknown }).__interaktOAuthProvider;
+    try {
+      expect((await entry(browser, uid)).headers.get('location')).toBe(`/oauth/interaction/${uid}/consent?problem=setup`);
+      expect(await pageText(uid)).toContain(PROBLEM_TEXT.setup);
+    } finally {
+      process.env.SECRETS_ENCRYPTION_KEY = saved;
+      delete (globalThis as { __interaktOAuthProvider?: unknown }).__interaktOAuthProvider;
+    }
+  });
+
+  it('shows a failure on the consent page itself as the explained "something went wrong"', async () => {
+    const { uid } = await started();
+    const provider = await getOAuthProvider();
+    vi.spyOn(provider, 'interactionDetails').mockRejectedValue(new Error('database went away'));
+    expect(await pageText(uid)).toContain(PROBLEM_TEXT.failed);
+  });
+});
+
+describe('asking again for more', () => {
+  beforeEach(switchOn);
+
+  it('re-asks for consent when an app already allowed comes back asking for more, and adds to the same grant rather than making a second', async () => {
+    const person = await makeUser(ADMIN_ROLE_ID);
+    const { body } = await register();
+    const browser = new Browser();
+    as(person);
+    const first = await authorize(browser, { clientId: body.client_id!, scope: 'mcp:admin' });
+    expect(first.consent).toMatchObject({ kind: 'consent' });
+    const [grantBefore] = await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'));
+    expect((grantBefore.payload as { openid?: unknown }).openid).toBeUndefined();
+
+    // The same app, in the same browser, now also asks for the OpenID scope the grant does not hold
+    const second = await authorize(browser, { clientId: body.client_id!, scope: 'mcp:admin openid' });
+    expect(second.consent).toMatchObject({ kind: 'consent' });
+    const secondTokens = await token({ grant_type: 'authorization_code', code: second.location.searchParams.get('code')!, redirect_uri: REDIRECT, code_verifier: second.verifier, client_id: body.client_id!, resource: MCP });
+    expect(secondTokens.status).toBe(200);
+    const grants = await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'));
+    expect(grants).toHaveLength(1);
+    expect(grants[0].id).toBe(grantBefore.id);
+    expect((grants[0].payload as { openid?: { scope?: string } }).openid?.scope).toContain('openid');
+    expect(await listConnections({ userId: person.id })).toHaveLength(1);
   });
 });

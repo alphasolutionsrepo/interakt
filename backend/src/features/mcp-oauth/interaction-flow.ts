@@ -16,9 +16,13 @@ import 'server-only';
 import { consentCsrfToken, isValidConsentCsrf } from './consent-csrf';
 import { capturingResponse, toNodeRequest } from './node-bridge';
 import { ALLOWED_METADATA_CLIENT_IDS, ALLOWED_METADATA_CLIENTS, OAUTH_PATHS, SCOPE_TEXT } from './oauth-config';
+import { OAuthSetupError } from './oauth-keys';
 import { getOAuthProvider } from './oauth-provider';
 
 import { resolveAccess } from '@/features/access/access.service';
+import { createLogger } from '@/shared/logger/logger';
+
+const logger = createLogger('mcp-oauth');
 
 export type Person = { userId: string; email?: string | null };
 
@@ -32,12 +36,20 @@ export type ConsentView = {
   csrf: string;
 };
 
-export type Problem = 'expired' | 'unsupported';
+export type Problem = 'expired' | 'unsupported' | 'failed' | 'setup';
 /** What a person is told when a sign-in can't go on (a fixed list: nothing from a request is shown) */
 export const PROBLEM_TEXT: Record<Problem, string> = {
   expired: 'This sign-in has expired or was already used. Go back to the app and start again.',
   unsupported: 'This sign-in step is not supported. Go back to the app and start again.',
+  setup: 'Sign-in for AI apps is not set up on this server yet. Tell an Admin: Health shows what is missing.',
+  failed: 'Something went wrong on our side while signing in. Go back to the app and start again; if it keeps happening, tell an Admin.',
 };
+/** Logs a failure of a sign-in step and says which problem the person is shown (never the error itself) */
+export function problemFor(error: unknown): Problem {
+  const cause = error instanceof Error ? error : new Error(String(error));
+  logger.error('A sign-in step for an AI app failed', cause);
+  return error instanceof OAuthSetupError ? 'setup' : 'failed';
+}
 export const isProblem = (value: unknown): value is Problem => typeof value === 'string' && value in PROBLEM_TEXT;
 
 export type InteractionStep =
@@ -46,7 +58,13 @@ export type InteractionStep =
   | { kind: 'error'; problem: Problem };
 
 const EXPIRED: InteractionStep = { kind: 'error', problem: 'expired' };
+const FAILED: InteractionStep = { kind: 'error', problem: 'failed' };
 
+/**
+ * The interaction the request belongs to, or the step to answer with: "expired" when it is really
+ * missing (no cookie, no record, expired, or another one's), "failed" (and logged) for any other
+ * failure, such as the database being unreachable.
+ */
 async function open(request: Request, uid: string) {
   const provider = await getOAuthProvider();
   const req = toNodeRequest(request);
@@ -54,13 +72,18 @@ async function open(request: Request, uid: string) {
   let details: Awaited<ReturnType<typeof provider.interactionDetails>>;
   try {
     details = await provider.interactionDetails(req, res);
-  } catch {
-    return null;
+  } catch (error) {
+    const { errors } = await import('oidc-provider');
+    if (error instanceof errors.SessionNotFound) return { step: EXPIRED };
+    logger.error('Could not read a sign-in interaction', error instanceof Error ? error : new Error(String(error)), { uid });
+    return { step: FAILED };
   }
-  if (details.uid !== uid) return null;
+  if (details.uid !== uid) return { step: EXPIRED };
   return { provider, req, res, details };
 }
-type Opened = NonNullable<Awaited<ReturnType<typeof open>>>;
+type OpenResult = Awaited<ReturnType<typeof open>>;
+type Opened = Exclude<OpenResult, { step: InteractionStep }>;
+const unavailable = (opened: OpenResult): opened is { step: InteractionStep } => 'step' in opened;
 
 const finish = async ({ provider, req, res }: Opened, result: Parameters<Opened['provider']['interactionResult']>[2], merge = false): Promise<InteractionStep> => ({
   kind: 'redirect',
@@ -93,7 +116,7 @@ async function consentView(opened: Opened, uid: string, person: Person): Promise
  */
 export async function beginInteraction(request: Request, uid: string, person: Person): Promise<InteractionStep> {
   const opened = await open(request, uid);
-  if (!opened) return EXPIRED;
+  if (unavailable(opened)) return opened.step;
   const { details } = opened;
 
   if (details.prompt.name === 'login') {
@@ -117,7 +140,7 @@ export async function beginInteraction(request: Request, uid: string, person: Pe
  */
 export async function showConsent(request: Request, uid: string, person: Person): Promise<InteractionStep> {
   const opened = await open(request, uid);
-  if (!opened) return EXPIRED;
+  if (unavailable(opened)) return opened.step;
   const ready = opened.details.prompt.name === 'consent' && opened.details.session?.accountId === person.userId && !!(await resolveAccess(person.userId));
   if (!ready) return { kind: 'redirect', to: OAUTH_PATHS.interaction(uid) };
   return { kind: 'consent', view: await consentView(opened, uid, person) };
@@ -129,7 +152,8 @@ export type ConsentAnswer = { action: unknown; csrf: unknown };
 export async function answerConsent(request: Request, uid: string, person: Person, answer: ConsentAnswer): Promise<InteractionStep | { kind: 'forbidden' }> {
   if (!isValidConsentCsrf(answer.csrf, uid, person.userId)) return { kind: 'forbidden' };
   const opened = await open(request, uid);
-  if (!opened || opened.details.prompt.name !== 'consent') return EXPIRED;
+  if (unavailable(opened)) return opened.step;
+  if (opened.details.prompt.name !== 'consent') return EXPIRED;
   const { provider, details } = opened;
   if (details.session?.accountId !== person.userId) return { kind: 'forbidden' };
   if (!(await resolveAccess(person.userId))) return refuse(opened, 'access_denied', 'This account is deactivated');

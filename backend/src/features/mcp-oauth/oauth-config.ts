@@ -68,16 +68,24 @@ export const ALLOWED_REDIRECT_HOSTS: ReadonlySet<string> = new Set([
 /** Claude Code and other desktop apps listen on the loopback address, on any port */
 export const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-/** Limits on registering new apps: per client address, and in total. */
+/**
+ * Limits on registering new apps: per client address (counted per server process, as every rate
+ * limit in Interakt is), and in total. A registered app nobody has signed in with for
+ * `unusedClientDays` is removed by the cleanup job, which frees its place in the total.
+ */
 export const REGISTRATION_LIMITS = {
   perAddress: { maxRequests: 10, windowMs: 60 * 60_000 },
   maxClients: 500,
+  unusedClientDays: 30,
   maxRedirectUris: 5,
   maxBodyBytes: 16 * 1024,
 } as const;
 
-/** Per user, per minute: calls to the admin MCP endpoint */
-export const MCP_RATE_LIMIT = { maxRequests: 120, windowMs: 60_000 } as const;
+/**
+ * Calls to the admin MCP endpoint, per minute (counted per server process, like every rate limit
+ * in Interakt): per client address, before any token is looked up, and per signed-in person.
+ */
+export const MCP_RATE_LIMIT = { perAddress: 300, maxRequests: 120, windowMs: 60_000, maxBodyBytes: 100_000 } as const;
 
 /** What each scope means, in words for the person asked to allow it */
 export const SCOPE_TEXT: Readonly<Record<string, string>> = {

@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { PostgresOAuthAdapter } from './oauth-adapter';
 import { REGISTRATION_LIMITS } from './oauth-config';
-import { checkRegistration, isAllowedRedirectUri, isRegistrationRequest } from './register-guard';
+import { checkRegistration, isAllowedRedirectUri, isRegistrationRequest, readRegistrationBody } from './register-guard';
 
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { rateLimiter } from '@/shared/api/rate-limit';
@@ -69,7 +69,16 @@ describe('registration checks', () => {
     const many = Array.from({ length: REGISTRATION_LIMITS.maxRedirectUris + 1 }, () => 'http://localhost/callback');
     expect(await checkRegistration(request(), body(many))).toMatchObject({ error: 'invalid_redirect_uri' });
     expect(await checkRegistration(request(), 'not json')).toMatchObject({ error: 'invalid_client_metadata' });
-    expect(await checkRegistration(request(), JSON.stringify({ redirect_uris: ['http://localhost/callback'], pad: 'x'.repeat(REGISTRATION_LIMITS.maxBodyBytes) }))).toMatchObject({ error: 'invalid_client_metadata' });
+    expect(await checkRegistration(request(), null)).toMatchObject({ error: 'invalid_client_metadata', description: 'The registration is too large.' });
+  });
+
+  it('reads the body with a cap: one over the limit is null, whatever its declared length, and is refused', async () => {
+    const big = JSON.stringify({ redirect_uris: ['http://localhost/callback'], pad: 'x'.repeat(REGISTRATION_LIMITS.maxBodyBytes) });
+    const withBody = (text: string, headers: Record<string, string> = {}) => new Request('http://localhost:3000/oauth/register', { method: 'POST', body: text, headers: { 'x-test-ip': '203.0.113.7', ...headers } });
+    expect(await readRegistrationBody(withBody(big))).toBeNull();
+    expect(await readRegistrationBody(withBody('{}', { 'content-length': String(REGISTRATION_LIMITS.maxBodyBytes + 1) }))).toBeNull();
+    expect(await readRegistrationBody(withBody(body(['http://localhost/callback'])))).toBe(body(['http://localhost/callback']));
+    expect(await checkRegistration(request(), await readRegistrationBody(withBody(big)))).toMatchObject({ status: 400, error: 'invalid_client_metadata' });
   });
 
   it('limits registrations per client address, and counts another address apart', async () => {

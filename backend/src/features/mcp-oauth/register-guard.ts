@@ -16,6 +16,7 @@ import { ALLOWED_REDIRECT_HOSTS, LOOPBACK_HOSTS, OAUTH_PATHS, REGISTRATION_LIMIT
 
 import { clientKey, limitFor } from '@/shared/api/client-ip';
 import { rateLimiter } from '@/shared/api/rate-limit';
+import { readCappedText } from '@/shared/api/read-capped-text';
 
 export type Refusal = { status: number; error: string; description: string; retryAfter?: number };
 
@@ -38,15 +39,18 @@ export function isRegistrationRequest(request: Request): boolean {
   return request.method === 'POST' && new URL(request.url).pathname === OAUTH_PATHS.register;
 }
 
-/** Why a registration is refused, or null when it may go on to the provider. `body` is the request's JSON text. */
-export async function checkRegistration(request: Request, body: string): Promise<Refusal | null> {
+/** The registration's JSON text, read with a cap (never held whole when it is larger), or null when it is too large */
+export const readRegistrationBody = (request: Request): Promise<string | null> => readCappedText(request, REGISTRATION_LIMITS.maxBodyBytes);
+
+/** Why a registration is refused, or null when it may go on to the provider. `body` is the request's JSON text (null: too large). */
+export async function checkRegistration(request: Request, body: string | null): Promise<Refusal | null> {
   const key = clientKey(request);
   const { maxRequests, windowMs } = REGISTRATION_LIMITS.perAddress;
   const limited = rateLimiter.check(`oauth-register:${key.key}`, limitFor(key, maxRequests), windowMs);
   if (!limited.allowed) {
     return { status: 429, error: 'temporarily_unavailable', description: 'Too many registrations from this address. Try again later.', retryAfter: limited.retryAfter };
   }
-  if (Buffer.byteLength(body) > REGISTRATION_LIMITS.maxBodyBytes) {
+  if (body === null) {
     return { status: 400, error: 'invalid_client_metadata', description: 'The registration is too large.' };
   }
   let metadata: { redirect_uris?: unknown };

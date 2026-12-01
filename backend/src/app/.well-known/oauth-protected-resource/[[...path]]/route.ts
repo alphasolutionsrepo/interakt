@@ -1,6 +1,7 @@
 // app/.well-known/oauth-protected-resource/[[...path]]/route.ts
 // RFC 9728 metadata for the admin MCP address, at the root form and at the form that ends with
-// the address's own path. `resource` is the exact address the access tokens are bound to.
+// the address's own path. `resource` is the exact address the access tokens are bound to. Never
+// cached (like the authorization server's), so switching the feature off takes effect at once.
 
 import { buildOAuthProtectedResourceMetadata } from '@modelcontextprotocol/server';
 
@@ -28,5 +29,5 @@ export const GET = oauthRoute(async (_request: Request, { params }: { params: Pr
     resourceName: 'Interakt admin',
     dangerouslyAllowInsecureIssuerUrl: /^http:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(base),
   });
-  return Response.json(doc, { headers: { 'Cache-Control': 'public, max-age=300' } });
+  return Response.json(doc, { headers: { 'Cache-Control': 'no-store' } });
 });

@@ -9,8 +9,10 @@ import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { QUEUE } from '@/features/jobs/job-queues';
 import { getJobType } from '@/features/jobs/job-registry';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
+import { featureSwitchesService, featureSwitchesStub } from '@/shared/test/feature-switches-stub';
 
 let testDb: AppTestDb;
+vi.mock('@/features/feature-switches/feature-switches.service', async () => (await import('@/shared/test/feature-switches-stub')).featureSwitchesService);
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; } }));
 
 beforeAll(async () => { testDb = await createAppTestDb(); }, 60_000);
@@ -30,5 +32,21 @@ describe('the oauth-cleanup job', () => {
     expect(await oauthCleanupWorker()).toEqual({ removed: 1 });
     expect((await testDb.db.select({ id: oauthRecords.id }).from(oauthRecords).where(eq(oauthRecords.kind, 'AccessToken'))).map((r) => r.id)).toEqual(['live']);
     expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'SigningKeys'))).toHaveLength(1);
+  });
+
+  it('runs while "AI apps: admin access" is off, without asking the switch, so records made before it was switched off still go', async () => {
+    featureSwitchesStub.reset();
+    featureSwitchesStub.off = new Set(['ai-apps-admin']);
+    const asked = vi.spyOn(featureSwitchesService, 'isAreaOn');
+    await testDb.db.insert(oauthRecords).values({ kind: 'AccessToken', id: 'old-off', payload: {}, expiresAt: new Date(Date.now() - 60_000) });
+    expect(await oauthCleanupWorker()).toEqual({ removed: 1 });
+    expect(asked).not.toHaveBeenCalled();
+    asked.mockRestore();
+  });
+
+  it('fails the job (so it shows as failed in the console) when the database can\'t be written, rather than reporting success', async () => {
+    const failing = vi.spyOn(testDb.db, 'delete').mockImplementation(() => { throw new Error('database went away'); });
+    await expect(oauthCleanupWorker()).rejects.toThrow('database went away');
+    failing.mockRestore();
   });
 });

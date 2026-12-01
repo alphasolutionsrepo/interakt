@@ -31,14 +31,14 @@ When the app asks you to sign in, Interakt opens in your browser. If you are not
 
 Open your user menu and choose **Connected AI apps**. Each connection shows the app, what it can do, when it was connected and when it was last active. **Disconnect** stops the app at once; it can connect again later.
 
-A person who manages users also sees everyone's connections on the Users page, under **Connected AI apps**, and can disconnect any of them. Deactivating a user disconnects all of their apps.
+A person who manages users also sees the connections of the people whose accounts they may manage on the Users page, under **Connected AI apps**, and can disconnect any of them. (As elsewhere, only an Admin manages an Admin.) Deactivating a user disconnects all of their apps.
 
 ## How it stays safe
 
 - The app never sees your password. You sign in to Interakt, and the app gets a token that works only for the admin address.
 - Every call is checked against your account at that moment. A deactivated account, a changed role or a disconnected app takes effect on the next call.
 - A token lasts an hour and is renewed in the background. A connection that is not used for 30 days has to be made again.
-- Every call is logged with who made it, which app and which tool.
+- Every request is logged with who made it, which app, what kind of request it was and, for a tool call, which tool.
 
 ## Firewalls
 
