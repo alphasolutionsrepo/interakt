@@ -102,6 +102,17 @@ describe('saveLearnedValueTypes', () => {
     expect(typeOf((await stored()).fields, 'year')).toBe('text');
   });
 
+  it('reads only its own keys and known types: a field named like an Object built-in is left alone', async () => {
+    await store([field('constructor'), field('toString'), field('year')]);
+    const before = (await stored()).row.updatedAt;
+
+    await saveLearnedValueTypes(id, { year: 'date' } as Record<string, string>);
+
+    const { row, fields } = await stored();
+    expect(row.updatedAt).toEqual(before);
+    expect(fields.map((f) => [f.name, f.valueType, f.valueTypeLearned])).toEqual([['constructor', 'text', undefined], ['toString', 'text', undefined], ['year', 'text', undefined]]);
+  });
+
   it('writes nothing when the field already has the type, or the source has no such field', async () => {
     await store([field('year', { valueType: 'number' })]);
     const before = (await stored()).row.updatedAt;

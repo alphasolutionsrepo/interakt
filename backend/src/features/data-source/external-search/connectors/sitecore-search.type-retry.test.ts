@@ -12,6 +12,21 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExternalConnection } from '../external-search.types';
 import { sitecoreSearchConnector } from './sitecore-search.connector';
 
+const logged = vi.hoisted(() => ({ info: [] as string[], warn: [] as Array<{ message: string; context?: Record<string, unknown> }> }));
+vi.mock('@/shared/logger/logger', async (original) => {
+  const real = await original<typeof import('@/shared/logger/logger')>();
+  return {
+    ...real,
+    createLogger: (name: string) => {
+      const base = real.createLogger(name);
+      return Object.assign(Object.create(base), {
+        info: (message: string) => { logged.info.push(message); },
+        warn: (message: string, context?: Record<string, unknown>) => { logged.warn.push({ message, context }); },
+      });
+    },
+  };
+});
+
 import type { DataSourceField } from '@/db/schema/data-sources.schema';
 
 function connection(fixedFilters: unknown[] = []): ExternalConnection {
@@ -167,5 +182,14 @@ describe('Sitecore search retried with the other value type', () => {
 
     expect(sentValues()).toEqual(['2024', 2024]);
     expect(result.learnedValueTypes).toBeUndefined();
+  });
+
+  it('warns that a type set by hand was refused, naming the field, and does not log it as learned', async () => {
+    logged.info.length = 0;
+    logged.warn.length = 0;
+    await sitecoreSearchConnector.search(connection(), request(), [field('year', 'text', { valueTypeLocked: true })]);
+
+    expect(logged.warn).toEqual([expect.objectContaining({ message: expect.stringMatching(/set by hand/), context: expect.objectContaining({ fields: ['year'] }) })]);
+    expect(logged.info.filter((m) => /learned/.test(m))).toEqual([]);
   });
 });
