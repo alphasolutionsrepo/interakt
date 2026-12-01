@@ -320,7 +320,7 @@ describe('searches counted from tool calls (experiences without stored searches)
     expect(row?.zeroResultRate).toBe(0.5);
   });
 
-  it("keeps the Search tool calls traced before an experience's first stored search, even a test chat's", async () => {
+  it("counts tool calls when the only stored searches are test chats': testing doesn't hide visitors' searches", async () => {
     // A file-store assistant: its searches were traced, not stored, until an admin tested it
     const experience = id();
     await testDb.db.insert(otelSpans).values([...toolTurn(experience, 0, 'api', undefined, 120), ...toolTurn(experience, 3, 'api', undefined, 120)]);
@@ -329,17 +329,39 @@ describe('searches counted from tool calls (experiences without stored searches)
     expect(await getOverviewMetrics('24h', experience)).toMatchObject({ totalSearches: 2, zeroResultRate: 0.5, searchesFromToolCalls: true });
   });
 
-  it('adds the Search tool calls traced before the first stored search to the stored ones, counting none twice', async () => {
+  it('counts only the stored searches once the range has a stored live search, counting none twice', async () => {
     const experience = id();
     await testDb.db.insert(otelSpans).values([
+      // traced before storing began, in the same range: left out once searches are stored
       ...toolTurn(experience, 0, 'api', undefined, 120),
       ...toolTurn(experience, 3, 'api', undefined, 120),
       // traced and stored after storing began: counted once, from the stored row
-      ...toolTurn(experience, 4, 'api', { executor: 'data_source', operation: 'search' }, 5),
+      ...toolTurn(experience, 4, 'api', { executor: 'data_source', operation: 'search' }, 10 + 0.1 / 60),
     ]);
     await testDb.db.insert(searchEvents).values(searchEvent(experience, [], 10, 'ai_tool', 'api', 'search'));
 
-    expect(await getOverviewMetrics('24h', experience)).toMatchObject({ totalSearches: 3, searchesFromToolCalls: true });
+    expect(await getOverviewMetrics('24h', experience)).toMatchObject({ totalSearches: 1, searchesFromToolCalls: false });
+  });
+
+  it('counts tool calls in a range before searches were stored, even when later ones are', async () => {
+    const experience = id();
+    await testDb.db.insert(otelSpans).values([
+      ...toolTurn(experience, 0, 'api', undefined, 3 * 24 * 60),
+      ...toolTurn(experience, 3, 'api', undefined, 3 * 24 * 60),
+    ]);
+    await testDb.db.insert(searchEvents).values(searchEvent(experience, [], 10, 'ai_tool', 'api', 'search'));
+
+    const range = { from: new Date(Date.now() - 4 * 24 * 3600_000), to: new Date(Date.now() - 2 * 24 * 3600_000) };
+    expect(await getOverviewMetrics('custom', experience, range)).toMatchObject({ totalSearches: 2, searchesFromToolCalls: true });
+  });
+
+  it("counts an assistant's first search once: its tool call is traced a moment before the search is stored", async () => {
+    const experience = id();
+    // The tool call's span starts about 100 ms before its search row is stamped
+    await testDb.db.insert(otelSpans).values(toolTurn(experience, 3, 'api', { executor: 'data_source', operation: 'search' }, 10 + 0.1 / 60));
+    await testDb.db.insert(searchEvents).values(searchEvent(experience, [], 10, 'ai_tool', 'api', 'search'));
+
+    expect(await getOverviewMetrics('24h', experience)).toMatchObject({ totalSearches: 1, searchesFromToolCalls: false });
   });
 
   it("doesn't count tool calls when searches are stored, even if none counts (only test chats')", async () => {

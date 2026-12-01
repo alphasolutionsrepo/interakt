@@ -9,7 +9,7 @@
 
 import 'server-only';
 
-import { and, count, desc, eq, gte, inArray, isNull, lt, lte, or, sql, sum, avg, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNull, lte, or, sql, sum, avg, type SQL } from 'drizzle-orm';
 import { ATTR } from '@/features/telemetry/attribute-keys';
 import { createLogger } from '@/shared/logger/logger';
 import { LIVE_SOURCES, type AnalyticsSource } from './analytics.types';
@@ -365,12 +365,12 @@ export async function getOverviewMetrics(
     let avgSearchDurationMs = Number(metrics?.avgDuration ?? 0);
     let searchesFromToolCalls = false;
 
-    // Searches an experience made before its searches were stored (file-store searches weren't,
-    // before) are counted from its Search tool calls: those traced before its first stored search,
-    // of any source. Calls after it are stored, so nothing is counted twice. Only Search tool
-    // calls count, by the same rule as stored searches.
-    const firstStored = experienceId ? await firstStoredSearchAt(range, experienceId) : null;
-    if (experienceId && (!firstStored || firstStored > range.from)) {
+    // An experience whose searches weren't stored (file-store searches weren't, before) has its
+    // searches counted from its Search tool calls instead, by the same rule as stored searches.
+    // Only when the range has no stored live search: once searches are stored, every call is,
+    // so counting both would count a search twice. Test chats' stored searches don't count
+    // here, so testing an assistant doesn't hide its visitors' searches.
+    if (experienceId && totalSearches === 0) {
       const { otelSpans } = await import('@/db/analytics-schema');
       const toolSpanRows = await analyticsDB
         .select({
@@ -384,7 +384,7 @@ export async function getOverviewMetrics(
           eq(otelSpans.experienceId, experienceId),
           eq(otelSpans.operationName, 'pipeline.v2.action.tool_execution'),
           gte(otelSpans.startTime, range.from),
-          firstStored ? lt(otelSpans.startTime, firstStored) : lte(otelSpans.startTime, range.to),
+          lte(otelSpans.startTime, range.to),
           notTestTraffic(otelSpans),
           searchToolCall(otelSpans),
         ));
@@ -461,18 +461,6 @@ export function searchToolCall(otelSpans: typeof import('@/db/analytics-schema')
 /** Tool calls that ran: a failed call found nothing because it didn't run. Older spans count. */
 export function toolCallRan(otelSpans: typeof import('@/db/analytics-schema').otelSpans): SQL {
   return sql`COALESCE(${otelSpans.attributes}->>'alpha.v2.step.tool_success', 'true') <> 'false'`;
-}
-
-/** When an experience's first counted search was stored, of any source, up to the range's end. */
-async function firstStoredSearchAt(range: DateRange, experienceId: string): Promise<Date | null> {
-  const { analyticsDB } = await import('@/db/index');
-  if (!analyticsDB) return null;
-  const { searchEvents, conditions } = await buildSearchConditions({ from: new Date(0), to: range.to }, experienceId, 'all');
-  const [row] = await analyticsDB
-    .select({ first: sql<string | null>`MIN(${searchEvents.timestamp})` })
-    .from(searchEvents)
-    .where(and(...conditions, countedSearch(searchEvents)));
-  return row?.first ? new Date(row.first) : null;
 }
 
 function getEmptyOverviewMetrics(): OverviewMetrics {
