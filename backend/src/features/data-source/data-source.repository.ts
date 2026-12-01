@@ -1,6 +1,7 @@
-import { eq, desc, asc, like, and, count, type SQL } from 'drizzle-orm';
+import { eq, desc, asc, and, count, type SQL } from 'drizzle-orm';
 import { dataSources } from '@/db/schema';
 import { db } from '@/db/index';
+import { containsAnyCase } from '@/shared/utils/like-pattern';
 import { createLogger } from '@/shared/logger/logger';
 import type { ListDataSourcesQuery } from './data-source.validation';
 import type { DataSourceSchema, NewDataSource } from '@/db/schema/data-sources.schema';
@@ -68,7 +69,7 @@ export async function listDataSources(query: ListDataSourcesQuery) {
       conditions.push(eq(dataSources.status, query.status));
     }
     if (query.search) {
-      conditions.push(like(dataSources.name, `%${query.search}%`));
+      conditions.push(containsAnyCase(dataSources.name, query.search));
     }
 
     const where = conditions.length > 0 ? and(...conditions) : undefined;
