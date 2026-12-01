@@ -83,7 +83,8 @@ export class SearchApiClient {
           'Accept': 'text/event-stream',
           'X-Access-Token': this.accessToken,
         },
-        body: JSON.stringify(request),
+        // The summary component draws the [n] markers as titled links, so it asks for them
+        body: JSON.stringify({ ...request, citations: 'inline' }),
         signal,
       });
 

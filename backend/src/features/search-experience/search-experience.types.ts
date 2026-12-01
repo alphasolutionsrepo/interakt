@@ -362,6 +362,8 @@ export interface SummarizeAPIRequest {
   instruction?: string;
   /** Language tag the summary is written in, e.g. `da`, `nb`, `de-DE` */
   language?: string;
+  /** `inline` keeps the [n] markers in the summary text; the default `none` sends plain text */
+  citations?: 'inline' | 'none';
 }
 
 /**

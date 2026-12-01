@@ -24,7 +24,7 @@ const hits = [
 
 /** The summary endpoint sends `pieces` (bytes of events), then ends; returns what it was asked */
 function stubServer(pieces: Uint8Array[]) {
-  const summaryRequests: Array<{ results: Array<{ title?: string; url?: string }> }> = [];
+  const summaryRequests: Array<{ citations?: string; results: Array<{ title?: string; url?: string }> }> = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/api/v1/search')) {
       return new Response(JSON.stringify({ success: true, data: { results: hits, total: { value: 3 } } }), { status: 200 });
@@ -129,6 +129,15 @@ describe('search widget: summary links', () => {
 
     expect(root().querySelector('.ik-summary')?.textContent).toContain('Parking is free');
     expect(events.map((e) => e.type)).not.toContain('search:summary_no_answer');
+  });
+
+  it('asks for the summary with its [n] markers', async () => {
+    const requests = stubServer([text('ok')]);
+    await mount();
+    type('parking');
+    await flush(SUMMARY_STARTS);
+
+    expect(requests[0].citations).toBe('inline');
   });
 
   it('sends the title and link of each result with the request', async () => {

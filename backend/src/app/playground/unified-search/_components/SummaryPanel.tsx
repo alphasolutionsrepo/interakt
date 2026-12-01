@@ -34,6 +34,7 @@ import { toast } from 'sonner';
 import { reportActionError } from '@/shared/activity/report';
 
 import { readSummaryStream } from '../_lib/read-summary-stream';
+import { buildSummaryRequest } from '../_lib/summary-request';
 import { searchExperience } from '../../search/_lib/hooks/useSearchPlayground';
 import { Markdown } from '@/shared/ui/custom/markdown';
 
@@ -97,17 +98,7 @@ export function SummaryPanel({ experienceId, slug, trace = false }: SummaryPanel
     }
 
     // Prepare request
-    const requestBody = {
-      query: searchResults.query,
-      results: searchResults.results.map((r) => ({
-        id: r.id,
-        index: r.index,
-        fields: r.fields,
-      })),
-      totalResults: searchResults.pagination.totalResults,
-      instruction: instruction || undefined,
-      ...(trace ? { trace: true } : {}),
-    };
+    const requestBody = buildSummaryRequest(searchResults, instruction, trace);
 
     // Reset state
     setSummary('');

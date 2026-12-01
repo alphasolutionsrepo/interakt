@@ -213,6 +213,7 @@ const sseDescription =
 
 // The summary stream's events beyond text, for customers drawing the summary themselves
 const summaryStreamDescription =
+  'The text is plain unless the request sets `citations` to `inline`, which keeps the `[n]` markers in it. ' +
   'The stream starts with a `sources` event: the results the summary was written from, each with `n` ' +
   '(the number the text marks it with, such as `[2]`), `title`, `url` when it has one, `id`, `indexId` and `indexName`. ' +
   'An `outcome` event (`answered` or `no_answer`) comes before the first `content` event (`text`). ' +

@@ -193,7 +193,8 @@ export async function* streamSummarize(
     // Same origin only: in the admin's Widget playground the login goes with the test marker,
     // so the server records a test; a visitor on another site sends no cookie.
     credentials: 'same-origin',
-    body: JSON.stringify(params),
+    // This widget draws the [n] markers as titled links, so it asks for them
+    body: JSON.stringify({ ...params, citations: 'inline' }),
     signal,
   });
 

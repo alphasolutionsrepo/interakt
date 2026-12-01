@@ -22,6 +22,7 @@ import type {
   SummarizeAPIRequest,
 } from '@/features/search-experience/search-experience.types';
 import { AnswerGate, type GateEvent } from '@/features/chat/summary-answer-gate';
+import { CitationMarkerStripper } from '@/features/chat/summary-citation-markers';
 import { buildSummarySources, citedSources, type SummaryResultInput, type SummarySource } from '@/features/chat/summary-sources';
 import { buildSummarySystemPrompt, formatFieldsForContext } from '@/features/chat/prompt-builder';
 import { resolveSummaryLanguage, summaryLanguageLine } from '@/features/chat/summary-language';
@@ -38,7 +39,7 @@ const logger = createLogger('summary-stream');
 /**
  * Stream an AI summary of caller-supplied search results as SSE events:
  * `sources` (each page with its number, title and link), `outcome` (`answered`), then
- * `content` chunks (`text`), `citations` (the pages the answer cites), `done` (usage and
+ * `content` chunks (`text`; plain, or with [n] markers when the request asks `citations: 'inline'`), `citations` (the pages the answer cites), `done` (usage and
  * outcome), then `[DONE]`; an `error` event on failure.
  *
  * When none of the results answer the search the model replies NO_ANSWER: the stream sends
@@ -124,13 +125,19 @@ export function createSummaryStream(
       await flushTelemetry();
       if (!cancelled) controller.close();
     };
+    // Plain text unless the caller asked for the [n] markers; `answer` (what the citations
+    // are read from) always keeps the model's own text
+    const markers = validated.citations === 'inline' ? null : new CitationMarkerStripper();
+    const sendText = (text: string) => {
+      if (text) send({ type: 'content', text, content: text });
+    };
     const forward = (events: GateEvent[]) => {
       for (const event of events) {
         if (event.type === 'outcome') {
           send({ type: 'outcome', outcome: event.outcome });
         } else {
           answer += event.text;
-          send({ type: 'content', text: event.text, content: event.text });
+          sendText(markers ? markers.push(event.text) : event.text);
         }
       }
     };
@@ -142,6 +149,8 @@ export function createSummaryStream(
       if (replyEnded) return;
       replyEnded = true;
       forward(gate.end());
+      // A piece held for a marker that never came; a reply taken back (NO_ANSWER) sends none
+      if (markers && gate.outcome !== 'no_answer') sendText(markers.end());
     };
     // Only an outcome decided before a cancel or a failure is recorded on the trace
     const recordDecidedOutcome = () => {

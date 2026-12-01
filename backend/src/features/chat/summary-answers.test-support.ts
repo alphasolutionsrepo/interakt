@@ -5,6 +5,11 @@
  * the request, the model replies they stub, and a reader for the event stream.
  */
 
+import { expect } from 'vitest';
+
+/** How a request asks for citations: no field (the default), plain text, or [n] markers in the text */
+export const citationModes: Array<[string, 'inline' | 'none' | undefined]> = [['by default', undefined], ['with none', 'none'], ['with inline', 'inline']];
+
 export const summarizeBody = {
   query: 'student fees',
   results: [
@@ -47,3 +52,45 @@ export const expectedSources = {
   ],
 };
 export const doneUsage = { promptTokens: 5, completionTokens: 3, totalTokens: 8 };
+
+const citedPages = [
+  { n: 2, id: 'p2', title: 'Student fees', url: '/fees' },
+  { n: 1, id: 'p1', title: 'Parking on campus', url: 'https://example.com/parking' },
+];
+const content = (text: string) => ({ type: 'content', text, content: text });
+const done = (outcome: string) => ({ type: 'done', usage: doneUsage, messageId: expect.any(String), outcome });
+
+/**
+ * The events of an answer, in order. The text is plain unless `inline`; the sources, citations,
+ * outcome and done are the same either way.
+ */
+export function answeredEvents(citations: 'inline' | 'none' | undefined) {
+  const texts = citations === 'inline'
+    ? ['The fee is ', '40 dollars [2].', ' Parking is free [1][2].']
+    : ['The fee is', ' 40 dollars.', ' Parking is free.']; // markers and the space before them removed
+  return [
+    expectedSources,
+    { type: 'outcome', outcome: 'answered' },
+    ...texts.map(content),
+    { type: 'citations', citations: citedPages },
+    done('answered'),
+    '[DONE]',
+  ];
+}
+
+export const noAnswerEvents = () => [
+  expectedSources,
+  { type: 'outcome', outcome: 'no_answer' },
+  done('no_answer'),
+  '[DONE]',
+];
+
+/** A NO_ANSWER after some text: the text was sent, then the outcome takes it back */
+export const lateNoAnswerEvents = (citations: 'inline' | 'none' | undefined) => [
+  expectedSources,
+  { type: 'outcome', outcome: 'answered' },
+  content(citations === 'inline' ? 'Here is what I found. ' : 'Here is what I found.'),
+  { type: 'outcome', outcome: 'no_answer' },
+  done('no_answer'),
+  '[DONE]',
+];

@@ -9,7 +9,7 @@
 import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  displayConfig, doneUsage, expectedSources, modelReplies, readEvents, summarizeBody,
+  answeredEvents, citationModes, displayConfig, lateNoAnswerEvents, modelReplies, noAnswerEvents, readEvents, summarizeBody,
 } from '@/features/chat/summary-answers.test-support';
 
 const model = vi.hoisted(() => ({ pieces: [] as string[], recorded: undefined as unknown, outcomeAttribute: undefined as unknown }));
@@ -56,8 +56,8 @@ vi.mock('@/features/search-experience/search-experience.repository', () => ({
 
 import { POST } from './route';
 
-const post = () =>
-  POST(new NextRequest('http://localhost/api/v1/search/shop/summarize', { method: 'POST', body: JSON.stringify(summarizeBody) }), {
+const post = (citations?: 'inline' | 'none') =>
+  POST(new NextRequest('http://localhost/api/v1/search/shop/summarize', { method: 'POST', body: JSON.stringify({ ...summarizeBody, ...(citations && { citations }) }) }), {
     params: Promise.resolve({ slug: 'shop' }),
   });
 
@@ -66,59 +66,42 @@ beforeEach(() => {
   model.outcomeAttribute = undefined;
 });
 
-describe('POST /api/v1/search/[slug]/summarize: answer or NO_ANSWER', () => {
+describe.each(citationModes)('POST /api/v1/search/[slug]/summarize %s: answer or NO_ANSWER', (_mode, citations) => {
   it('sends the sources, the outcome, the text, the pages cited and the outcome in done', async () => {
     model.pieces = modelReplies.answer;
-    const events = await readEvents(await post());
+    const events = await readEvents(await post(citations));
 
-    expect(events).toEqual([
-      expectedSources,
-      { type: 'outcome', outcome: 'answered' },
-      { type: 'content', text: 'The fee is ', content: 'The fee is ' },
-      { type: 'content', text: '40 dollars [2].', content: '40 dollars [2].' },
-      { type: 'content', text: ' Parking is free [1][2].', content: ' Parking is free [1][2].' },
-      {
-        type: 'citations',
-        citations: [
-          { n: 2, id: 'p2', title: 'Student fees', url: '/fees' },
-          { n: 1, id: 'p1', title: 'Parking on campus', url: 'https://example.com/parking' },
-        ],
-      },
-      { type: 'done', usage: doneUsage, messageId: expect.any(String), outcome: 'answered' },
-      '[DONE]',
-    ]);
+    expect(events).toEqual(answeredEvents(citations));
+    // The text carries [n] markers only when asked; what is recorded is the same either way
     expect(model.recorded).toEqual({ summaryOutcome: 'answered' });
     expect(model.outcomeAttribute).toBe('answered');
   });
 
   it('sends no text and no citations when the model replies NO_ANSWER, and counts it', async () => {
     model.pieces = modelReplies.noAnswer;
-    const events = await readEvents(await post());
+    const events = await readEvents(await post(citations));
 
-    expect(events).toEqual([
-      expectedSources,
-      { type: 'outcome', outcome: 'no_answer' },
-      { type: 'done', usage: doneUsage, messageId: expect.any(String), outcome: 'no_answer' },
-      '[DONE]',
-    ]);
+    expect(events).toEqual(noAnswerEvents());
     expect(model.recorded).toEqual({ summaryOutcome: 'no_answer' });
     expect(model.outcomeAttribute).toBe('no_answer');
   });
 
   it('takes the text back when NO_ANSWER comes late: the last outcome is no_answer', async () => {
     model.pieces = modelReplies.lateNoAnswer;
-    const events = await readEvents(await post());
+    const events = await readEvents(await post(citations));
 
-    expect(events).toEqual([
-      expectedSources,
-      { type: 'outcome', outcome: 'answered' },
-      { type: 'content', text: 'Here is what I found. ', content: 'Here is what I found. ' },
-      { type: 'outcome', outcome: 'no_answer' },
-      { type: 'done', usage: doneUsage, messageId: expect.any(String), outcome: 'no_answer' },
-      '[DONE]',
-    ]);
-    expect(events.some((e) => typeof e === 'object' && e.type === 'citations')).toBe(false);
+    expect(events).toEqual(lateNoAnswerEvents(citations));
     expect(model.recorded).toEqual({ summaryOutcome: 'no_answer' });
+  });
+});
+
+describe('POST /api/v1/search/[slug]/summarize: request checks', () => {
+  it('refuses a citations value that is neither inline nor none', async () => {
+    const res = await POST(
+      new NextRequest('http://localhost/api/v1/search/shop/summarize', { method: 'POST', body: JSON.stringify({ ...summarizeBody, citations: 'footnotes' }) }),
+      { params: Promise.resolve({ slug: 'shop' }) },
+    );
+    expect(res.status).toBe(400);
   });
 
   it('still gives a summary when a result\'s title or address is too long: the title is shortened, the address left out', async () => {

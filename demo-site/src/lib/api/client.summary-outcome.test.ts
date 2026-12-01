@@ -8,8 +8,13 @@ import { createApiClient } from './client';
 
 const event = (body: Record<string, unknown>) => `data: ${JSON.stringify(body)}\n\n`;
 
+const requests: Array<Record<string, unknown>> = [];
 function stubStream(...events: string[]) {
-  vi.stubGlobal('fetch', vi.fn(async () => new Response(events.join('') + 'data: [DONE]\n\n', { status: 200 })));
+  requests.length = 0;
+  vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+    requests.push(JSON.parse(String(init?.body)));
+    return new Response(events.join('') + 'data: [DONE]\n\n', { status: 200 });
+  }));
 }
 
 const run = async () => {
@@ -27,6 +32,14 @@ const run = async () => {
 };
 
 afterEach(() => vi.unstubAllGlobals());
+
+describe('streamSummary request', () => {
+  it('asks for the summary with its [n] markers, which the summary component turns into links', async () => {
+    stubStream(event({ type: 'content', text: 'Hi' }));
+    await run();
+    expect(requests[0]).toMatchObject({ query: 'q', citations: 'inline' });
+  });
+});
 
 describe('streamSummary outcome', () => {
   it('reports no_answer, with no text', async () => {

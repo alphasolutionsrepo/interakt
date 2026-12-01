@@ -329,6 +329,13 @@ export const summarizeAPIRequestSchema = z.object({
   })).min(1, 'At least one result is required').max(50),
   totalResults: z.number().int().min(0).optional(),
   instruction: z.string().max(500).optional(),
+  citations: z
+    .enum(['inline', 'none'])
+    .meta({
+      description: "How the summary text marks the pages it uses. 'none' (the default) sends plain text. 'inline' keeps the [n] markers (such as [2] or [1][3]) in the text; each n is the `n` of a source in the `sources` event. The `sources`, `citations`, `outcome` and `done` events are sent either way.",
+      example: 'inline',
+    })
+    .optional(),
   language: z
     .string()
     .max(LANGUAGE_TAG_MAX_LENGTH)
