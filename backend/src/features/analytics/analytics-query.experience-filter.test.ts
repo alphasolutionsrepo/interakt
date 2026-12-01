@@ -329,18 +329,73 @@ describe('searches counted from tool calls (experiences without stored searches)
     expect(await getOverviewMetrics('24h', experience)).toMatchObject({ totalSearches: 2, zeroResultRate: 0.5, searchesFromToolCalls: true });
   });
 
-  it('counts only the stored searches once the range has a stored live search, counting none twice', async () => {
+  it('counts calls from before searches were stored plus the stored ones, the first stored search once, in the overview and the comparison alike', async () => {
     const experience = id();
+    const search = { executor: 'data_source', operation: 'search' };
     await testDb.db.insert(otelSpans).values([
-      // traced before storing began, in the same range: left out once searches are stored
-      ...toolTurn(experience, 0, 'api', undefined, 120),
-      ...toolTurn(experience, 3, 'api', undefined, 120),
-      // traced and stored after storing began: counted once, from the stored row
-      ...toolTurn(experience, 4, 'api', { executor: 'data_source', operation: 'search' }, 10 + 0.1 / 60),
+      // traced before storing began, in the same range: still counted
+      ...toolTurn(experience, 0, 'api', search, 120),
+      ...toolTurn(experience, 3, 'api', search, 120),
+      // the call that produced the stored search below: counted once, from the stored row
+      ...toolTurn(experience, 4, 'api', search, 10 + 0.1 / 60),
     ]);
     await testDb.db.insert(searchEvents).values(searchEvent(experience, [], 10, 'ai_tool', 'api', 'search'));
 
+    expect(await getOverviewMetrics('24h', experience)).toMatchObject({ totalSearches: 3, searchesFromToolCalls: false });
+    const row = (await getExperienceSummaries('24h')).find((s) => s.id === experience);
+    expect(row?.volume).toBe(3);
+  });
+
+  it('counts only stored searches when the range starts after storing began', async () => {
+    const experience = id();
+    const search = { executor: 'data_source', operation: 'search' };
+    await testDb.db.insert(otelSpans).values([
+      ...toolTurn(experience, 3, 'api', search, 30 + 0.1 / 60),
+      ...toolTurn(experience, 3, 'api', search, 20 + 0.1 / 60),
+    ]);
+    await testDb.db.insert(searchEvents).values([
+      searchEvent(experience, [], 30, 'ai_tool', 'api', 'search'),
+      searchEvent(experience, [], 20, 'ai_tool', 'api', 'search'),
+    ]);
+
+    expect(await getOverviewMetrics('24h', experience)).toMatchObject({ totalSearches: 2, searchesFromToolCalls: false });
+    const row = (await getExperienceSummaries('24h')).find((s) => s.id === experience);
+    expect(row?.volume).toBe(2);
+  });
+
+  it("doesn't count a call that started before the first stored search but produced it (it ended after the row was recorded)", async () => {
+    const experience = id();
+    // starts 2 s before the stored row and runs 3 s: the row is recorded inside the call
+    const spans = toolTurn(experience, 3, 'api', { executor: 'data_source', operation: 'search' }, 10 + 2 / 60).map((x) =>
+      x.operationName === 'pipeline.v2.action.tool_execution' ? { ...x, endTime: new Date(x.startTime.getTime() + 3000) } : x);
+    await testDb.db.insert(otelSpans).values(spans);
+    await testDb.db.insert(searchEvents).values(searchEvent(experience, [], 10, 'ai_tool', 'api', 'search'));
+
     expect(await getOverviewMetrics('24h', experience)).toMatchObject({ totalSearches: 1, searchesFromToolCalls: false });
+  });
+
+  it('merges counts: zero results and the average time cover the calls before storing and the stored searches', async () => {
+    const experience = id();
+    const search = { executor: 'data_source', operation: 'search' };
+    const early = (resultCount: number, durationMs: number) => toolTurn(experience, resultCount, 'api', search, 120).map((x) =>
+      x.operationName === 'pipeline.v2.action.tool_execution'
+        ? { ...x, attributes: { ...x.attributes, 'alpha.v2.action_step.duration_ms': durationMs } }
+        : x);
+    await testDb.db.insert(otelSpans).values([...early(0, 100), ...early(3, 300)]);
+    // 2 stored searches of 20 ms: one found nothing
+    await testDb.db.insert(searchEvents).values([
+      { ...searchEvent(experience, [], 10, 'ai_tool', 'api', 'search'), totalResults: 0, resultsReturned: 0, isZeroResult: true },
+      searchEvent(experience, [], 9, 'ai_tool', 'api', 'search'),
+    ]);
+
+    // (100 + 300 + 20 + 20) / 4 = 110; zero results 1 (call) + 1 (stored) of 4
+    expect(await getOverviewMetrics('24h', experience)).toMatchObject({
+      totalSearches: 4,
+      zeroResultSearches: 2,
+      zeroResultRate: 0.5,
+      avgSearchDurationMs: 110,
+      searchesFromToolCalls: false,
+    });
   });
 
   it('counts tool calls in a range before searches were stored, even when later ones are', async () => {

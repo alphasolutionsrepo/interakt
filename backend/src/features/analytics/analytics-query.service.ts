@@ -9,7 +9,7 @@
 
 import 'server-only';
 
-import { and, count, desc, eq, gte, inArray, isNull, lte, or, sql, sum, avg, type SQL } from 'drizzle-orm';
+import { and, count, desc, eq, gte, inArray, isNull, lt, lte, or, sql, sum, avg, type SQL } from 'drizzle-orm';
 import { ATTR } from '@/features/telemetry/attribute-keys';
 import { createLogger } from '@/shared/logger/logger';
 import { LIVE_SOURCES, type AnalyticsSource } from './analytics.types';
@@ -438,6 +438,8 @@ export interface SearchCounts {
   avgDurationMs: number;
   /** Counted from the experience's Search tool calls, as it had no stored search in the range */
   fromToolCalls: boolean;
+  /** When the first stored live search in the range was recorded; null when there is none */
+  firstStoredAt: Date | null;
 }
 
 /** The stored-search counts the overview and the experience comparison both select. */
@@ -447,16 +449,21 @@ export function storedSearchColumns(searchEvents: typeof import('@/db/analytics-
     ran: count(sql`CASE WHEN ${searchEvents.success} AND ${counted} THEN 1 END`),
     zeroResults: count(sql`CASE WHEN ${searchEvents.isZeroResult} = true AND ${counted} THEN 1 END`),
     avgDuration: sql<number | null>`AVG(CASE WHEN ${counted} THEN ${searchEvents.durationMs} END)`,
+    // The first stored live search in the range: tool calls before it were never stored
+    firstStoredAt: sql<Date | null>`MIN(CASE WHEN ${counted} THEN ${searchEvents.timestamp} END)`.mapWith(searchEvents.timestamp),
   };
 }
 
-function toSearchCounts(row: { total?: unknown; ran?: unknown; zeroResults?: unknown; avgDuration?: unknown } | undefined): SearchCounts {
+function toSearchCounts(
+  row: { total?: unknown; ran?: unknown; zeroResults?: unknown; avgDuration?: unknown; firstStoredAt?: unknown } | undefined,
+): SearchCounts {
   return {
     total: Number(row?.total ?? 0),
     ran: Number(row?.ran ?? 0),
     zeroResults: Number(row?.zeroResults ?? 0),
     avgDurationMs: Number(row?.avgDuration ?? 0),
     fromToolCalls: false,
+    firstStoredAt: row?.firstStoredAt instanceof Date ? row.firstStoredAt : null,
   };
 }
 
@@ -473,14 +480,16 @@ async function countStoredSearches(db: AnalyticsDb, searchEvents: Schema['search
 }
 
 /**
- * The one rule for an experience's searches. An experience whose searches weren't stored
- * (file-store searches weren't, before) has them counted from its Search tool calls instead, by
- * the same rule as stored searches. Only when the range has no stored live search: once searches
- * are stored, every call is, so counting both would count a search twice. Test chats' stored
- * searches don't count here, so testing an assistant doesn't hide its visitors' searches.
+ * The one rule for an experience's searches. Searches of an assistant (file stores, external
+ * sources) were traced as Search tool calls before they were stored, so a range can hold both:
+ * stored searches count from the stored rows, and Search tool calls that ended before the first
+ * stored live search in the range are added. The call that produced the first stored search
+ * isn't one of them: the search is recorded inside its tool call, so that call ends after the
+ * row's timestamp, and a call that ended before it can't have produced a stored row. A range
+ * with no stored live search counts every Search tool call. Test chats' stored searches don't
+ * count here, so testing an assistant doesn't hide its visitors' searches.
  */
 export async function withToolCallSearches(range: DateRange, experienceId: string, stored: SearchCounts): Promise<SearchCounts> {
-  if (stored.total > 0) return stored;
   const { analyticsDB } = await import('@/db/index');
   if (!analyticsDB) return stored;
   const { otelSpans } = await import('@/db/analytics-schema');
@@ -490,6 +499,10 @@ export async function withToolCallSearches(range: DateRange, experienceId: strin
 /**
  * withToolCallSearches with the database passed in. Code that runs it for several experiences at
  * once passes them: concurrent dynamic imports of a module that tests mock can load the real one.
+ * The calls counted start in the range, and end before the first stored live search in the range
+ * when there is one (the search is recorded before its own call ends, so the call that produced
+ * it is left out). Counts add up; the average time is weighted by each part's count. It is
+ * counted from tool calls ("fromToolCalls") only when nothing in the range is stored.
  */
 async function applyToolCallRule(
   db: AnalyticsDb,
@@ -498,7 +511,6 @@ async function applyToolCallRule(
   experienceId: string,
   stored: SearchCounts,
 ): Promise<SearchCounts> {
-  if (stored.total > 0) return stored;
   const [calls] = await db
     .select({
       total: count(),
@@ -512,11 +524,22 @@ async function applyToolCallRule(
       eq(otelSpans.operationName, 'pipeline.v2.action.tool_execution'),
       gte(otelSpans.startTime, range.from),
       lte(otelSpans.startTime, range.to),
+      stored.firstStoredAt ? lt(otelSpans.endTime, stored.firstStoredAt) : undefined,
       notTestTraffic(otelSpans),
       searchToolCall(otelSpans),
     ));
   const fromCalls = toSearchCounts(calls);
-  return fromCalls.total > 0 ? { ...fromCalls, fromToolCalls: true } : stored;
+  if (fromCalls.total === 0) return stored;
+  if (stored.total === 0) return { ...fromCalls, fromToolCalls: true };
+  const total = stored.total + fromCalls.total;
+  return {
+    total,
+    ran: stored.ran + fromCalls.ran,
+    zeroResults: stored.zeroResults + fromCalls.zeroResults,
+    avgDurationMs: (stored.avgDurationMs * stored.total + fromCalls.avgDurationMs * fromCalls.total) / total,
+    fromToolCalls: false,
+    firstStoredAt: stored.firstStoredAt,
+  };
 }
 
 /**
