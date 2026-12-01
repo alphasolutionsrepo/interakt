@@ -13,6 +13,7 @@ import type {
   SearchResultHit,
 } from '../shared/types';
 import { createShadowHost } from '../shared/shadow-host';
+import { safeLink } from '../shared/safe-link';
 import { searchShortcutLabel } from '../shared/shortcut';
 import { isMouseClick } from '../shared/pointer';
 import { resolveTheme } from '../shared/theme';
@@ -336,7 +337,8 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
     const sent = hits.slice(0, 10);
     summarySources.value = sent.map((h) => {
       const r = renderResultFields(h, displayConfig.value);
-      return { title: r.titleText, url: r.url };
+      // Only web links: a citation's href comes from the index's data
+      return { title: r.titleText, url: safeLink(r.url) };
     });
 
     try {

@@ -19,6 +19,7 @@ const hits = [
   { id: 'd1', score: 1, source: { title: 'Parking', url: 'https://example.com/parking' } },
   { id: 'd2', score: 1, source: { title: 'Student fees', url: 'https://example.com/fees' } },
   { id: 'd3', score: 1, source: { title: 'Opening hours' } },
+  { id: 'd4', score: 1, source: { title: 'Odd link', url: 'javascript:alert(1)' } },
 ];
 
 /** The summary endpoint sends `pieces` (bytes of events), then ends; returns what it was asked */
@@ -97,6 +98,18 @@ describe('search widget: summary links', () => {
     expect(root().querySelector('.ik-summary-sources')?.textContent).not.toMatch(/\d/);
   });
 
+  it('links only web addresses: a page whose address is javascript: is plain title text, and its address is not sent', async () => {
+    const summaryRequests = stubServer([outcome('answered'), text('See the odd page [4].')]);
+    await mount();
+    type('odd');
+    await flush(SUMMARY_STARTS);
+
+    const body = root().querySelector('.ik-summary-body') as HTMLElement;
+    expect(body.textContent).toContain('Odd link');
+    expect(root().querySelector('a[href^="javascript"]')).toBeNull();
+    expect(summaryRequests[0].results[3].url).toBeUndefined();
+  });
+
   it('shows a page without an address as plain title text', async () => {
     stubServer([text('Open from nine [3].')]);
     await mount();
@@ -128,6 +141,8 @@ describe('search widget: summary links', () => {
       ['Parking', 'https://example.com/parking'],
       ['Student fees', 'https://example.com/fees'],
       ['Opening hours', undefined],
+      // A link that isn't a web address is not sent
+      ['Odd link', undefined],
     ]);
   });
 });
