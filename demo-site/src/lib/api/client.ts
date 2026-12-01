@@ -71,7 +71,9 @@ export class SearchApiClient {
     onContent: (text: string) => void,
     onComplete: () => void,
     onError: (error: Error) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    /** Called when the server says whether the results answered the search ('no_answer': no summary is shown) */
+    onOutcome?: (outcome: 'answered' | 'no_answer') => void
   ): Promise<void> {
     try {
       const response = await fetch(`${this.apiUrl}/api/v1/summarize`, {
@@ -81,7 +83,8 @@ export class SearchApiClient {
           'Accept': 'text/event-stream',
           'X-Access-Token': this.accessToken,
         },
-        body: JSON.stringify(request),
+        // The summary component draws the [n] markers as titled links, so it asks for them
+        body: JSON.stringify({ ...request, citations: 'inline' }),
         signal,
       });
 
@@ -118,6 +121,8 @@ export class SearchApiClient {
               const parsed = JSON.parse(data) as SummarizeEvent;
               if (parsed.type === 'content') {
                 onContent(parsed.text);
+              } else if (parsed.type === 'outcome') {
+                onOutcome?.(parsed.outcome);
               } else if (parsed.type === 'error') {
                 onError(new Error(parsed.error));
               } else if (parsed.type === 'done') {

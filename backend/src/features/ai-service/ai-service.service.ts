@@ -724,6 +724,7 @@ export async function* streamChat(
                 sessionId: options?.sessionId,
                 feature: options?.feature,
                 metadata: {
+                    ...options?.usageMetadata?.(),
                     streaming: true,
                     messageCount: messages.length,
                     ...(cancelled && { cancelled: true }),

@@ -28,6 +28,15 @@ describe('readSummaryStream', () => {
     expect(text.join('')).toBe('Linen shirts');
   });
 
+  it('reports an outcome, and keeps working without one', async () => {
+    const outcomes: string[] = [];
+    const text: string[] = [];
+    await readSummaryStream(stream({ type: 'outcome', outcome: 'answered' }, { type: 'content', text: 'Hi' }, { type: 'outcome', outcome: 'no_answer' }, '[DONE]'), (t) => text.push(t), (o) => outcomes.push(o));
+    expect(outcomes).toEqual(['answered', 'no_answer']);
+
+    await readSummaryStream(stream({ type: 'outcome', outcome: 'no_answer' }), () => {});
+  });
+
   it('throws an error event with the hint and request id the server sent', async () => {
     const body = describeError(rejected, 500).body;
     const text: string[] = [];

@@ -1190,26 +1190,21 @@ a {
   color: var(--ik-primary);
   border-bottom-color: var(--ik-primary);
 }
-/* Citation chip: the number of the result a claim comes from */
-.ik-cite {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 16px;
-  height: 16px;
-  padding: 0 4px;
-  margin-left: 2px;
-  border-radius: 8px;
-  font-size: 10px;
-  font-weight: 600;
-  line-height: 1;
-  vertical-align: 1px;
+/* Cited page: its title as a short link at the end of the sentence */
+.ik-cite-link {
+  display: inline-block;
+  max-width: 14em;
+  margin-left: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  font-size: 0.9em;
   color: var(--ik-primary);
-  background: color-mix(in srgb, var(--ik-primary) 12%, var(--ik-bg));
   text-decoration: none;
 }
-a.ik-cite:hover {
-  background: color-mix(in srgb, var(--ik-primary) 22%, var(--ik-bg));
+a.ik-cite-link:hover {
+  text-decoration: underline;
 }
 /* Cited pages, listed under the overview */
 .ik-summary-sources {
@@ -1223,7 +1218,7 @@ a.ik-cite:hover {
   align-items: center;
   gap: 4px;
   max-width: 260px;
-  padding: 3px 8px 3px 4px;
+  padding: 3px 8px;
   border: 1px solid var(--ik-border);
   border-radius: 999px;
   font-size: 11px;
@@ -1234,8 +1229,10 @@ a.ik-cite:hover {
 a.ik-summary-source:hover {
   border-color: var(--ik-primary);
 }
-.ik-summary-source .ik-cite {
-  margin-left: 0;
+.ik-summary-sources-label {
+  align-self: center;
+  font-size: 11px;
+  color: var(--ik-muted);
 }
 .ik-summary-source-title {
   overflow: hidden;

@@ -209,7 +209,17 @@ const embedSnippetResponseSchema = z
 // SSE streams can't be fully modelled in OpenAPI; document the event envelope.
 const sseDescription =
   'Server-Sent Events stream (`text/event-stream`). Each line is `data: <json>`. ' +
-  'Event objects carry a `type` of `content` | `tool_call` | `tool_result` | `done` | `error`.';
+  'Event objects carry a `type` of `content` | `tool_call` | `tool_result` | `sources` | `done` | `error`.';
+
+// The summary stream's events beyond text, for customers drawing the summary themselves
+const summaryStreamDescription =
+  'The text is plain unless the request sets `citations` to `inline`, which keeps the `[n]` markers in it. ' +
+  'The stream starts with a `sources` event: the results the summary was written from, each with `n` ' +
+  '(the number the text marks it with, such as `[2]`), `title`, `url` when it has one, `id`, `indexId` and `indexName`. ' +
+  'An `outcome` event (`answered` or `no_answer`) comes before the first `content` event (`text`). ' +
+  'With `no_answer`, none of the results answer the search and no text follows; a `no_answer` after some text takes that text back, and the last `outcome` counts. ' +
+  'After the text, a `citations` event lists the pages the summary cited (`n`, `id`, `title`, `url`), in order of first use, each once. ' +
+  '`done` carries `usage`, `messageId` and `outcome`.';
 
 // ============================================================================
 // HELPERS
@@ -266,7 +276,7 @@ registry.registerPath({
   tags: ['AI'],
   summary: 'Summarize search results (streaming)',
   description:
-    'Generates an AI summary over a set of search results. ' + sseDescription,
+    'Generates an AI summary over a set of search results. ' + sseDescription + ' ' + summaryStreamDescription,
   security: tokenAuth,
   request: { body: { content: json(summarizeAPIRequestSchema.meta({ id: 'SummarizeRequest' })) } },
   responses: {

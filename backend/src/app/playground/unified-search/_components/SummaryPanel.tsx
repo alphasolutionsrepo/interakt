@@ -34,6 +34,7 @@ import { toast } from 'sonner';
 import { reportActionError } from '@/shared/activity/report';
 
 import { readSummaryStream } from '../_lib/read-summary-stream';
+import { buildSummaryRequest } from '../_lib/summary-request';
 import { searchExperience } from '../../search/_lib/hooks/useSearchPlayground';
 import { Markdown } from '@/shared/ui/custom/markdown';
 
@@ -72,6 +73,8 @@ export function SummaryPanel({ experienceId, slug, trace = false }: SummaryPanel
   const [instruction, setInstruction] = useState('');
   const [searchResults, setSearchResults] = useState<SearchResponse | null>(null);
   const [summary, setSummary] = useState('');
+  /** The results did not answer the search: visitors see the results without an overview */
+  const [noAnswer, setNoAnswer] = useState(false);
   const [isStreaming, setIsStreaming] = useState(false);
   const abortControllerRef = useRef<AbortController | null>(null);
 
@@ -82,6 +85,7 @@ export function SummaryPanel({ experienceId, slug, trace = false }: SummaryPanel
     onSuccess: (data) => {
       setSearchResults(data);
       setSummary('');
+      setNoAnswer(false);
     },
     meta: { label: 'Search' },
   });
@@ -94,20 +98,11 @@ export function SummaryPanel({ experienceId, slug, trace = false }: SummaryPanel
     }
 
     // Prepare request
-    const requestBody = {
-      query: searchResults.query,
-      results: searchResults.results.map((r) => ({
-        id: r.id,
-        index: r.index,
-        fields: r.fields,
-      })),
-      totalResults: searchResults.pagination.totalResults,
-      instruction: instruction || undefined,
-      ...(trace ? { trace: true } : {}),
-    };
+    const requestBody = buildSummaryRequest(searchResults, instruction, trace);
 
     // Reset state
     setSummary('');
+    setNoAnswer(false);
     setIsStreaming(true);
 
     // Create abort controller
@@ -124,7 +119,15 @@ export function SummaryPanel({ experienceId, slug, trace = false }: SummaryPanel
         signal: abortControllerRef.current.signal,
       });
 
-      await readSummaryStream(response, (text) => setSummary((prev) => prev + text));
+      await readSummaryStream(
+        response,
+        (text) => setSummary((prev) => prev + text),
+        (outcome) => {
+          // Text shown before a late no_answer is taken back
+          if (outcome === 'no_answer') setSummary('');
+          setNoAnswer(outcome === 'no_answer');
+        },
+      );
     } catch (error) {
       if ((error as Error).name === 'AbortError') {
         toast.info('Summary generation stopped');
@@ -291,7 +294,7 @@ export function SummaryPanel({ experienceId, slug, trace = false }: SummaryPanel
         <ScrollArea className="flex-1">
           <div className="p-6">
             {/* Empty State */}
-            {!summary && !isStreaming && (
+            {!summary && !isStreaming && !noAnswer && (
               <div className="flex flex-col items-center justify-center py-16 text-center">
                 <div className="p-4 rounded-2xl bg-gradient-to-br from-violet-500/10 to-purple-500/10 mb-4">
                   <Sparkles className="h-8 w-8 text-violet-600" />
@@ -304,7 +307,7 @@ export function SummaryPanel({ experienceId, slug, trace = false }: SummaryPanel
             )}
 
             {/* Summary Output */}
-            {(summary || isStreaming) && (
+            {(summary || isStreaming || noAnswer) && (
               <Card>
                 <CardHeader className="pb-3">
                   <CardTitle className="text-base flex items-center gap-2">
@@ -320,7 +323,11 @@ export function SummaryPanel({ experienceId, slug, trace = false }: SummaryPanel
                 </CardHeader>
                 <CardContent>
                   <div className="prose prose-sm max-w-none dark:prose-invert">
-                    {summary ? (
+                    {noAnswer ? (
+                      <p className="text-muted-foreground">
+                        No answer from these results. Visitors would see the search results without an AI summary.
+                      </p>
+                    ) : summary ? (
                       <>
                         <Markdown>{summary}</Markdown>
                         {isStreaming && (
