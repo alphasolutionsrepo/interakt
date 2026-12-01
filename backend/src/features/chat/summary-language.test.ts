@@ -53,9 +53,9 @@ describe('the language line in the summary prompt', () => {
     expect(await userPromptFor({ results: ['i1', 'i2'], indexes: [index('i1', 'danish'), index('i2', 'danish')] })).toContain('Write the summary in Danish.');
   });
 
-  it('puts the line last, with the request', async () => {
+  it('puts the line with the request, and the NO_ANSWER rule after it so a model writing in another language still replies NO_ANSWER untranslated', async () => {
     const prompt = await userPromptFor({ results: ['i1'], indexes: [index('i1', 'danish')] });
-    expect(prompt.endsWith('Please provide a helpful summary of these search results. Write the summary in Danish.')).toBe(true);
+    expect(prompt).toMatch(/citing them by number\. Write the summary in Danish\. If none of the results address the query at all, reply only NO_ANSWER, exactly as written and untranslated, instead of a summary; similar or related items do address it\.$/);
   });
 
   it('lets the caller language win over the index language', async () => {

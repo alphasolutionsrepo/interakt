@@ -1,9 +1,10 @@
 // src/features/secrets/secrets.repository.ts
 
 import { SECRET_REFERENCE_FIELDS } from './secret-template';
-import { eq, like, desc, sql } from 'drizzle-orm';
+import { eq, desc, sql } from 'drizzle-orm';
 import { secrets, tools, dataSources, mcpConnections, aiProviders } from '@/db/schema';
 import { db } from '@/db/index';
+import { containsAnyCase } from '@/shared/utils/like-pattern';
 import type { DbExecutor } from '@/shared/db/executor';
 import { createLogger } from '@/shared/logger/logger';
 
@@ -86,7 +87,7 @@ export async function listSecrets(search?: string) {
     }).from(secrets);
 
     if (search) {
-      query = query.where(like(secrets.name, `%${search}%`)) as typeof query;
+      query = query.where(containsAnyCase(secrets.name, search)) as typeof query;
     }
 
     return await query.orderBy(desc(secrets.createdAt));

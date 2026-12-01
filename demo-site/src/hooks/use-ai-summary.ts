@@ -17,6 +17,8 @@ export interface UseAISummaryState {
   isStreaming: boolean;
   isComplete: boolean;
   isCollapsed: boolean;
+  /** The results did not answer the search: no summary is shown */
+  noAnswer: boolean;
   error: Error | null;
 }
 
@@ -45,6 +47,7 @@ const EMPTY_STATE: UseAISummaryState = {
   isStreaming: false,
   isComplete: false,
   isCollapsed: false,
+  noAnswer: false,
   error: null,
 };
 
@@ -129,7 +132,11 @@ export function useAISummary(): UseAISummaryReturn {
           error,
         }));
       },
-      abortControllerRef.current.signal
+      abortControllerRef.current.signal,
+      (outcome) => {
+        // Text already streamed is taken back
+        if (outcome === 'no_answer') setState((prev) => ({ ...prev, summary: '', noAnswer: true }));
+      }
     );
   }, [settings.apiUrl, settings.accessToken, isConfigured]);
 
@@ -169,8 +176,8 @@ export function useAISummary(): UseAISummaryReturn {
     }));
   }, []);
 
-  // Should show if streaming or has content (and no error)
-  const shouldShow = (state.isStreaming || state.summary.length > 0) && !state.error;
+  // Should show if streaming or has content (and no error, and the results answered the search)
+  const shouldShow = (state.isStreaming || state.summary.length > 0) && !state.error && !state.noAnswer;
 
   return {
     ...state,
