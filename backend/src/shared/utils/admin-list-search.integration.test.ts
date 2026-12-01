@@ -1,9 +1,9 @@
 // src/shared/utils/admin-list-search.integration.test.ts
 
 /**
- * The admin list search boxes on Tools, Data Sources, MCP Connections and Secrets find a name
- * whatever its capitals, and a % or _ typed in the box matches itself, as the experiences search
- * already does. Run through each list's real repository on a real Postgres (PGlite with the main
+ * The admin list search boxes on Tools, Data Sources, MCP Connections, Secrets and Search Indexes
+ * find a name whatever its capitals, and a % or _ typed in the box matches itself, as the
+ * experiences search does. Run through each list's real repository on a real Postgres (PGlite with the main
  * migrations); each query is parsed by the list's own validation schema, as the API does.
  */
 
@@ -12,11 +12,13 @@ import { beforeAll, describe, expect, it, vi } from 'vitest';
 let testDb: AppTestDb;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; } }));
 
-import { dataSources, mcpConnections, secrets, tools } from '@/db/schema';
+import { dataSources, mcpConnections, searchIndex, secrets, tools } from '@/db/schema';
 import { listDataSources } from '@/features/data-source/data-source.repository';
 import { listDataSourcesQuerySchema } from '@/features/data-source/data-source.validation';
 import { list as listMcpConnections } from '@/features/mcp-connection/mcp-connection.repository';
 import { listMcpConnectionsQuerySchema } from '@/features/mcp-connection/mcp-connection.validation';
+import { listSearchIndexes } from '@/features/search-index/search-index.repository';
+import { listSearchIndexesQuerySchema } from '@/features/search-index/search-index.validation';
 import { listSecrets } from '@/features/secrets/secrets.repository';
 import { listTools } from '@/features/tools/tools.repository';
 import { listToolsQuerySchema } from '@/features/tools/tools.validation';
@@ -32,6 +34,7 @@ beforeAll(async () => {
   await db.insert(tools).values(NAMES.map((name) => ({ name, slug: slug(name), aiDescription: 'test' })));
   await db.insert(dataSources).values(NAMES.map((name) => ({ name, slug: slug(name), type: 'search_index' as const, config: {} as never })));
   await db.insert(mcpConnections).values(NAMES.map((name) => ({ name, slug: slug(name), serverUrl: 'https://mcp.example.com/mcp' })));
+  await db.insert(searchIndex).values(NAMES.map((name) => ({ name: slug(name), displayName: name, searchType: 'lexical' })))
   await db.insert(secrets).values(NAMES.map((name) => ({ name: slug(name).toUpperCase(), encryptedValue: 'x' })));
 }, 60_000);
 
@@ -40,6 +43,8 @@ const LISTS: Array<[string, (search: string) => Promise<string[]>]> = [
   ['Tools', async (search) => (await listTools(listToolsQuerySchema.parse({ search }))).tools.map((t) => t.name)],
   ['Data Sources', async (search) => (await listDataSources(listDataSourcesQuerySchema.parse({ search }))).items.map((d) => d.name)],
   ['MCP Connections', async (search) => (await listMcpConnections(listMcpConnectionsQuerySchema.parse({ search }))).items.map((m) => m.name)],
+  // An index is found by its name, display name or description; the display name is shown
+  ['Search Indexes', async (search) => (await listSearchIndexes(listSearchIndexesQuerySchema.parse({ search }))).items.map((i) => i.displayName)],
 ];
 
 describe.each(LISTS)('%s list search', (_list, names) => {
@@ -71,10 +76,13 @@ describe('Secrets list search', () => {
 });
 
 describe('counts', () => {
-  it('count the same rows the list shows', async () => {
-    const { pagination } = await listTools(listToolsQuerySchema.parse({ search: 'fashion' }));
-    expect(pagination.totalItems).toBe(1);
-    const mcp = await listMcpConnections(listMcpConnectionsQuerySchema.parse({ search: 'FASHION' }));
-    expect(mcp.total).toBe(1);
+  // The count runs its own query: it must filter the way the page of rows does
+  it('count the same rows the list shows, for a search in other capitals and for a typed %', async () => {
+    for (const search of ['FASHION', '%']) {
+      expect((await listTools(listToolsQuerySchema.parse({ search }))).pagination.totalItems).toBe(1);
+      expect((await listDataSources(listDataSourcesQuerySchema.parse({ search }))).total).toBe(1);
+      expect((await listMcpConnections(listMcpConnectionsQuerySchema.parse({ search }))).total).toBe(1);
+      expect((await listSearchIndexes(listSearchIndexesQuerySchema.parse({ search }))).total).toBe(1);
+    }
   });
 });
