@@ -9,12 +9,23 @@
 import { parseSummary, citedNumbers, labelCitation, type InlineRun } from '@/lib/summary-format';
 import type { SearchResult, DisplayConfig } from '@/lib/api/types';
 import { getItemLink, getItemTitle } from '@/app/search-interface/components/DynamicResultCard';
+import { safeLink } from '@/lib/safe-link';
 
 /** A result the summary can cite: [n] refers to the nth result sent */
 interface SummarySource {
   title: string;
   href: string;
   isExternal: boolean;
+}
+
+/**
+ * Where a cited page links: its own address when that is a web link, otherwise the demo's
+ * page for the item (a javascript: or data: value from the index never becomes a link)
+ */
+function citationLink(result: SearchResult, displayConfig: DisplayConfig | null | undefined): { href: string; isExternal: boolean } {
+  const link = getItemLink(result, displayConfig);
+  if (safeLink(link.href)) return link;
+  return { href: `/search-interface/item/${encodeURIComponent(result.id)}`, isExternal: false };
 }
 
 function linkProps(src: SummarySource) {
@@ -81,7 +92,7 @@ export function AISummaryContent({ summary, isStreaming, isComplete, sources: su
   // Citations number the results sent for summarizing, in order
   const sources: SummarySource[] = summarized.map((r) => ({
     title: getItemTitle(r, displayConfig),
-    ...getItemLink(r, displayConfig),
+    ...citationLink(r, displayConfig),
   }));
   // The follow-up line streams in before the hook strips it on completion
   const blocks = parseSummary(summary.replace(/\n?\s*FOLLOW_UP:[\s\S]*$/i, ''));
