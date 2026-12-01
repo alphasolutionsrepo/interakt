@@ -27,6 +27,12 @@ export const AREAS = [
     needsAnyOf: ['search'],
   },
   {
+    id: 'ai-apps',
+    label: 'AI apps (MCP)',
+    description: 'Letting AI apps such as Claude and ChatGPT search a search experience over MCP, and the MCP address of each experience.',
+    needsAnyOf: ['search'],
+  },
+  {
     id: 'chat',
     label: 'Chat',
     description: 'Chat experiences and the chat widget, with tools, MCP connections, prompt templates, making user memories and the knowledge base. Stored memories stay reachable for an Admin.',

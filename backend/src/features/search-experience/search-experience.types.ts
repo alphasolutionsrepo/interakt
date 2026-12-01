@@ -19,6 +19,7 @@ import type {
   SearchExperienceHybridConfig,
   SearchExperienceDisplayConfig,
   SearchExperienceDisplayField,
+  McpAccess,
 } from '@/db/schema/search-experience.schema';
 
 // Re-export JSON types from schema
@@ -223,6 +224,7 @@ export interface UpdateSearchExperienceInput {
   rateLimitConfig?: SearchExperienceRateLimitConfig | null;
   displayConfig?: SearchExperienceDisplayConfig | null;
   isActive?: boolean;
+  mcpAccess?: McpAccess;
   telemetryDetailLevel?: 'off' | 'metadata' | 'full';
 }
 
@@ -534,6 +536,8 @@ export const DEFAULT_TOOLS_CONFIG: SearchExperienceToolsConfig = {
 export const DEFAULT_RATE_LIMIT_CONFIG = {
   searchPerMinute: 60,
   summaryPerMinute: 30,
+  mcpPerMinute: 60,
+  mcpPerExperiencePerMinute: 300,
 } as const satisfies SearchExperienceRateLimitConfig;
 
 // ============================================================================

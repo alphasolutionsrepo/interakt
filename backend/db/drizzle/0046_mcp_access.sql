@@ -1,0 +1,1 @@
+ALTER TABLE "search_experiences" ADD COLUMN "mcp_access" text DEFAULT 'off' NOT NULL;

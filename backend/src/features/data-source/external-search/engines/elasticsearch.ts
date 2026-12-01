@@ -13,11 +13,7 @@
  * bearer → "Bearer <key>", basic → "Basic <key>" (pre-encoded), none → no header.
  */
 
-import { EXTERNAL_REQUEST_TIMEOUT_MS } from '../external-search.types';
-
-import { bodyExcerpt, readResponseBody } from './response-body';
-
-import { connectFailure, fetchOnSameServer } from '@/shared/http/same-server-fetch';
+import { callEngine } from './response-body';
 
 /** Outcome of one engine call: data on success, a readable error otherwise. */
 /** status: the HTTP status of a failed call, when the engine answered */
@@ -53,57 +49,27 @@ function buildHeaders(config: ElasticsearchConfig): Record<string, string> {
 }
 
 /**
- * POST {endpoint}/{indexName}/_search, with normalized error handling.
- * Returns `{ json }` on success or `{ error }` on failure — never both.
+ * One request to {endpoint}/{indexName}{path} (a search, or a document by id), with
+ * normalized error handling. Returns `{ json }` on success or `{ error }` on failure — never both.
  */
-async function esSearchRequest(
+async function esRequest<T>(
   config: ElasticsearchConfig,
-  body: Record<string, unknown>,
-): Promise<{ json?: ElasticsearchSearchResponse; error?: OperationResult }> {
+  path: string,
+  body?: Record<string, unknown>,
+): Promise<{ json?: T; error?: OperationResult }> {
   const endpoint = config.endpoint.replace(/\/$/, '');
-  const url = `${endpoint}/${config.indexName}/_search`;
+  return callEngine<T>(
+    'Elasticsearch',
+    `${endpoint}/${config.indexName}${path}`,
+    { method: body ? 'POST' : 'GET', headers: buildHeaders(config), ...(body && { body: JSON.stringify(body) }) },
+    esReason,
+  );
+}
 
-  let response: Response;
-  try {
-    response = await fetchOnSameServer(url, {
-      method: 'POST',
-      headers: buildHeaders(config),
-      body: JSON.stringify(body),
-      // Covers reading the body too: the signal aborts the response stream.
-      signal: AbortSignal.timeout(EXTERNAL_REQUEST_TIMEOUT_MS),
-    });
-  } catch (err) {
-    return {
-      error: { success: false, error: connectFailure('Elasticsearch', err) },
-    };
-  }
-
-  if (!response.ok) {
-    const { text, json } = await readResponseBody(response).catch(() => ({ text: '', json: undefined }));
-    // The root cause says what failed; the top-level reason is often just "all shards failed"
-    const error = (json as { error?: { reason?: string; type?: string; root_cause?: Array<{ reason?: string }> } } | undefined)?.error;
-    const reason = error?.root_cause?.[0]?.reason ?? error?.reason ?? error?.type;
-    return {
-      error: {
-        success: false,
-        error: `Elasticsearch returned HTTP ${response.status}${reason ? `: ${reason}` : bodyExcerpt(text)}`,
-        status: response.status,
-      },
-    };
-  }
-
-  let answer: Awaited<ReturnType<typeof readResponseBody>>;
-  try {
-    answer = await readResponseBody(response);
-  } catch (err) {
-    // The timeout covers the body too: one that stalls is explained like one that never came
-    return { error: { success: false, error: `Network error reading the Elasticsearch answer: ${(err as Error).message}` } };
-  }
-  const { text, json } = answer;
-  if (json === undefined) {
-    return { error: { success: false, error: `Elasticsearch returned a non-JSON response (HTTP ${response.status})${bodyExcerpt(text)}` } };
-  }
-  return { json: json as ElasticsearchSearchResponse };
+/** The root cause says what failed; the top-level reason is often just "all shards failed" */
+function esReason(json: unknown): string | undefined {
+  const error = (json as { error?: { reason?: string; type?: string; root_cause?: Array<{ reason?: string }> } } | undefined)?.error;
+  return error?.root_cause?.[0]?.reason ?? error?.reason ?? error?.type;
 }
 
 // ============================================================================
@@ -235,7 +201,7 @@ export async function callElasticsearchSearch(
     };
   }
 
-  const res = await esSearchRequest(config, body);
+  const res = await esRequest<ElasticsearchSearchResponse>(config, '/_search', body);
   if (res.error || !res.json) return res.error ?? { success: false, error: 'Elasticsearch returned no response' };
   const json = res.json;
 
@@ -269,3 +235,26 @@ export async function callElasticsearchSearch(
   };
 }
 
+
+// ============================================================================
+// GET ONE DOCUMENT
+// ============================================================================
+
+/**
+ * The document with that _id, found by a search on its id ({ ids } query), so it works on
+ * whatever the source searches: one index, an alias over several or an index pattern
+ * (GET /_doc/{id} refuses an alias over several indexes and finds nothing by a pattern).
+ * Normalized to { found: false } when nothing has that id; a missing index or a refused
+ * request is the source failing.
+ */
+export async function callElasticsearchGetDocument(
+  config: ElasticsearchConfig,
+  id: string,
+): Promise<OperationResult> {
+  if (id === '') return { success: true, data: { found: false } };
+  const res = await esRequest<ElasticsearchSearchResponse>(config, '/_search', { query: { ids: { values: [id] } }, size: 1 });
+  if (res.error) return res.error;
+  const hit = res.json?.hits?.hits?.[0];
+  if (!hit) return { success: true, data: { found: false } };
+  return { success: true, data: { found: true, id: String(hit._id ?? id), data: (hit._source ?? {}) as Record<string, unknown> } };
+}

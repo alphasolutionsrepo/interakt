@@ -35,7 +35,7 @@ const PUBLIC_TOKEN = 'tok';
 const experiences = vi.hoisted(() => ({
   on: false,
   ai: { id: 'ai1', name: 'A', slug: 'x', accessToken: 'tok', isActive: true, isBuiltIn: false, accessConfig: {}, personaConfig: {} },
-  search: { id: 'se1', name: 'S', slug: 'x', accessToken: 'tok', isActive: true, isBuiltIn: false, allowedOrigins: [], aiConfig: { enabled: true, summary: { enabled: true } }, indexes: [] },
+  search: { id: 'se1', name: 'S', slug: 'x', accessToken: 'tok', isActive: true, isBuiltIn: false, mcpAccess: 'open', allowedOrigins: [], aiConfig: { enabled: true, summary: { enabled: true } }, indexes: [] },
 }));
 vi.mock('@/features/ai-experience/ai-experience.service', async (original) => {
   const real = await original<typeof import('@/features/ai-experience/ai-experience.service')>();
@@ -314,7 +314,9 @@ describe('every admin API route is gated', () => {
 
     it('answers a caller without a valid credential exactly as with the area on', async () => {
       const wrong: string[] = [];
-      for (const r of publicRoutes) {
+      // The MCP route has no credential to check: it is open to any caller when its experience
+      // allows it, and one that doesn't allow it answers 404 (mcp-endpoint.test.ts)
+      for (const r of publicRoutes.filter((route) => !/^v1\/mcp\//.test(route.route))) {
         for (const headers of [{}, { 'X-Access-Token': 'not-the-token' }, { Authorization: 'Bearer not-the-token' }]) {
           accessStub.session = null;
           featureSwitchesStub.off = new Set();

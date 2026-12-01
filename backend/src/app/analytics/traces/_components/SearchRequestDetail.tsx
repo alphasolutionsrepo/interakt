@@ -28,6 +28,7 @@ function fmt(ms: number): string {
 
 const SOURCE_LABELS: Record<string, string> = {
   api: 'Real traffic',
+  mcp: 'AI app (MCP)',
   admin_test: 'Admin test',
   playground: 'Playground',
 };

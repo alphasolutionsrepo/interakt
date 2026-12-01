@@ -396,6 +396,7 @@ export async function updateSearchExperience(
   if (validated.slug !== undefined) updateData.slug = validated.slug;
   if (validated.description !== undefined) updateData.description = validated.description;
   if (validated.isActive !== undefined) updateData.isActive = validated.isActive;
+  if (validated.mcpAccess !== undefined) updateData.mcpAccess = validated.mcpAccess;
   if (validated.telemetryDetailLevel !== undefined) updateData.telemetryDetailLevel = validated.telemetryDetailLevel;
   if (validated.allowedOrigins !== undefined) updateData.allowedOrigins = validated.allowedOrigins;
   if (validated.rateLimitConfig !== undefined) updateData.rateLimitConfig = validated.rateLimitConfig;

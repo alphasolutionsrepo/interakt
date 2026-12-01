@@ -1,10 +1,6 @@
 // src/features/data-source/external-search/engines/azure-ai-search.ts
 
-import { EXTERNAL_REQUEST_TIMEOUT_MS } from '../external-search.types';
-
-import { bodyExcerpt, readResponseBody } from './response-body';
-
-import { connectFailure, fetchOnSameServer } from '@/shared/http/same-server-fetch';
+import { callEngine } from './response-body';
 
 /** Outcome of one engine call: data on success, a readable error otherwise. */
 /** status: the HTTP status of a failed call, when the engine answered */
@@ -26,6 +22,8 @@ interface AzureVectorQuery {
 }
 
 interface AzureSearchInput {
+  /** The index's key field (from discovery): a hit's id is its value. Without it, a field named id or key. */
+  keyField?: string;
   query: string;
   maxResults: number;
   includeHighlights?: boolean;
@@ -53,10 +51,28 @@ interface AzureSearchDocument {
   [key: string]: unknown;
 }
 
+/**
+ * One request to an Azure AI Search index URL, with normalized error handling.
+ * Returns `{ json }` on success or `{ error }` on failure — never both.
+ */
+async function azureRequest(
+  config: AzureConfig,
+  url: string,
+  init: { method: 'GET' | 'POST'; body?: string },
+): Promise<{ json?: unknown; error?: OperationResult }> {
+  return callEngine(
+    'Azure AI Search',
+    url,
+    { method: init.method, headers: { 'Content-Type': 'application/json', 'api-key': config.apiKey }, ...(init.body && { body: init.body }) },
+    (json) => (json as { error?: { message?: string } } | undefined)?.error?.message,
+  );
+}
+
 export async function callAzureAISearch(
   config: AzureConfig,
   input: AzureSearchInput,
 ): Promise<OperationResult> {
+  const keyField = input.keyField;
   const endpoint = config.endpoint.replace(/\/$/, '');
   const url = `${endpoint}/indexes/${config.indexName}/docs/search?api-version=${AZURE_API_VERSION}`;
 
@@ -83,8 +99,11 @@ export async function callAzureAISearch(
     body.facets = input.facets.map((f) => `${f.field},count:${f.size}`);
   }
 
+  // A narrowed response still carries the key field: it is every hit's id (stripped again below
+  // unless the caller asked for it)
+  const addedKey = !!keyField && !!input.selectFields?.length && !input.selectFields.includes(keyField);
   if (input.selectFields?.length) {
-    body.select = input.selectFields.join(',');
+    body.select = (addedKey ? [...input.selectFields, keyField] : input.selectFields).join(',');
   }
 
   if (input.includeHighlights && input.highlightFields) {
@@ -111,46 +130,9 @@ export async function callAzureAISearch(
     ];
   }
 
-  let response: Response;
-  try {
-    response = await fetchOnSameServer(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'api-key': config.apiKey,
-      },
-      body: JSON.stringify(body),
-      // Covers reading the body too: the signal aborts the response stream.
-      signal: AbortSignal.timeout(EXTERNAL_REQUEST_TIMEOUT_MS),
-    });
-  } catch (err) {
-    return {
-      success: false,
-      error: connectFailure('Azure AI Search', err),
-    };
-  }
-
-  if (!response.ok) {
-    const { text, json } = await readResponseBody(response).catch(() => ({ text: '', json: undefined }));
-    const reason = (json as { error?: { message?: string } } | undefined)?.error?.message;
-    return {
-      success: false,
-      error: `Azure AI Search returned HTTP ${response.status}${reason ? `: ${reason}` : bodyExcerpt(text)}`,
-      status: response.status,
-    };
-  }
-
-  let answer: Awaited<ReturnType<typeof readResponseBody>>;
-  try {
-    answer = await readResponseBody(response);
-  } catch (err) {
-    // The timeout covers the body too: one that stalls is explained like one that never came
-    return { success: false, error: `Network error reading the Azure AI Search answer: ${(err as Error).message}` };
-  }
-  if (answer.json === undefined) {
-    return { success: false, error: `Azure AI Search returned a non-JSON response (HTTP ${response.status})${bodyExcerpt(answer.text)}` };
-  }
-  const json = answer.json as {
+  const called = await azureRequest(config, url, { method: 'POST', body: JSON.stringify(body) });
+  if (called.error) return called.error;
+  const json = called.json as {
     '@odata.count'?: number;
     '@search.facets'?: Record<string, Array<{ value: unknown; count?: number }>>;
     value: AzureSearchDocument[];
@@ -163,10 +145,12 @@ export async function callAzureAISearch(
     data: {
       results: docs.map((doc) => {
         const { '@search.score': score, '@search.highlights': highlights, ...fields } = doc;
-        // Use the first string-valued field named 'id', 'key', or fall back to index position
+        // The index's key field, so a hit's id is the key a document is fetched by; a schema discovered
+        // before keys were recorded falls back to a field named id or key
         const id = String(
-          fields.id ?? fields.key ?? fields.Id ?? fields.Key ?? '',
+          (keyField ? fields[keyField] : undefined) ?? fields.id ?? fields.key ?? fields.Id ?? fields.Key ?? '',
         );
+        if (addedKey && keyField) delete fields[keyField];
         return { id, score: (score as number) ?? 0, data: fields, highlights };
       }),
       totalCount: json['@odata.count'] ?? docs.length,
@@ -184,4 +168,63 @@ export async function callAzureAISearch(
         : {}),
     },
   };
+}
+
+/**
+ * Key fields by index. An index's key never changes, so a name that was read is kept; an index whose
+ * definition could not be read (a key that may only query) is not asked again for a few minutes.
+ */
+const keyFields = new Map<string, { name?: string; retryAt: number }>();
+const KEY_FIELD_RETRY_MS = 5 * 60_000;
+
+/** Forget the key fields read so far (tests). */
+export function forgetAzureKeyFields(): void {
+  keyFields.clear();
+}
+
+/**
+ * The name of the index's key field, read from the index definition (GET /indexes/{name}), for a
+ * schema saved before discovery recorded it. undefined when it can't be read.
+ */
+export async function readAzureKeyField(config: AzureConfig): Promise<string | undefined> {
+  const endpoint = config.endpoint.replace(/\/$/, '');
+  const cacheKey = `${endpoint}/${config.indexName}`;
+  const known = keyFields.get(cacheKey);
+  if (known && (known.name || known.retryAt > Date.now())) return known.name;
+  const called = await azureRequest(config, `${endpoint}/indexes/${config.indexName}?api-version=${AZURE_API_VERSION}`, { method: 'GET' }).catch(() => undefined);
+  const fields = (called?.json as { fields?: Array<{ name?: string; key?: boolean }> } | undefined)?.fields;
+  const name = Array.isArray(fields) ? fields.find((f) => f?.key === true)?.name : undefined;
+  keyFields.set(cacheKey, { name, retryAt: Date.now() + KEY_FIELD_RETRY_MS });
+  return name;
+}
+
+/**
+ * Lookup Document's 404, checked against the service on 30 Nov 2026: a missing document is a 404
+ * with an empty body; a missing index is a 404 whose message names it ("The index 'x' for service
+ * 'y' was not found."). Only a "not found" message naming the configured index in quotes is the
+ * source failing; a key that merely contains the word "index" is a missing document.
+ */
+const namesConfiguredIndex = (message: string, indexName: string) => /not found/i.test(message) && message.includes(`'${indexName}'`);
+
+/** Azure's words for a document key that can't be one ("Invalid document key: ..."), not for the caller's API key */
+const isInvalidDocumentKey = (message: string) => /invalid|malformed|can only contain/i.test(message) && /(?<!api[- ])\bkey\b/i.test(message);
+
+/**
+ * GET {endpoint}/indexes/{indexName}/docs('{key}'): the document with that key.
+ * Normalized to { found: false } when the index has no such document.
+ */
+export async function callAzureGetDocument(
+  config: AzureConfig,
+  key: string,
+): Promise<OperationResult> {
+  const endpoint = config.endpoint.replace(/\/$/, '');
+  // A quote in a key is doubled inside the quoted literal
+  const url = `${endpoint}/indexes/${config.indexName}/docs('${encodeURIComponent(key.replace(/'/g, "''"))}')?api-version=${AZURE_API_VERSION}`;
+  const called = await azureRequest(config, url, { method: 'GET' });
+  // A missing document (404 that doesn't name the index), and a key Azure says is malformed (400 naming the key), are keys no document has;
+  // any other refusal (a wrong API key, a bad request) is the source failing
+  if ((called.error?.status === 404 && !namesConfiguredIndex(called.error.error ?? '', config.indexName)) || (called.error?.status === 400 && isInvalidDocumentKey(called.error.error ?? ''))) return { success: true, data: { found: false } };
+  if (called.error) return called.error;
+  const { '@odata.context': _context, ...fields } = called.json as Record<string, unknown>;
+  return { success: true, data: { found: true, id: key, data: fields } };
 }

@@ -28,6 +28,7 @@ import type {
 } from './search-experience.types';
 
 import type { DataSourceField, DataSourceSchema } from '@/db/schema/data-sources.schema';
+import type { AnalyticsSource } from '@/features/analytics/analytics.types';
 import * as dataSourceService from '@/features/data-source/data-source.service';
 import * as searchService from '@/features/search/search.service';
 import type { FacetResult, FacetType, SearchHit, SearchRequest, SearchResponse, SortClause } from '@/features/search/search.types';
@@ -45,8 +46,8 @@ const logger = createLogger('experience-search');
 // ============================================================================
 
 export interface ExperienceSearchOptions {
-  /** Analytics source: 'api' for real traffic, 'admin_test' for the admin playground */
-  source: 'api' | 'playground' | 'admin_test';
+  /** Analytics source: 'api' for real traffic, 'mcp' for an AI app, 'admin_test' for the admin playground */
+  source: AnalyticsSource;
   /** Highlight matches even when the experience doesn't enable highlighting */
   includeHighlights?: boolean;
   /**
@@ -54,6 +55,8 @@ export interface ExperienceSearchOptions {
    * fields the index keeps out of responses. Every other caller gets the shown fields only.
    */
   signedInAdmin?: boolean;
+  /** The AI app a search comes from (MCP), as it names itself; recorded on the search's trace */
+  mcpClientName?: string;
 }
 
 /** Which source a merged hit came from. */
@@ -121,6 +124,7 @@ async function runExperienceSearch(
         [ATTR.EXPERIENCE_TYPE]: 'search',
         [ATTR.EXPERIENCE_SLUG]: experience.slug,
         [ATTR.ANALYTICS_SOURCE]: options.source,
+        ...(options.mcpClientName && { [ATTR.MCP_CLIENT_NAME]: options.mcpClientName }),
         // What the visitor typed is content: recorded only at 'full'.
         ...(shouldLogContent(experience.id) && { [ATTR.SEARCH_QUERY]: publicRequest.query }),
       },

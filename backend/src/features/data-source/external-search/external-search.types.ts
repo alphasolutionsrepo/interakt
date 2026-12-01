@@ -77,6 +77,8 @@ export interface ExternalSearchHit {
   score: number;
   source: Record<string, unknown>;
   highlights?: Record<string, string[]>;
+  /** false when the id is only a stand-in (such as the hit's position) that no document is fetched by */
+  fetchable?: false;
 }
 
 export interface ExternalFacet {
@@ -113,6 +115,11 @@ export interface ExternalConnectorCapabilities {
    * a field of the document (Elasticsearch's `_id`). Find Record looks an id up there too.
    */
   documentIdField?: string;
+  /**
+   * The field whose value is the id this connector gives a hit (Sitecore's item `id`). Fetching a
+   * document by that id tries this field first, whatever field the schema marks as the id.
+   */
+  hitIdField?: string;
 }
 
 export interface ExternalSearchConnector {
@@ -132,4 +139,13 @@ export interface ExternalSearchConnector {
     request: ExternalSearchRequest,
     fields?: DataSourceField[],
   ): Promise<ExternalSearchResult>;
+
+  /**
+   * Fetch one document by the id its hits carry, or null when the index has none. Left out
+   * by an engine with no get-by-id: callers then find it by an id filter instead
+   * (external-document.ts), so a new connector needs nothing more to be fetchable.
+   *
+   * @throws Error with a readable message when the engine call fails
+   */
+  getDocument?(connection: ExternalConnection, id: string): Promise<ExternalSearchHit | null>;
 }
