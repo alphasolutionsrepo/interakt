@@ -11,6 +11,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const pg = vi.hoisted(() => ({
   work: new Map<string, (jobs: unknown[]) => Promise<unknown>>(),
+  schedules: new Map<string, { cron: string; timezone?: string }>(),
   queues: new Map<string, unknown>(),
 }));
 
@@ -23,7 +24,7 @@ vi.mock('pg-boss', () => ({
     async work(name: string, _options: unknown, handler: (jobs: unknown[]) => Promise<unknown>) { pg.work.set(name, handler); }
     getQueue = vi.fn(async () => null);
     getSchedules = vi.fn(async () => []);
-    schedule = vi.fn();
+    schedule = vi.fn(async (name: string, cron: string, _data: unknown, options: { tz?: string }) => { pg.schedules.set(name, { cron, timezone: options?.tz }); });
     stop = vi.fn();
   },
 }));
@@ -42,10 +43,17 @@ beforeEach(() => {
   vi.resetModules();
   pg.work.clear();
   pg.queues.clear();
+  pg.schedules.clear();
   db.delete.mockReset();
 });
 
 describe('the oauth-cleanup job in the jobs engine', () => {
+  it('is scheduled hourly, at a quarter past, when the engine first starts', async () => {
+    const { ensureJobsStarted } = await import('./jobs.boot');
+    await ensureJobsStarted();
+    expect(pg.schedules.get('oauth-cleanup')).toMatchObject({ cron: '15 * * * *' });
+  });
+
   it('is registered with no retries, and a database failure rejects out of the registered worker (pg-boss records the run as failed)', async () => {
     const { ensureJobsStarted } = await import('./jobs.boot');
     await ensureJobsStarted();

@@ -19,6 +19,7 @@ import { checkAccess, SIGNED_IN } from '@/features/access/route-guard';
 import { can, type UserAccess } from '@/features/access/user-access';
 import { assertCanManageUser } from '@/features/access/user-access.service';
 import { apiResponse } from '@/shared/api/response';
+import { NotFoundError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('ai-app-connections');
@@ -30,7 +31,8 @@ async function mayManage(access: UserAccess, userId: string): Promise<boolean> {
     await assertCanManageUser(access, userId);
     return true;
   } catch (error) {
-    if (error instanceof AccessDeniedError) return false;
+    // A person who is gone (deleted since the list was read) is not one to show or act on
+    if (error instanceof AccessDeniedError || error instanceof NotFoundError) return false;
     throw error;
   }
 }

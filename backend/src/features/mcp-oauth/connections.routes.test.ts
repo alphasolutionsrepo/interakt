@@ -23,17 +23,18 @@ import { ADMIN_ROLE_ID, VIEWER_DEFAULT_PERMISSIONS } from '@/features/access/per
 import { writeUserChanges } from '@/features/access/user-access.service';
 import { deleteUser } from '@/features/auth/auth.repository';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
+import { NotFoundError } from '@/shared/errors/app-error';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import type { LogLine } from '@/shared/test/log-recorder';
 import { hashPassword } from '@/shared/utils/auth-utils';
 
 const logs = vi.hoisted(() => [] as LogLine[]);
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
-const hooks = vi.hoisted(() => ({ manageFails: false }));
+const hooks = vi.hoisted(() => ({ manageFails: false, gone: new Set<string>() }));
 // The real rule, except that it can be made to fail the way a database does
 vi.mock('@/features/access/user-access.service', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/features/access/user-access.service')>();
-  return { ...actual, assertCanManageUser: (...args: Parameters<typeof actual.assertCanManageUser>) => (hooks.manageFails ? Promise.reject(new Error('database went away')) : actual.assertCanManageUser(...args)) };
+  return { ...actual, assertCanManageUser: (...args: Parameters<typeof actual.assertCanManageUser>) => (hooks.manageFails ? Promise.reject(new Error('database went away')) : hooks.gone.has(args[1]) ? Promise.reject(new NotFoundError('User not found')) : actual.assertCanManageUser(...args)) };
 });
 
 let testDb: AppTestDb;
@@ -78,6 +79,7 @@ beforeEach(async () => {
   await setFeatureSwitches({ 'ai-apps-admin': true });
   as(null);
   hooks.manageFails = false;
+  hooks.gone.clear();
   logs.length = 0;
 });
 
@@ -154,7 +156,7 @@ describe('what the list shows', () => {
     const me = await makeUser(VIEWER);
     const working = await seedConnection(me, 'client-a');
     const lapsed = await seedConnection(me, 'client-b');
-    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(oauthRecords.grantId, lapsed));
+    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000), createdAt: new Date(Date.now() - 2 * 86_400_000) }).where(eq(oauthRecords.grantId, lapsed));
     await testDb.db.update(oauthRecords).set({ createdAt: new Date(Date.now() - 2 * 86_400_000) }).where(eq(oauthRecords.id, lapsed));
     as(me);
     expect((await list()).body.data!.map((c) => c.id)).toEqual([working]);
@@ -193,6 +195,19 @@ describe('what the list shows', () => {
     expect((await list('?scope=all')).status).toBe(500);
     expect((await remove(grant)).status).toBe(500);
     expect(await tokensOf(grant)).toBe(2);
+  });
+
+  it('skips the connections of a person who is gone (deleted since the list was read) instead of failing the whole list', async () => {
+    const admin = await makeUser(ADMIN_ROLE_ID);
+    const here = await makeUser(VIEWER);
+    const vanishing = await makeUser(VIEWER);
+    await seedConnection(here);
+    await seedConnection(vanishing);
+    as(admin);
+    hooks.gone.add(vanishing);
+    const { status, body } = await list('?scope=all');
+    expect(status).toBe(200);
+    expect(body.data!.map((c) => c.userId)).toEqual([here]);
   });
 
   it('logs who disconnected whose app, for the record', async () => {

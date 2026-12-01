@@ -31,9 +31,10 @@ export const OAUTH_PATHS = {
    * Where the provider sends the browser: decides the step and goes on (a redirect). The provider
    * scopes its interaction cookie to this path, so the consent page and its post sit under it.
    */
-  interaction: (uid: string) => `/oauth/interaction/${uid}`,
-  consent: (uid: string) => `/oauth/interaction/${uid}/consent`,
-  decision: (uid: string) => `/oauth/interaction/${uid}/decision`,
+  // The id is encoded wherever it goes into an address (interaction ids are checked first: isInteractionUid)
+  interaction: (uid: string) => `/oauth/interaction/${encodeURIComponent(uid)}`,
+  consent: (uid: string) => `/oauth/interaction/${encodeURIComponent(uid)}/consent`,
+  decision: (uid: string) => `/oauth/interaction/${encodeURIComponent(uid)}/decision`,
 } as const;
 
 export const TTL_SECONDS = {
@@ -68,6 +69,15 @@ export const ALLOWED_REDIRECT_URLS: ReadonlySet<string> = new Set([
 ]);
 /** ChatGPT's per-connector callback: https://chatgpt.com/connector/oauth/<callback id>, one path segment of this alphabet */
 export const CHATGPT_CONNECTOR_CALLBACK = /^\/connector\/oauth\/[A-Za-z0-9_-]{1,128}$/;
+/**
+ * Names a self-registered app may not take, after look-alike letters are mapped (register-guard.ts
+ * imitatesKnownApp): the apps people trust and Interakt itself. The consent screen shows the name
+ * the app gave, so a name like these would borrow trust the app has not earned.
+ */
+export const RESERVED_APP_NAMES: readonly string[] = ['claude', 'anthropic', 'chatgpt', 'openai', 'interakt'];
+/** What an app that gave no name is called */
+export const NEUTRAL_APP_NAME = 'An app that did not give a name';
+
 /** Claude Code and other desktop apps listen on the loopback address, on any port */
 export const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 

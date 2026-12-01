@@ -25,7 +25,7 @@ For now one thing, and it only reads: **Overview** lists the search indexes, sea
 - **Claude (claude.ai and Claude Desktop)**: a connector is added for the whole organization by an organization Owner: Settings, Connectors, Add custom connector, and paste the admin address. Each person then connects it for themselves and signs in to Interakt.
 - **ChatGPT Business**: turn on developer mode, add an MCP server with the admin address, choose OAuth, and sign in when asked. An Admin of the workspace does this for the workspace.
 
-When the app asks you to sign in, Interakt opens in your browser. If you are not signed in to Interakt, you sign in first. You then see the name of the app, what it may do and how long it stays connected (until you disconnect it, you stop using it for 30 days, or a year has passed), and choose **Allow** or **Cancel**. An app that registered itself, rather than one Interakt knows, is marked **Not verified**: continue only if you started the connection yourself.
+When the app asks you to sign in, Interakt opens in your browser. If you are not signed in to Interakt, you sign in first. You then see the name of the app, what it may do and how long it stays connected (until you disconnect it, you stop using it for 30 days, or a year has passed), and choose **Allow** or **Cancel**. An app that registered itself, rather than one Interakt knows, is marked **Not verified** and the screen says where it will send you (for example `chatgpt.com/connector/oauth/...`): continue only if you started the connection yourself, just now, from your own AI app. An app can't register under the name of Claude, ChatGPT, OpenAI, Anthropic or Interakt.
 
 ## See and disconnect connected apps
 

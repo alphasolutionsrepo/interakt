@@ -117,6 +117,20 @@ describe('rateLimiter.peek', () => {
   });
 });
 
+describe('rateLimiter.peek after the window', () => {
+  afterEach(() => vi.useRealTimers());
+
+  it('has all of the allowance back once the window has passed, and reports nothing to wait for', () => {
+    vi.useFakeTimers();
+    rateLimiter.clear();
+    rateLimiter.check('w', 2, 1000);
+    rateLimiter.check('w', 2, 1000);
+    expect(rateLimiter.peek('w', 2, 1000).remaining).toBe(0);
+    vi.advanceTimersByTime(1001);
+    expect(rateLimiter.peek('w', 2, 1000)).toEqual({ remaining: 2 });
+  });
+});
+
 describe('withRateLimit', () => {
   beforeEach(() => rateLimiter.clear());
 

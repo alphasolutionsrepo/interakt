@@ -12,7 +12,7 @@ import 'server-only';
 import { and, eq, inArray, max, sql } from 'drizzle-orm';
 
 import { grantHasLiveToken, PostgresOAuthAdapter } from './oauth-adapter';
-import { ALLOWED_METADATA_CLIENTS, ALLOWED_METADATA_CLIENT_IDS } from './oauth-config';
+import { ALLOWED_METADATA_CLIENTS, ALLOWED_METADATA_CLIENT_IDS, NEUTRAL_APP_NAME } from './oauth-config';
 
 import { db, type DbHandle } from '@/db/index';
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
@@ -83,7 +83,7 @@ export async function listConnections(filter: { userId?: string } = {}): Promise
       userEmail: owner.email,
       userName: [owner.firstName, owner.lastName].filter(Boolean).join(' ') || null,
       // An app Interakt knows is named by the allow-list; one that registered itself by the name it gave
-      appName: ALLOWED_METADATA_CLIENTS[p.clientId] ?? names.get(p.clientId) ?? p.clientId,
+      appName: ALLOWED_METADATA_CLIENTS[p.clientId] ?? names.get(p.clientId) ?? NEUTRAL_APP_NAME,
       verified: ALLOWED_METADATA_CLIENT_IDS.has(p.clientId),
       scopes,
       connectedAt: iso(p.iat) ?? grant.createdAt.toISOString(),

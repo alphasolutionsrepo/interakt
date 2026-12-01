@@ -163,12 +163,26 @@ describe('PostgresOAuthAdapter', () => {
     await new PostgresOAuthAdapter('AccessToken').upsert('t-a', { jti: 't-a', grantId: 'old-live-access' }, 3600);
     await new PostgresOAuthAdapter('RefreshToken').upsert('t-r', { jti: 't-r', grantId: 'old-live-refresh' }, 3600);
     await new PostgresOAuthAdapter('RefreshToken').upsert('t-l', { jti: 't-l', grantId: 'old-lapsed-token' }, 3600);
-    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(oauthRecords.id, hashOAuthId('t-l')));
+    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000), createdAt: new Date(Date.now() - 2 * 86_400_000) }).where(eq(oauthRecords.id, hashOAuthId('t-l')));
     await testDb.db.update(oauthRecords).set({ createdAt: new Date(Date.now() - 2 * 86_400_000) }).where(and(eq(oauthRecords.kind, 'Grant'), inArray(oauthRecords.id, ['old-no-token', 'old-live-access', 'old-live-refresh', 'old-lapsed-token'])));
 
     await deleteExpiredOAuthRecords();
 
     const left = (await testDb.db.select({ id: oauthRecords.id }).from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'))).map((r) => r.id).sort();
     expect(left).toEqual(['fresh-no-token', 'old-live-access', 'old-live-refresh']);
+  });
+
+  it('does not take a grant that is being used right now: its refresh token has just lapsed but was made within the grace period (a refresh in flight)', async () => {
+    await new PostgresOAuthAdapter('Grant').upsert('in-use', { jti: 'in-use', accountId: 'u', clientId: 'c' }, 3600);
+    await new PostgresOAuthAdapter('RefreshToken').upsert('just-lapsed', { jti: 'just-lapsed', grantId: 'in-use' }, 3600);
+    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 60_000), createdAt: new Date(Date.now() - 120_000) }).where(eq(oauthRecords.id, hashOAuthId('just-lapsed')));
+    await testDb.db.update(oauthRecords).set({ createdAt: new Date(Date.now() - 2 * 86_400_000) }).where(eq(oauthRecords.id, 'in-use'));
+    await deleteExpiredOAuthRecords();
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.id, 'in-use'))).toHaveLength(1);
+    // Once the token is old too, the grant is idle and goes
+    await new PostgresOAuthAdapter('RefreshToken').upsert('just-lapsed', { jti: 'just-lapsed', grantId: 'in-use' }, 3600);
+    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 60_000), createdAt: new Date(Date.now() - 3 * 86_400_000) }).where(eq(oauthRecords.id, hashOAuthId('just-lapsed')));
+    await deleteExpiredOAuthRecords();
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.id, 'in-use'))).toHaveLength(0);
   });
 });

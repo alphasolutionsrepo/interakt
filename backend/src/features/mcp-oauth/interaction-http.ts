@@ -8,6 +8,7 @@
 
 import { problemFor, type Person } from './interaction-flow';
 import { OAUTH_PATHS } from './oauth-config';
+import { isInteractionUid } from './oauth-paths';
 import { oauthRoute } from './oauth-route';
 
 import { auth } from '@/features/auth/auth.api.handlers';
@@ -37,6 +38,8 @@ type InteractionContext = { params: Promise<{ uid: string }> };
 export function interactionRoute(handler: (request: Request, uid: string, person: Person) => Promise<Response>) {
   return oauthRoute(async (request: Request, { params }: InteractionContext): Promise<Response> => {
     const { uid } = await params;
+    // A crafted id never reaches an address: it gets the page that says the sign-in has expired
+    if (!isInteractionUid(uid)) return redirectTo(`${OAUTH_PATHS.consent('invalid')}?problem=expired`);
     try {
       const person = await interactionUserOrLogin(uid);
       if (person instanceof Response) return person;

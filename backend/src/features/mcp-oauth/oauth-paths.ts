@@ -31,3 +31,9 @@ export function isBrowserStep(pathname: string): boolean {
 
 /** Whether a path is an AI app sign-in address (for the plain page shell): the pages and routes under /oauth */
 export const isOAuthPagePath = (pathname: string): boolean => pathname.startsWith('/oauth/');
+
+/**
+ * An interaction id as the provider makes them (nanoid over the URL-safe alphabet). It comes from
+ * the address and goes into redirect targets, so anything else is refused before it is used.
+ */
+export const isInteractionUid = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(value);

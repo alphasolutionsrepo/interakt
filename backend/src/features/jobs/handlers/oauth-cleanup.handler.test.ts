@@ -1,7 +1,7 @@
 // src/features/jobs/handlers/oauth-cleanup.handler.test.ts
 
 import { eq } from 'drizzle-orm';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { oauthCleanupWorker } from './oauth-cleanup.handler';
 
@@ -16,6 +16,8 @@ vi.mock('@/features/feature-switches/feature-switches.service', async () => (awa
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; } }));
 
 beforeAll(async () => { testDb = await createAppTestDb(); }, 60_000);
+// Each test starts from an empty table: what a run removes is counted exactly
+beforeEach(async () => { await testDb.db.delete(oauthRecords); });
 afterAll(async () => { await testDb.close(); });
 
 describe('the oauth-cleanup job', () => {
@@ -76,7 +78,7 @@ describe('the oauth-cleanup job', () => {
       { kind: 'Client', id: 'just-registered', payload: { client_id: 'just-registered' }, createdAt: new Date(Date.now() - 20 * 60_000) },
     ]);
     const result = await oauthCleanupWorker();
-    expect(result.removed).toBeGreaterThanOrEqual(1);
+    expect(result).toEqual({ removed: 1 });
     const left = (await testDb.db.select({ id: oauthRecords.id }).from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).map((r) => r.id);
     expect(left).toContain('just-registered');
     expect(left).not.toContain('never-allowed');

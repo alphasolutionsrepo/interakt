@@ -16,7 +16,7 @@ import 'server-only';
 import { consentCsrfToken, isValidConsentCsrf } from './consent-csrf';
 import { capturingResponse, toNodeRequest } from './node-bridge';
 import { markOAuthClientUsed } from './oauth-adapter';
-import { ALLOWED_METADATA_CLIENT_IDS, ALLOWED_METADATA_CLIENTS, OAUTH_PATHS, SCOPE_TEXT } from './oauth-config';
+import { ALLOWED_METADATA_CLIENT_IDS, ALLOWED_METADATA_CLIENTS, NEUTRAL_APP_NAME, OAUTH_PATHS, SCOPE_TEXT } from './oauth-config';
 import { OAuthSetupError } from './oauth-keys';
 import { getOAuthProvider } from './oauth-provider';
 
@@ -34,6 +34,8 @@ export type ConsentView = {
   verified: boolean;
   email?: string | null;
   scopes: Array<{ id: string; text: string }>;
+  /** For an app that registered itself: where it will send the person after they allow it (host and path), so a borrowed name can't hide it */
+  destination: string | null;
   /** Whether the app may refresh its tokens (decides which lifetime the screen states) */
   refreshes: boolean;
   csrf: string;
@@ -96,6 +98,16 @@ const finish = async ({ provider, req, res }: Opened, result: Parameters<Opened[
 
 const refuse = (opened: Opened, error: string, description: string) => finish(opened, { error, error_description: description });
 
+/** The host and path of the address an app sends the person to (no query, which can carry anything) */
+function destinationOf(redirectUri: string): string | null {
+  try {
+    const url = new URL(redirectUri);
+    return `${url.host}${url.pathname}`;
+  } catch {
+    return null;
+  }
+}
+
 /** What the consent screen shows: the app, what it may do, and the CSRF token its form carries */
 async function consentView(opened: Opened, uid: string, person: Person): Promise<ConsentView> {
   const { provider, details } = opened;
@@ -108,8 +120,9 @@ async function consentView(opened: Opened, uid: string, person: Person): Promise
   const ids = missingIds.length ? missingIds : wanted(String(details.params.scope ?? '').split(' '));
   return {
     uid,
-    appName: ALLOWED_METADATA_CLIENTS[clientId] ?? (client?.clientName || clientId),
+    appName: ALLOWED_METADATA_CLIENTS[clientId] ?? (client?.clientName || NEUTRAL_APP_NAME),
     verified: ALLOWED_METADATA_CLIENT_IDS.has(clientId),
+    destination: ALLOWED_METADATA_CLIENT_IDS.has(clientId) ? null : destinationOf(String(details.params.redirect_uri ?? '')),
     email: person.email,
     scopes: ids.map((id) => ({ id, text: SCOPE_TEXT[id] ?? id })),
     refreshes: client?.grantTypeAllowed('refresh_token') ?? false,
@@ -168,6 +181,8 @@ export async function answerConsent(request: Request, uid: string, person: Perso
   if (answer.action !== 'allow') return refuse(opened, 'access_denied', 'The user said no');
 
   const missing = details.prompt.details as { missingOIDCScope?: string[]; missingOIDCClaims?: string[]; missingResourceScopes?: Record<string, string[]> };
+  // What an existing grant was before this consent adds to it, to put back if the interaction can't finish
+  const before = details.grantId ? await provider.Grant.find(details.grantId) : undefined;
   const grant = details.grantId
     ? await provider.Grant.find(details.grantId)
     : new provider.Grant({ accountId: person.userId, clientId: String(details.params.client_id) });
@@ -188,7 +203,8 @@ export async function answerConsent(request: Request, uid: string, person: Perso
     return await finish(opened, { consent: details.grantId ? {} : { grantId } }, true);
   } catch (error) {
     // A new grant that the interaction never took would be listed as a connected app that was never finished
-    if (!details.grantId) await grant.destroy().catch((cause) => logger.error('Could not remove a grant that was not finished', cause instanceof Error ? cause : new Error(String(cause)), { grantId }));
+    if (details.grantId) await before?.save().catch((cause) => logger.error('Could not put a grant back as it was', cause instanceof Error ? cause : new Error(String(cause)), { grantId }));
+    else await grant.destroy().catch((cause) => logger.error('Could not remove a grant that was not finished', cause instanceof Error ? cause : new Error(String(cause)), { grantId }));
     throw error;
   }
 }

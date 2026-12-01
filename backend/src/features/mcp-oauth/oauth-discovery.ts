@@ -22,5 +22,7 @@ export async function discoveryDocument(request: Request): Promise<Response> {
   const document = (await answer.json()) as Record<string, unknown>;
   const headers = new Headers(answer.headers);
   headers.delete('content-length');
+  // Never cached, whatever the provider says: switching the feature off must take effect at once
+  headers.set('Cache-Control', 'no-store');
   return Response.json({ ...document, scopes_supported: [ADMIN_SCOPE, OFFLINE_SCOPE] }, { status: answer.status, headers });
 }

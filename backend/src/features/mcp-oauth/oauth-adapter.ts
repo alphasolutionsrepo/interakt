@@ -148,6 +148,20 @@ export const grantHasLiveToken = (now: Date) => {
   )));
 };
 
+/**
+ * Whether a grant (the row being looked at) had an access or refresh token made within the grace
+ * period, or has a live one: it is in use, or was a moment ago (a refresh in flight has just
+ * replaced the token that lapsed). Used by the cleanup, which must not take a grant that is being used.
+ */
+const grantInUse = (now: Date) => {
+  const tokens = alias(oauthRecords, 'grant_recent_tokens');
+  return exists(db.select({ one: sql`1` }).from(tokens).where(and(
+    eq(tokens.grantId, oauthRecords.id),
+    inArray(tokens.kind, ['AccessToken', 'RefreshToken']),
+    or(isNull(tokens.expiresAt), gt(tokens.expiresAt, now), gt(tokens.createdAt, new Date(now.getTime() - GRANT_GRACE_MS))),
+  )));
+};
+
 /** A grant is given this long before it must have a token (the code, and the app's token call, come within a minute) */
 const GRANT_GRACE_MS = 24 * 3_600_000;
 
@@ -165,6 +179,11 @@ export async function markOAuthClientUsed(clientId: string): Promise<void> {
  * (see grantHasLiveToken). Returns how many records went.
  */
 export async function deleteExpiredOAuthRecords(now = new Date()): Promise<number> {
+  // Idle grants first, while the tokens that just lapsed are still there to show a grant was in use a moment ago
+  const idle = await db
+    .delete(oauthRecords)
+    .where(and(eq(oauthRecords.kind, 'Grant'), lt(oauthRecords.createdAt, new Date(now.getTime() - GRANT_GRACE_MS)), not(grantInUse(now))))
+    .returning({ id: oauthRecords.id });
   const expired = await db.delete(oauthRecords).where(lt(oauthRecords.expiresAt, now)).returning({ id: oauthRecords.id });
   const unused = await db
     .delete(oauthRecords)
@@ -173,11 +192,6 @@ export async function deleteExpiredOAuthRecords(now = new Date()): Promise<numbe
       lt(oauthRecords.createdAt, new Date(now.getTime() - REGISTRATION_LIMITS.unusedClientHours * 3_600_000)),
       not(clientInUse(now)),
     ))
-    .returning({ id: oauthRecords.id });
-  // Grants whose tokens have all lapsed (the app was not used for 30 days): no connection is left, so the consent says so
-  const idle = await db
-    .delete(oauthRecords)
-    .where(and(eq(oauthRecords.kind, 'Grant'), lt(oauthRecords.createdAt, new Date(now.getTime() - GRANT_GRACE_MS)), not(grantHasLiveToken(now))))
     .returning({ id: oauthRecords.id });
   return expired.length + unused.length + idle.length;
 }

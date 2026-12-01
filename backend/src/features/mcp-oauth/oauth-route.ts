@@ -13,7 +13,7 @@ import 'server-only';
 import { PROBLEM_TEXT } from './interaction-flow';
 import { OAUTH_AREA, OAUTH_PATHS, OAUTH_RATE_LIMIT } from './oauth-config';
 import { OAuthSetupError } from './oauth-keys';
-import { isBrowserStep } from './oauth-paths';
+import { isBrowserStep, isInteractionUid } from './oauth-paths';
 
 import { isAreaOn } from '@/features/feature-switches/feature-switches.service';
 import { clientKey, clientLabel, limitFor } from '@/shared/api/client-ip';
@@ -87,7 +87,7 @@ export function oauthRoute<A extends [Request, ...unknown[]]>(handler: (...args:
       if (over) {
         // A person's browser on the interaction steps is sent to the page that explains; the authorize request gets the OAuth error
         const uid = /^\/oauth\/interaction\/([^/]+)/.exec(new URL(args[0].url).pathname)?.[1];
-        return uid
+        return isInteractionUid(uid)
           ? new Response(null, { status: 303, headers: { Location: `${OAUTH_PATHS.consent(uid)}?problem=busy`, ...noStore } })
           : tooManyResponse(args[0], over);
       }

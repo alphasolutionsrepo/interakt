@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { PostgresOAuthAdapter } from './oauth-adapter';
 import { REGISTRATION_LIMITS } from './oauth-config';
-import { checkRegistration, cleanAppName, isAllowedRedirectUri, isRegistrationRequest, isTrustedAiAppAddress, normalizeRegistration, readRegistrationBody } from './register-guard';
+import { checkRegistration, cleanAppName, isAllowedRedirectUri, isRegistrationRequest, imitatesKnownApp, isTrustedAiAppAddress, normalizeRegistration, readRegistrationBody } from './register-guard';
 
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { SHARED_LIMIT_FACTOR } from '@/shared/api/client-ip';
@@ -159,6 +159,36 @@ describe('registration checks', () => {
     expect(isRegistrationRequest(new Request('http://localhost/oauth/register', { method: 'POST' }))).toBe(true);
     expect(isRegistrationRequest(new Request('http://localhost/oauth/register', { method: 'GET' }))).toBe(false);
     expect(isRegistrationRequest(new Request('http://localhost/oauth/register/abc', { method: 'POST' }))).toBe(false);
+  });
+});
+
+describe('names that borrow a trusted app\'s name', () => {
+  it.each(['Claude', 'claude', 'CLAUDE', 'Claude Code', 'My Claude helper', 'Cl4ude', 'C1aude', 'Cl@ude', 'Chat GPT', 'chat-gpt', 'Chat_GPT!', 'ChatGPT', 'ch@tgpt', 'Open AI', 'Open-AI', 'Op3nA1', 'openai.com', 'Anthropic', 'Anthr0pic', 'Interakt', 'Interakt Admin', 'Inter4kt', 'Сlaude', 'сhаtgрt', 'Cláudé', 'ＣＬＡＵＤＥ', 'c l a u d e'])('refuses %s', (name) => {
+    expect(imitatesKnownApp(name)).toBe(true);
+  });
+
+  it.each(['Cursor', 'My App', 'Chat helper', 'Open source notes', 'Clause', 'Claudia', 'Interact', 'Anthem', 'GPT tools', 'Open', 'Notes for Teams'])('lets %s through (not a look-alike)', (name) => {
+    expect(imitatesKnownApp(name)).toBe(false);
+  });
+
+  it('refuses such a name at registration (400 invalid_client_metadata), and accepts an ordinary one or none', async () => {
+    const named = (client_name: unknown) => JSON.stringify({ client_name, redirect_uris: ['http://localhost/callback'] });
+    expect(await checkRegistration(request(), named('Claude'))).toMatchObject({ status: 400, error: 'invalid_client_metadata' });
+    expect(await checkRegistration(request(), named('Ch@t GPT'))).toMatchObject({ status: 400, error: 'invalid_client_metadata' });
+    expect(await checkRegistration(request(), named('My notes app'))).toBeNull();
+    expect(await checkRegistration(request(), JSON.stringify({ redirect_uris: ['http://localhost/callback'] }))).toBeNull();
+  });
+});
+
+describe('the registration cap and the per-address allowance', () => {
+  it('does not use up the address\'s allowance on registrations refused at the total', async () => {
+    await testDb.db.insert(oauthRecords).values(Array.from({ length: REGISTRATION_LIMITS.maxClients }, (_, i) => ({ id: `cap${i}`, kind: 'Client', payload: { client_id: `cap${i}` } })));
+    const ok = body(['http://localhost/callback']);
+    for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests * 2; i++) expect(await checkRegistration(request('198.51.100.70'), ok)).toMatchObject({ status: 503 });
+    await testDb.db.delete(oauthRecords);
+    // The cap has room again, and the address still has all of its allowance
+    for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests; i++) expect(await checkRegistration(request('198.51.100.70'), ok)).toBeNull();
+    expect(await checkRegistration(request('198.51.100.70'), ok)).toMatchObject({ status: 429 });
   });
 });
 

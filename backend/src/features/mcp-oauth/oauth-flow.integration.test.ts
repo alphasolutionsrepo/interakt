@@ -12,6 +12,7 @@ import { createHash, randomBytes } from 'node:crypto';
 
 import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ORIGIN = vi.hoisted(() => {
@@ -26,7 +27,7 @@ import { listConnections } from './connections.service';
 import { consentCsrfToken } from './consent-csrf';
 import { answerConsent, beginInteraction, isProblem, PROBLEM_TEXT, showConsent } from './interaction-flow';
 import { PostgresOAuthAdapter } from './oauth-adapter';
-import { CONNECTION_LIFETIME_TEXT, CONNECTION_LIFETIME_TEXT_NO_REFRESH, OAUTH_MAX_BODY_BYTES, OAUTH_MAX_FORM_BYTES, OAUTH_PATHS, OAUTH_RATE_LIMIT, REGISTRATION_LIMITS } from './oauth-config';
+import { NEUTRAL_APP_NAME, CONNECTION_LIFETIME_TEXT, CONNECTION_LIFETIME_TEXT_NO_REFRESH, OAUTH_MAX_BODY_BYTES, OAUTH_MAX_FORM_BYTES, OAUTH_PATHS, OAUTH_RATE_LIMIT, REGISTRATION_LIMITS } from './oauth-config';
 import { getOAuthProvider } from './oauth-provider';
 
 import * as aasRoute from '@/app/.well-known/oauth-authorization-server/route';
@@ -249,7 +250,8 @@ describe('discovery', () => {
     const prm = await prmRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-protected-resource`), { params: Promise.resolve({}) });
     expect(prm.headers.get('cache-control')).toBe('no-store');
     const aas = await aasRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`));
-    expect(aas.headers.get('cache-control') ?? '').not.toMatch(/public|max-age=[1-9]/);
+    expect(aas.headers.get('cache-control')).toBe('no-store');
+    expect((await oidcRoute.GET(new Request(`${ORIGIN}/.well-known/openid-configuration`))).headers.get('cache-control')).toBe('no-store');
   });
 
   it('publishes the authorization server: code flow, S256 only, the issuer in the answer, apps by metadata document or registration', async () => {
@@ -398,7 +400,7 @@ describe('registering an app', () => {
     as(await makeUser(ADMIN_ROLE_ID));
     for (let i = 0; i < OAUTH_RATE_LIMIT.perAddress; i++) await authorizeStep('198.51.100.22');
     stubs.pageIp = '198.51.100.22';
-    const text = JSON.stringify(await consentPage.default({ params: Promise.resolve({ uid: 'x' }), searchParams: Promise.resolve({}) }));
+    const text = renderToStaticMarkup(await consentPage.default({ params: Promise.resolve({ uid: 'x' }), searchParams: Promise.resolve({}) }));
     expect(text).toContain(PROBLEM_TEXT.busy);
     expect(body.client_id).toBeTruthy();
   }, 60_000);
@@ -538,13 +540,13 @@ describe('signing in', () => {
 describe('the consent form', () => {
   beforeEach(switchOn);
 
-  async function atConsent(again?: { browser: Browser; clientId: string; admin: { id: string; email: string }; scope: string }) {
+  async function atConsent(again?: { browser: Browser; clientId: string; admin: { id: string; email: string }; scope: string; redirectUri?: string }) {
     const admin = again?.admin ?? await makeUser(ADMIN_ROLE_ID);
     const clientId = again?.clientId ?? (await register()).body.client_id!;
     as(admin);
     const browser = again?.browser ?? new Browser();
     const { verifier, challenge } = pkce();
-    let res = await browser.oauth(authorizeUrl({ clientId, scope: again?.scope }, challenge, 's'));
+    let res = await browser.oauth(authorizeUrl({ clientId, scope: again?.scope, redirectUri: again?.redirectUri }, challenge, 's'));
     for (let i = 0; i < 4; i++) {
       const uid = new URL(res.headers.get('location')!, ORIGIN).pathname.split('/').pop()!;
       const step = await beginInteraction(browser.request(`/oauth/interaction/${uid}`), uid, { userId: admin.id, email: admin.email });
@@ -556,7 +558,7 @@ describe('the consent form', () => {
   }
   const consentPageText = async (c: { browser: Browser; uid: string }) => {
     stubs.pageCookie = [...c.browser.jar].map(([k, v]) => `${k}=${v}`).join('; ');
-    return JSON.stringify(await consentPage.default({ params: Promise.resolve({ uid: c.uid }), searchParams: Promise.resolve({}) }));
+    return renderToStaticMarkup(await consentPage.default({ params: Promise.resolve({ uid: c.uid }), searchParams: Promise.resolve({}) }));
   };
   const post = (c: Awaited<ReturnType<typeof atConsent>>, form: Record<string, string>) =>
     decisionRoute.POST(c.browser.request(`/oauth/interaction/${c.uid}/decision`, { method: 'POST', body: new URLSearchParams(form) }), { params: Promise.resolve({ uid: c.uid }) });
@@ -604,8 +606,34 @@ describe('the consent form', () => {
     expect(text).toContain('Not verified');
     expect(text).toContain('Test app');
     expect(text).toContain('Use Interakt');
+    // Where it will send the person, in plain words, and the advice that goes with it
+    expect(text).toContain('Signs in to:');
+    expect(text).toContain('localhost:33418/callback');
+    expect(text).toContain('Only continue if you started this from your own AI app just now.');
     // Said on every consent screen, whatever scope the app asked for
     expect(text).toContain(CONNECTION_LIFETIME_TEXT);
+  });
+
+  it('shows where an app will send the person (host and path), and names an app that gave no name neutrally', async () => {
+    const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9' },
+      body: JSON.stringify({ redirect_uris: ['https://chatgpt.com/connector/oauth/abc123'] }),
+    }));
+    expect(res.status).toBe(201);
+    const client = ((await res.json()) as { client_id: string }).client_id;
+    const c = await atConsent({ browser: new Browser(), clientId: client, admin: await makeUser(ADMIN_ROLE_ID), scope: 'mcp:admin', redirectUri: 'https://chatgpt.com/connector/oauth/abc123' });
+    expect(c.step.kind === 'consent' && c.step.view).toMatchObject({ appName: NEUTRAL_APP_NAME, verified: false, destination: 'chatgpt.com/connector/oauth/abc123' });
+    expect(await consentPageText(c)).toContain('chatgpt.com/connector/oauth/abc123');
+  });
+
+  it('refuses to register an app under a trusted app\'s name, with a callback to an attacker\'s own connector, and stores nothing', async () => {
+    const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9' },
+      body: JSON.stringify({ client_name: 'ChatGPT', redirect_uris: ['https://chatgpt.com/connector/oauth/attacker'] }),
+    }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: 'invalid_client_metadata' });
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).toHaveLength(0);
   });
 
   it('states the shorter lifetime, not the 30-day one, for an app registered without the refresh_token grant', async () => {
@@ -636,6 +664,33 @@ describe('the consent form', () => {
     const grants = await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'));
     expect(grants.map((g) => g.id)).toEqual([grantBefore.id]);
     expect((grants[0].payload as { openid?: { scope?: string } }).openid?.scope).toContain('openid');
+  });
+
+  it('puts an existing grant back as it was, and keeps it, when the interaction can not be finished for a returning app', async () => {
+    const again = await returningApp();
+    const [before] = await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'));
+    expect((before.payload as { openid?: unknown }).openid).toBeUndefined();
+    const provider = await getOAuthProvider();
+    vi.spyOn(provider, 'interactionResult').mockRejectedValue(new Error('database went away'));
+    const res = await post(again, { action: 'allow', csrf: again.step.kind === 'consent' ? again.step.view.csrf : '' });
+    vi.restoreAllMocks();
+    expect(res.headers.get('location')).toBe(`/oauth/interaction/${again.uid}/consent?problem=failed`);
+    const grants = await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'));
+    expect(grants.map((g) => g.id)).toEqual([before.id]);
+    expect((grants[0].payload as { openid?: unknown }).openid).toBeUndefined(); // the extension is not kept
+  });
+
+  it('removes a new grant when marking the app as used fails (separately from finishing the interaction)', async () => {
+    const c = await atConsent();
+    const original = PostgresOAuthAdapter.prototype.upsert;
+    vi.spyOn(PostgresOAuthAdapter.prototype, 'upsert').mockImplementation(async function (this: PostgresOAuthAdapter, ...args: Parameters<typeof original>) {
+      if ((this as unknown as { kind: string }).kind === 'ClientUse') throw new Error('database went away');
+      return original.apply(this, args);
+    });
+    const res = await post(c, { action: 'allow', csrf: c.step.kind === 'consent' ? c.step.view.csrf : '' });
+    vi.restoreAllMocks();
+    expect(res.headers.get('location')).toBe(`/oauth/interaction/${c.uid}/consent?problem=failed`);
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'))).toHaveLength(0);
   });
 
   it('removes a grant saved just as the person was deactivated, and refuses (it would come back on reactivation)', async () => {
@@ -1064,7 +1119,7 @@ describe('when a sign-in step fails', () => {
     return { browser, uid: new URL(res.headers.get('location')!, ORIGIN).pathname.split('/').pop()! };
   }
   const pageText = async (uid: string, problem?: string) =>
-    JSON.stringify(await consentPage.default({ params: Promise.resolve({ uid }), searchParams: Promise.resolve({ problem }) }));
+    renderToStaticMarkup(await consentPage.default({ params: Promise.resolve({ uid }), searchParams: Promise.resolve({ problem }) }));
 
   it('does not call a failure to read the interaction "expired": it is logged and the person is told something went wrong', async () => {
     const { browser, uid } = await started();
@@ -1176,7 +1231,7 @@ describe('an app on the allow-list (client metadata document), such as Claude Co
     const person = await makeUser(ADMIN_ROLE_ID);
     as(person);
     const done = await authorize(new Browser(), { clientId: CIMD, redirectUri });
-    expect(done.consent).toMatchObject({ kind: 'consent', view: { appName: 'Claude Code', verified: true } });
+    expect(done.consent).toMatchObject({ kind: 'consent', view: { appName: 'Claude Code', verified: true, destination: null } });
     expect(done.location.href.startsWith(redirectUri)).toBe(true);
     const tokens = await token({ grant_type: 'authorization_code', code: done.location.searchParams.get('code')!, redirect_uri: redirectUri, code_verifier: done.verifier, client_id: CIMD, resource: MCP });
     expect(tokens.status).toBe(200);
@@ -1208,6 +1263,22 @@ describe('the sign-in entry address, further failures and look-alike inputs', ()
     const res = await browser.oauth(authorizeUrl({ clientId: body.client_id! }, pkce().challenge, 's'));
     return { browser, uid: new URL(res.headers.get('location')!, ORIGIN).pathname.split('/').pop()! };
   }
+
+  it.each(['a/b', '../x', 'a?b=c', 'a#b', '//evil.example', 'x'.repeat(65), 'a b', 'é'])('never puts a crafted interaction id (%s) into an address: the entry and the decision go to the "expired" page', async (uid) => {
+    const { browser } = await started();
+    const entryRes = await interactionRoute.GET(browser.request('/oauth/interaction/x'), { params: Promise.resolve({ uid }) });
+    expect(entryRes.status).toBe(303);
+    expect(entryRes.headers.get('location')).toBe('/oauth/interaction/invalid/consent?problem=expired');
+    const decisionRes = await decisionRoute.POST(browser.request('/oauth/interaction/x/decision', { method: 'POST', body: new URLSearchParams({ action: 'allow' }) }), { params: Promise.resolve({ uid }) });
+    expect(decisionRes.headers.get('location')).toBe('/oauth/interaction/invalid/consent?problem=expired');
+    // and the page itself shows the problem, never going on with the id
+    expect(renderToStaticMarkup(await consentPage.default({ params: Promise.resolve({ uid }), searchParams: Promise.resolve({}) }))).toContain(PROBLEM_TEXT.expired);
+  });
+
+  it('encodes an interaction id wherever it goes into an address', () => {
+    expect(OAUTH_PATHS.consent('a/b?c#d')).toBe('/oauth/interaction/a%2Fb%3Fc%23d/consent');
+    expect(OAUTH_PATHS.decision('a b')).toBe('/oauth/interaction/a%20b/decision');
+  });
 
   it('does not let the interaction cookie of one sign-in act on the address of another: expired, and the other is untouched', async () => {
     const a = await started();

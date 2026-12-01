@@ -12,9 +12,10 @@ import { notFound, redirect } from 'next/navigation';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { auth } from '@/features/auth/auth.api.handlers';
-import { isProblem, PROBLEM_TEXT, problemFor, showConsent, type InteractionStep } from '@/features/mcp-oauth/interaction-flow';
+import { isProblem, PROBLEM_TEXT, problemFor, showConsent, type InteractionStep, type Problem } from '@/features/mcp-oauth/interaction-flow';
 import { currentRequest } from '@/features/mcp-oauth/interaction-request';
 import { CONNECTION_LIFETIME_TEXT, CONNECTION_LIFETIME_TEXT_NO_REFRESH, OAUTH_PATHS } from '@/features/mcp-oauth/oauth-config';
+import { isInteractionUid } from '@/features/mcp-oauth/oauth-paths';
 import { overBrowserStepLimit, refuseIfAiAppsOff } from '@/features/mcp-oauth/oauth-route';
 
 export const dynamic = 'force-dynamic';
@@ -26,9 +27,24 @@ function Shell({ children }: { children: React.ReactNode }) {
   return <div className="fixed inset-0 flex items-center justify-center bg-background px-4">{children}</div>;
 }
 
+function ProblemPage({ problem }: { problem: Problem }) {
+  return (
+    <Shell>
+      <Card className="w-full max-w-md rounded-2xl p-6">
+        <CardHeader>
+          <CardTitle>This sign-in can&apos;t continue</CardTitle>
+          <CardDescription>{PROBLEM_TEXT[problem]}</CardDescription>
+        </CardHeader>
+      </Card>
+    </Shell>
+  );
+}
+
 export default async function ConsentPage({ params, searchParams }: Props) {
   if (await refuseIfAiAppsOff()) notFound();
   const { uid } = await params;
+  // The id is only ever used as an address after it has the shape the provider makes
+  if (!isInteractionUid(uid)) return <ProblemPage problem="expired" />;
   const session = await auth();
   const userId = session?.user?.id;
   if (!userId) redirect(`/login?callbackUrl=${encodeURIComponent(OAUTH_PATHS.interaction(uid))}`);
@@ -48,18 +64,7 @@ export default async function ConsentPage({ params, searchParams }: Props) {
   }
   if (step.kind === 'redirect') redirect(step.to);
 
-  if (step.kind === 'error') {
-    return (
-      <Shell>
-        <Card className="w-full max-w-md rounded-2xl p-6">
-          <CardHeader>
-            <CardTitle>This sign-in can&apos;t continue</CardTitle>
-            <CardDescription>{PROBLEM_TEXT[step.problem]}</CardDescription>
-          </CardHeader>
-        </Card>
-      </Shell>
-    );
-  }
+  if (step.kind === 'error') return <ProblemPage problem={step.problem} />;
 
   const { view } = step;
   return (
@@ -74,9 +79,10 @@ export default async function ConsentPage({ params, searchParams }: Props) {
         </CardHeader>
         <CardContent className="space-y-5">
           {!view.verified && (
-            <div className="flex gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
-              <ShieldAlert className="mt-0.5 size-4 shrink-0" />
-              <p><strong>Not verified.</strong> This app registered itself and Interakt can&apos;t confirm who made it. Only continue if you started this connection yourself.</p>
+            <div className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+              <p className="flex gap-2"><ShieldAlert className="mt-0.5 size-4 shrink-0" /><span><strong>Not verified.</strong> This app registered itself and Interakt can&apos;t confirm who made it.</span></p>
+              {view.destination && <p>Signs in to: <strong className="break-all">{view.destination}</strong></p>}
+              <p>Only continue if you started this from your own AI app just now.</p>
             </div>
           )}
           <div>
