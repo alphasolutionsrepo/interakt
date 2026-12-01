@@ -1315,6 +1315,33 @@ export function formatRecentSearchesForAI(
   return result;
 }
 
+interface SearchStats { total: number; failed: number; zeroResults: number }
+
+/** Searches grouped by a key: a failed search didn't run, so it is counted apart from zero results. */
+function groupSearchStats<E extends { success: boolean; isZeroResult: boolean }>(
+  data: E[],
+  keyOf: (event: E) => string,
+): Map<string, SearchStats> {
+  const groups = new Map<string, SearchStats>();
+  for (const event of data) {
+    const key = keyOf(event);
+    const stats = groups.get(key) ?? { total: 0, failed: 0, zeroResults: 0 };
+    stats.total++;
+    if (!event.success) stats.failed++;
+    else if (event.isZeroResult) stats.zeroResults++;
+    groups.set(key, stats);
+  }
+  return groups;
+}
+
+/** One group's line: the zero-result rate is over the searches that ran. */
+function formatSearchStatsLine(label: string, stats: SearchStats): string {
+  const ran = stats.total - stats.failed;
+  const rate = ran > 0 ? ((stats.zeroResults / ran) * 100).toFixed(1) : '0.0';
+  const failed = stats.failed > 0 ? `, ${stats.failed} failed` : '';
+  return `- ${label}: ${stats.total} searches${failed}, ${stats.zeroResults} zero results (${rate}% of the searches that ran)\n`;
+}
+
 export function formatQuerySearchEventsForAI(
   data: Awaited<ReturnType<typeof getQuerySearchEvents>>,
   queryText: string
@@ -1332,30 +1359,9 @@ export function formatQuerySearchEventsForAI(
   const searchesWithFilters = data.filter((e) => e.hasFilters).length;
   const zeroResultsWithFilters = data.filter((e) => e.isZeroResult && e.hasFilters).length;
 
-  // Group by search type
-  const bySearchType: Record<string, { total: number; zeroResults: number }> = {};
-  for (const event of data) {
-    if (!bySearchType[event.searchType]) {
-      bySearchType[event.searchType] = { total: 0, zeroResults: 0 };
-    }
-    bySearchType[event.searchType].total++;
-    if (event.isZeroResult) {
-      bySearchType[event.searchType].zeroResults++;
-    }
-  }
-
-  // Group by who ran it (a lookup apart from searches)
-  const byTriggerType: Record<string, { total: number; zeroResults: number }> = {};
-  for (const event of data) {
-    const trigger = triggerOf(event);
-    if (!byTriggerType[trigger]) {
-      byTriggerType[trigger] = { total: 0, zeroResults: 0 };
-    }
-    byTriggerType[trigger].total++;
-    if (event.isZeroResult) {
-      byTriggerType[trigger].zeroResults++;
-    }
-  }
+  const bySearchType = groupSearchStats(data, (event) => event.searchType);
+  // By who ran it (a lookup apart from searches)
+  const byTriggerType = groupSearchStats(data, (event) => triggerOf(event));
 
   let result = `Search Events for "${queryText}"
 ================================
@@ -1372,16 +1378,10 @@ ${zeroResultsWithFilters > 0 && zeroResultsWithFilters === zeroResultSearches ? 
 By Search Type:
 `;
 
-  for (const [type, stats] of Object.entries(bySearchType)) {
-    const failRate = stats.total > 0 ? ((stats.zeroResults / stats.total) * 100).toFixed(1) : '0';
-    result += `- ${type}: ${stats.total} searches, ${stats.zeroResults} zero results (${failRate}% fail rate)\n`;
-  }
+  for (const [type, stats] of bySearchType) result += formatSearchStatsLine(type, stats);
 
   result += `\nBy Trigger Type:\n`;
-  for (const [type, stats] of Object.entries(byTriggerType)) {
-    const failRate = stats.total > 0 ? ((stats.zeroResults / stats.total) * 100).toFixed(1) : '0';
-    result += `- ${type}: ${stats.total} searches, ${stats.zeroResults} zero results (${failRate}% fail rate)\n`;
-  }
+  for (const [type, stats] of byTriggerType) result += formatSearchStatsLine(type, stats);
 
   // What query understanding searched for instead of the visitor's words, most frequent first
   const searchedCounts = new Map<string, number>();

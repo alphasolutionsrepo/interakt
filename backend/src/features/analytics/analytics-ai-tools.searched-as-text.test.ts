@@ -51,6 +51,9 @@ describe('search lookups in the Ask chat', () => {
     expect(text).toContain('- Successful (returned results): 1\n');
     expect(text).toContain("- Failed (the search didn't run): 2\n");
     expect(text).toContain('- Zero Results: 1 (50.0% of the searches that ran)');
+    // The same for each search type and each trigger
+    expect(text).toContain('- lexical: 4 searches, 2 failed, 1 zero results (50.0% of the searches that ran)\n');
+    expect(text).toContain('- user: 4 searches, 2 failed, 1 zero results (50.0% of the searches that ran)\n');
   });
 
   it('a query nothing changed has no "searched as" section', () => {

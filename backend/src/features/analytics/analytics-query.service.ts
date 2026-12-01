@@ -391,10 +391,11 @@ export async function getOverviewMetrics(
       const otelSearch = toolSpanRows[0];
       const fromCalls = Number(otelSearch?.total ?? 0);
       if (fromCalls > 0) {
-        avgSearchDurationMs = (avgSearchDurationMs * totalSearches + Number(otelSearch.avgDuration) * fromCalls) / (totalSearches + fromCalls);
-        totalSearches += fromCalls;
-        ranSearches += Number(otelSearch.ran);
-        zeroResults += Number(otelSearch.zeroResults);
+        // No stored search counted, so the tool calls are the experience's searches
+        avgSearchDurationMs = Number(otelSearch.avgDuration);
+        totalSearches = fromCalls;
+        ranSearches = Number(otelSearch.ran);
+        zeroResults = Number(otelSearch.zeroResults);
         searchesFromToolCalls = true;
       }
     }
