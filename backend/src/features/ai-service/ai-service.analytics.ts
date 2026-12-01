@@ -22,7 +22,9 @@ const logger = createLogger('ai-service-analytics');
  * Queue for pending analytics events
  * Events are batched and written periodically
  */
-const analyticsQueue: AIUsageMetrics[] = [];
+// On globalThis so every bundled copy of this module shares one queue (see analytics-collector.ts)
+const queueRef = globalThis as typeof globalThis & { __interaktAIUsageQueue?: AIUsageMetrics[] };
+const analyticsQueue: AIUsageMetrics[] = (queueRef.__interaktAIUsageQueue ??= []);
 const BATCH_SIZE = 50;
 const FLUSH_INTERVAL_MS = 5000; // 5 seconds
 
@@ -81,8 +83,9 @@ export async function trackUsage(metrics: AIUsageMetrics): Promise<void> {
 /**
  * Flush pending analytics to database
  */
-export async function flushAnalytics(): Promise<void> {
-    if (analyticsQueue.length === 0) return;
+/** Forward one batch to the analytics collector; returns how many events it forwarded (0 when the queue is empty or the hand-off failed) */
+export async function flushAnalytics(): Promise<number> {
+    if (analyticsQueue.length === 0) return 0;
 
     // Take items from queue
     const batch = analyticsQueue.splice(0, BATCH_SIZE);
@@ -118,12 +121,14 @@ export async function flushAnalytics(): Promise<void> {
         logger.debug('Forwarded AI analytics to collector', {
             count: batch.length,
         });
+        return batch.length;
     } catch (error) {
         // Re-add to queue on failure (will retry next flush)
         analyticsQueue.unshift(...batch);
         logger.error('Failed to write analytics batch', error as Error, {
             count: batch.length,
         });
+        return 0;
     }
 }
 
