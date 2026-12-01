@@ -152,12 +152,20 @@ export async function startJobs(): Promise<void> {
 /**
  * Stop the jobs engine: it takes no new jobs, running ones get up to `timeoutMs` to finish, and its
  * connections close. Called by the shutdown steps (shared/setup/shutdown-steps.ts), which own the
- * SIGTERM/SIGINT handling. A no-op when the engine isn't running.
+ * SIGTERM/SIGINT handling. An engine still starting is waited for (within the same time) and then
+ * stopped; a no-op when the engine isn't running.
  */
 export async function stopJobs(timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  if (store.startPromise) {
+    let timer: NodeJS.Timeout | undefined;
+    const patience = new Promise<void>(resolve => (timer = setTimeout(resolve, timeoutMs)));
+    await Promise.race([store.startPromise.catch(() => null), patience]);
+    clearTimeout(timer);
+  }
   const instance = store.boss;
   if (!instance) return;
   store.boss = null;
-  await instance.stop({ graceful: true, timeout: timeoutMs });
+  await instance.stop({ graceful: true, timeout: Math.max(deadline - Date.now(), 0) });
   logger.info('Background jobs engine stopped');
 }

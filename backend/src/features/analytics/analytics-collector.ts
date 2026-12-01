@@ -70,14 +70,20 @@ let config: AnalyticsCollectorConfig = { ...DEFAULT_CONFIG };
 // On globalThis, not module-level: Next.js can bundle this module more than once (instrumentation.ts
 // and the route handlers each get a copy). Per-copy queues would leave the shutdown drain, which
 // runs from instrumentation, looking at an empty queue while the routes' events are still unsaved.
+// The same goes for "shutting down" and the flushes in progress: a copy's timer must stop taking
+// batches once any copy starts the shutdown, and the drain must wait for a write another copy began.
 interface CollectorQueues {
   search: QueuedSearchEvent[];
   ai: QueuedAIEvent[];
   tool: QueuedToolEvent[];
   click: QueuedClickEvent[];
+  shuttingDown: boolean;
+  inFlight: Set<Promise<void>>;
 }
 const queueRef = globalThis as typeof globalThis & { __interaktAnalyticsQueues?: CollectorQueues };
-const queues = (queueRef.__interaktAnalyticsQueues ??= { search: [], ai: [], tool: [], click: [] });
+const queues = (queueRef.__interaktAnalyticsQueues ??= {
+  search: [], ai: [], tool: [], click: [], shuttingDown: false, inFlight: new Set(),
+});
 
 const searchEventQueue = queues.search;
 const aiEventQueue = queues.ai;
@@ -97,7 +103,6 @@ let failedFlushCount = 0;
 // ============================================================================
 
 let flushTimer: ReturnType<typeof setInterval> | null = null;
-let isShuttingDown = false;
 let collectorInitialized = false;
 
 // ============================================================================
@@ -365,12 +370,20 @@ function queuedCount(): number {
 /**
  * Flush all event queues. Once shutting down, only the final drain (stopAnalyticsCollector) runs.
  */
-async function flushAll({ drain = false } = {}): Promise<void> {
-  if (isShuttingDown && !drain) {
+function flushAll({ drain = false } = {}): Promise<void> {
+  if (queues.shuttingDown && !drain) {
     logger.debug('flushAll skipped - shutting down');
-    return;
+    return Promise.resolve();
   }
+  const run = flushQueues();
+  if (drain) return run;
+  // Tracked so the shutdown drain, which may run in another module copy, waits for this write
+  const tracked = run.finally(() => queues.inFlight.delete(tracked));
+  queues.inFlight.add(tracked);
+  return tracked;
+}
 
+async function flushQueues(): Promise<void> {
   // Analytics off: nothing is recorded, what was queued is dropped (data already kept stays)
   if (!(await collectionAllowed())) {
     const { searchEvents, aiEvents, toolEvents, clickEvents } = getQueueStats();
@@ -652,7 +665,7 @@ async function flushClickEvents(): Promise<void> {
  * Called by tracking functions to handle Next.js module isolation
  */
 function ensureCollectorRunning(): void {
-  if (!collectorInitialized && !flushTimer && !isShuttingDown) {
+  if (!collectorInitialized && !flushTimer && !queues.shuttingDown) {
     logger.info('Auto-starting analytics collector from tracking call');
     startAnalyticsCollector();
   }
@@ -676,7 +689,7 @@ export function startAnalyticsCollector(customConfig?: Partial<AnalyticsCollecto
     return;
   }
 
-  isShuttingDown = false;
+  queues.shuttingDown = false;
 
   flushTimer = inBackground(() => setInterval(() => {
     logger.debug('Flush timer triggered', {
@@ -704,6 +717,10 @@ export function startAnalyticsCollector(customConfig?: Partial<AnalyticsCollecto
   });
 }
 
+async function waitForFlushesInProgress(): Promise<void> {
+  await Promise.allSettled([...queues.inFlight]);
+}
+
 /**
  * Stop the analytics collector
  *
@@ -711,7 +728,7 @@ export function startAnalyticsCollector(customConfig?: Partial<AnalyticsCollecto
  * Call this on graceful shutdown.
  */
 export async function stopAnalyticsCollector(): Promise<void> {
-  isShuttingDown = true;
+  queues.shuttingDown = true;
 
   if (flushTimer) {
     clearInterval(flushTimer);
@@ -720,6 +737,9 @@ export async function stopAnalyticsCollector(): Promise<void> {
 
   // Stop retention cleanup
   stopRetentionCleanup();
+
+  // A flush another copy of this module began before the shutdown is still writing its batch
+  await waitForFlushesInProgress();
 
   // Drain all queues
   logger.info('Draining analytics queues...', { stats: getQueueStats() });
@@ -730,6 +750,7 @@ export async function stopAnalyticsCollector(): Promise<void> {
     let left = queuedCount();
     while (left > 0) {
       await flushAll({ drain: true });
+      await waitForFlushesInProgress();
       const now = queuedCount();
       if (now >= left) break;
       left = now;
