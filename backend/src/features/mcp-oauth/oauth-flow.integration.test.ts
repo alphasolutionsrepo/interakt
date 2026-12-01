@@ -347,6 +347,22 @@ describe('registering an app', () => {
     for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests * 3; i++) expect((await post('160.79.104.40')).status).toBe(201);
   });
 
+  it('refuses a registration with a NUL or a lone surrogate (400, not a 500 from the database), and answers a storage failure as JSON', async () => {
+    const post = (text: string) => oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9' }, body: text }));
+    for (const text of ['{"client_name":"A\\u0000","redirect_uris":["http://localhost/callback"]}', '{"client_name":"App\\ud83d","redirect_uris":["http://localhost/callback"]}']) {
+      const res = await post(text);
+      expect(res.status).toBe(400);
+      expect(await res.json()).toMatchObject({ error: 'invalid_client_metadata' });
+    }
+    vi.spyOn(PostgresOAuthAdapter.prototype, 'upsert').mockRejectedValue(new Error('database went away'));
+    const failed = await post(JSON.stringify({ client_name: 'App', redirect_uris: [REDIRECT] }));
+    vi.restoreAllMocks();
+    expect(failed.status).toBeGreaterThanOrEqual(500);
+    expect(failed.headers.get('content-type')).toMatch(/json/);
+    expect(await failed.json()).toHaveProperty('error');
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).toHaveLength(0);
+  });
+
   it('has no RP-initiated logout address (a registered app could name where it sends the browser)', async () => {
     const { body } = await register();
     for (const method of ['GET', 'POST'] as const) {
@@ -650,6 +666,53 @@ describe('the consent form', () => {
     expect(await listConnections({ userId: c.admin.id })).toEqual([]);
   });
 
+  async function returningApp() {
+    const first = await atConsent();
+    const allowed = await post(first, { action: 'allow', csrf: first.step.kind === 'consent' ? first.step.view.csrf : '' });
+    await first.browser.oauth(allowed.headers.get('location')!);
+    return atConsent({ browser: first.browser, clientId: first.clientId, admin: first.admin, scope: 'mcp:admin openid' });
+  }
+
+  it('answers "expired" when the grant a returning app was extending is gone', async () => {
+    const again = await returningApp();
+    await testDb.db.delete(oauthRecords).where(eq(oauthRecords.kind, 'Grant'));
+    const res = await post(again, { action: 'allow', csrf: again.step.kind === 'consent' ? again.step.view.csrf : '' });
+    expect(res.headers.get('location')).toBe(`/oauth/interaction/${again.uid}/consent?problem=expired`);
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'))).toHaveLength(0);
+  });
+
+  it('removes the grant, rather than saving the extension, when the person is deactivated while a returning app is being allowed more', async () => {
+    const again = await returningApp();
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'))).toHaveLength(1);
+    const provider = await getOAuthProvider();
+    const save = provider.Grant.prototype.save;
+    vi.spyOn(provider.Grant.prototype, 'save').mockImplementation(async function (this: unknown, ...args: Parameters<typeof save>) {
+      const id = await save.apply(this as never, args);
+      await testDb.db.update(user).set({ isActive: false }).where(eq(user.id, again.admin.id));
+      return id;
+    });
+    const res = await post(again, { action: 'allow', csrf: again.step.kind === 'consent' ? again.step.view.csrf : '' });
+    vi.restoreAllMocks();
+    expect(res.status).toBe(303);
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'))).toHaveLength(0);
+    expect((await again.browser.oauth(res.headers.get('location')!)).headers.get('location')).toContain('error=access_denied');
+  });
+
+  it('answers the consent post of a person with no session by sending them to log in, and one with a token for another person or a wrong one with 403, issuing nothing', async () => {
+    const c = await atConsent();
+    const csrf = c.step.kind === 'consent' ? c.step.view.csrf : '';
+    as(null);
+    const anonymous = await post(c, { action: 'allow', csrf });
+    expect(anonymous.status).toBe(303);
+    expect(anonymous.headers.get('location')).toMatch(/^\/login\?callbackUrl=/);
+    const other = await makeUser(ADMIN_ROLE_ID);
+    as(other);
+    expect((await post(c, { action: 'allow', csrf })).status).toBe(403); // the first person's token, another person signed in
+    expect((await post(c, { action: 'allow', csrf: consentCsrfToken(c.uid, other.id) })).status).toBe(403); // a token that is theirs, for a sign-in that is not
+    expect((await post(c, { action: 'allow', csrf: 'forged' })).status).toBe(403);
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'))).toHaveLength(0);
+  });
+
   it('accepts an Allow with the right token', async () => {
     const c = await atConsent();
     const res = await post(c, { action: 'allow', csrf: c.step.kind === 'consent' ? c.step.view.csrf : '' });
@@ -809,6 +872,16 @@ describe('the admin MCP address', () => {
     const res = await mcp('other-audience-token_______________________', 'tools/list');
     expect(res.status).toBe(401);
     expect(res.www).toMatch(/not issued for this resource/);
+  });
+
+  it('refuses a token with no audience at all, as well as one for another resource', async () => {
+    const admin = await makeUser(ADMIN_ROLE_ID);
+    const id = 'no-audience-token'.padEnd(43, '_');
+    await seedGrant(admin.id, 'grant-no-audience');
+    await new PostgresOAuthAdapter('AccessToken').upsert(id, { jti: id, grantId: 'grant-no-audience', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', scope: 'mcp:admin', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) }, 3600);
+    const res = await mcp(id, 'tools/list');
+    expect(res.status).toBe(401);
+    expect(res.www).toContain('error="invalid_token"');
   });
 
   it('refuses a token without the admin scope', async () => {

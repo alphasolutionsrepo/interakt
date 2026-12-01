@@ -20,11 +20,12 @@ import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 
 let testDb: AppTestDb;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; }, get analyticsDB() { return undefined; } }));
-vi.mock('@/features/auth/auth.api.handlers', () => ({ auth: async () => null }));
+const signedIn = vi.hoisted(() => ({ user: null as null | { id: string; email: string } }));
+vi.mock('@/features/auth/auth.api.handlers', () => ({ auth: async () => (signedIn.user ? { user: signedIn.user } : null) }));
 
 beforeAll(async () => { testDb = await createAppTestDb(); }, 60_000);
 afterAll(async () => { await testDb.close(); });
-beforeEach(() => clearFeatureSwitchCache());
+beforeEach(() => { clearFeatureSwitchCache(); signedIn.user = null; });
 
 const ORIGIN = 'http://localhost:3000';
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'];
@@ -123,5 +124,15 @@ describe('every route under app/oauth and app/.well-known', () => {
       const res = await POST(new Request(`${ORIGIN}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: ['https://evil.example/cb'] }) }));
       expect([path, res.status, ((await res.json()) as { error?: string }).error]).toEqual([path, 400, 'invalid_redirect_uri']);
     }
+  });
+
+  it('refuses the consent post of a caller who is signed in to Interakt but has no sign-in under way or a valid token (403), and sends one with no session to log in', async () => {
+    await setFeatureSwitches({ 'ai-apps-admin': true });
+    const [load] = Object.entries(routeFiles).filter(([file]) => relative(file) === 'oauth/interaction/[uid]/decision/route.ts').map(([, l]) => l);
+    const { POST } = (await load()) as { POST: (request: Request, context: { params: Promise<{ uid: string }> }) => Promise<Response> };
+    const post = () => POST(new Request(`${ORIGIN}/oauth/interaction/x/decision`, { method: 'POST', body: new URLSearchParams({ action: 'allow', csrf: 'forged' }) }), { params: Promise.resolve({ uid: 'x' }) });
+    expect((await post()).status).toBe(303); // no session: the login page
+    signedIn.user = { id: 'someone', email: 'someone@x.test' };
+    expect((await post()).status).toBe(403); // signed in, but nothing to allow with that token
   });
 });

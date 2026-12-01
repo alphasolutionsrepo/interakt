@@ -30,6 +30,8 @@ describe('redirect addresses', () => {
     'https://claude.ai/api/mcp/auth_callback',
     'https://claude.com/api/mcp/auth_callback',
     'https://chatgpt.com/connector_platform_oauth_redirect',
+    'https://chatgpt.com/connector/oauth/abc_DEF-123',
+    'https://CLAUDE.AI/api/mcp/auth_callback',
     'http://localhost:33418/callback',
     'http://127.0.0.1:8080/callback',
     'http://localhost/callback',
@@ -37,6 +39,25 @@ describe('redirect addresses', () => {
 
   it.each([
     'https://evil.example/callback',
+    'https://claude.ai/anything-else',
+    'https://claude.ai/api/mcp/auth_callback/',
+    'https://claude.ai/api/mcp/auth_callback/extra',
+    'https://claude.ai/api/mcp/auth_callback?next=https://evil.example',
+    'https://claude.ai/api/mcp/auth_callback?',
+    'https://claude.ai/API/mcp/auth_callback',
+    'https://claude.ai/api/%6dcp/auth_callback',
+    'https://claude.ai/api/mcp/../mcp/auth_callback/x',
+    'https://claude.com/connector/oauth/abc',
+    'https://claude.ai/connector/oauth/abc',
+    'https://chatgpt.com/connector/oauth/',
+    'https://chatgpt.com/connector/oauth/abc/def',
+    'https://chatgpt.com/connector/oauth/a b',
+    'https://chatgpt.com/connector/oauth/abc?x=1',
+    'https://chatgpt.com/connector/oauth/%2e%2e',
+    'https://chatgpt.com/connector_platform_oauth_redirect/x',
+    'https://chatgpt.com/',
+    'https://www.chatgpt.com/connector_platform_oauth_redirect',
+    'https://claude.ai@evil.example/api/mcp/auth_callback',
     'https://claude.ai.evil.example/cb',
     'https://evil.example/https://claude.ai/cb',
     'https://user:pw@claude.ai/cb',
@@ -141,7 +162,32 @@ describe('registration checks', () => {
   });
 });
 
+describe('strings a registration can not store', () => {
+  const withField = (value: unknown) => JSON.stringify({ client_name: 'App', redirect_uris: ['http://localhost/callback'], ...(value as object) });
+
+  it.each([
+    ['a lone high surrogate in another field', '{"client_name":"App","redirect_uris":["http://localhost/callback"],"client_uri":"https://x.example/\\ud800"}'],
+    ['a lone low surrogate', '{"client_name":"App","redirect_uris":["http://localhost/callback"],"policy_uri":"\\udc00x"}'],
+    ['a NUL in the name', '{"client_name":"A\\u0000pp","redirect_uris":["http://localhost/callback"]}'],
+    ['a NUL deep inside a field', '{"client_name":"App","redirect_uris":["http://localhost/callback"],"contacts":[["a\\u0000b"]]}'],
+    ['a lone surrogate in a key', '{"client_name":"App","redirect_uris":["http://localhost/callback"],"x\\ud800":"y"}'],
+  ])('refuses %s as invalid_client_metadata (and does not alter other fields)', async (_label, text) => {
+    expect(await checkRegistration(request(), text)).toMatchObject({ status: 400, error: 'invalid_client_metadata' });
+  });
+
+  it('accepts a pair of surrogates (an emoji) and other ordinary text', async () => {
+    expect(await checkRegistration(request(), withField({ client_uri: 'https://x.example/😀', client_name: 'Café 😀' }))).toBeNull();
+  });
+});
+
 describe('the name an app gives itself', () => {
+  it('is cut by characters, never through a surrogate pair', () => {
+    const name = cleanAppName(`${'a'.repeat(REGISTRATION_LIMITS.maxNameLength - 1)}😀😀😀`)!;
+    expect(Array.from(name)).toHaveLength(REGISTRATION_LIMITS.maxNameLength);
+    expect(name.endsWith('😀')).toBe(true);
+    expect(name.isWellFormed()).toBe(true);
+  });
+
   it.each(['\u061c', '\u200e', '\u200f', '\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069'])('has the direction-changing character U+%s removed', (mark) => {
     const cleaned = cleanAppName(`Safe${mark}App`)!;
     expect(cleaned).not.toContain(mark);

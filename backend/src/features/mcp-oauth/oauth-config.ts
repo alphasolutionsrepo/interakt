@@ -57,18 +57,20 @@ export const ALLOWED_METADATA_CLIENTS: Readonly<Record<string, string>> = {
 export const ALLOWED_METADATA_CLIENT_IDS: ReadonlySet<string> = new Set(Object.keys(ALLOWED_METADATA_CLIENTS));
 
 /**
- * Where an AI app may send the browser back to after sign-in, for apps that register
- * themselves (dynamic client registration). Anything else is refused.
+ * Where an AI app may send the browser back to after sign-in, for apps that register themselves
+ * (dynamic client registration): the callback addresses these services document, exactly (scheme,
+ * host and path; no query, fragment or other port). Anything else is refused.
  */
-export const ALLOWED_REDIRECT_HOSTS: ReadonlySet<string> = new Set([
-  'claude.ai',
-  'claude.com',
-  'chatgpt.com',
+export const ALLOWED_REDIRECT_URLS: ReadonlySet<string> = new Set([
+  'https://claude.ai/api/mcp/auth_callback',
+  'https://claude.com/api/mcp/auth_callback',
+  'https://chatgpt.com/connector_platform_oauth_redirect',
 ]);
+/** ChatGPT's per-connector callback: https://chatgpt.com/connector/oauth/<callback id>, one path segment of this alphabet */
+export const CHATGPT_CONNECTOR_CALLBACK = /^\/connector\/oauth\/[A-Za-z0-9_-]{1,128}$/;
 /** Claude Code and other desktop apps listen on the loopback address, on any port */
 export const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-/** Browser-facing sign-in steps (authorize, interaction, consent), per client address and minute (counted per server process): well above what real sign-ins need */
 /**
  * Random bits in each opaque token (oidc-provider formats.bitsOfOpaqueRandomness). Set here, not
  * left to the library default, because the admin endpoint refuses any token that isn't this long
@@ -79,6 +81,7 @@ export const OPAQUE_TOKEN_BITS = 256;
 /** An opaque token as the provider makes them: nanoid over the URL-safe alphabet, 6 bits a character */
 export const OPAQUE_TOKEN_PATTERN = new RegExp(`^[A-Za-z0-9_-]{${Math.ceil(OPAQUE_TOKEN_BITS / 6)}}$`);
 
+/** Browser-facing sign-in steps (authorize, interaction, consent), per client address and minute (counted per server process): well above what real sign-ins need */
 export const OAUTH_RATE_LIMIT = { perAddress: 600, windowMs: 60_000 } as const;
 /** The most the consent form's post may hold (it has two short fields) */
 export const OAUTH_MAX_FORM_BYTES = 8 * 1024;

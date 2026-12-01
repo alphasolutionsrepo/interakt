@@ -93,6 +93,16 @@ describe('before anything is read', () => {
     expect(logs.find((l) => l.message === 'Admin MCP request refused' && l.context.reason === 'rate-limited')?.context).toMatchObject({ messages: 5 });
   });
 
+  it('does not use up what is left when a batch does not fit: the calls that are left can still be made', async () => {
+    const batch = (n: number) => Array.from({ length: n }, (_, i) => rpc('tools/list', {}, i + 1));
+    expect((await call(batch(MCP_RATE_LIMIT.maxRequests - 5))).status).not.toBe(429);
+    const refused = await call(batch(10));
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get('retry-after')).toBeTruthy();
+    for (let i = 0; i < 5; i++) expect((await call(rpc('tools/list'))).status).toBe(200);
+    expect((await call(rpc('tools/list'))).status).toBe(429);
+  });
+
   it('refuses a batch bigger than the whole allowance for good (413, no Retry-After), and a refused batch uses none of the allowance', async () => {
     const batch = (n: number) => Array.from({ length: n }, (_, i) => rpc('tools/list', {}, i + 1));
     const tooBig = await call(batch(MCP_RATE_LIMIT.maxRequests + 1));

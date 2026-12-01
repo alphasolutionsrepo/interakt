@@ -108,15 +108,14 @@ export async function handleAdminMcp(request: Request): Promise<Response> {
     logger.info('Admin MCP request refused', { ...who, reason: 'batch-too-large', messages });
     return jsonRpcError(413, -32600, `Batch too large: at most ${MCP_RATE_LIMIT.maxRequests} messages`);
   }
-  let allowed = true;
-  let retryAfter: number | undefined;
-  for (let i = 0; allowed && i < messages; i++) {
-    ({ allowed, retryAfter } = rateLimiter.check(`admin-mcp:${auth.extra.userId}`, MCP_RATE_LIMIT.maxRequests, MCP_RATE_LIMIT.windowMs));
-  }
-  if (!allowed) {
+  // The whole batch must fit in what is left, or none of it is counted: a refused batch uses nothing
+  const key = `admin-mcp:${auth.extra.userId}`;
+  const left = rateLimiter.peek(key, MCP_RATE_LIMIT.maxRequests, MCP_RATE_LIMIT.windowMs);
+  if (messages > left.remaining) {
     logger.info('Admin MCP request refused', { ...who, reason: 'rate-limited', messages });
-    return tooManyRequests(retryAfter);
+    return tooManyRequests(left.retryAfter);
   }
+  for (let i = 0; i < messages; i++) rateLimiter.check(key, MCP_RATE_LIMIT.maxRequests, MCP_RATE_LIMIT.windowMs);
   logRequest(body, auth.extra.userId, auth.clientId);
 
   const response = await createMcpHandler(() => createAdminMcpServer(auth.extra.access, auth.clientId)).fetch(request, { authInfo: auth, parsedBody: body });

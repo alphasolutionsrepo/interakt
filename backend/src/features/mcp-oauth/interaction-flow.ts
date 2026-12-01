@@ -179,7 +179,8 @@ export async function answerConsent(request: Request, uid: string, person: Perso
   try {
     // Deactivated while the grant was being saved: a grant made after the deactivation's cleanup would come back on reactivation
     if (!(await resolveAccess(person.userId))) {
-      if (!details.grantId) await grant.destroy();
+      // A new grant, or the extension of an existing one: whichever it was, a deactivated person keeps no grant
+      await grant.destroy();
       return await refuse(opened, 'access_denied', 'This account is deactivated');
     }
     // Kept for a month after this, even if no connection is left (see deleteExpiredOAuthRecords)

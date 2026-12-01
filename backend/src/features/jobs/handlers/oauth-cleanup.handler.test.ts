@@ -69,4 +69,16 @@ describe('the oauth-cleanup job', () => {
     expect(await oauthCleanupWorker()).toEqual({ removed: 1 });
     expect((await testDb.db.select({ id: oauthRecords.id }).from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).map((r) => r.id).sort()).toEqual(['new-app', 'used-app']);
   });
+
+  it('removes a registered app nobody allowed within an hour through the job, and keeps one registered minutes ago', async () => {
+    await testDb.db.insert(oauthRecords).values([
+      { kind: 'Client', id: 'never-allowed', payload: { client_id: 'never-allowed' }, createdAt: new Date(Date.now() - 2 * 3_600_000) },
+      { kind: 'Client', id: 'just-registered', payload: { client_id: 'just-registered' }, createdAt: new Date(Date.now() - 20 * 60_000) },
+    ]);
+    const result = await oauthCleanupWorker();
+    expect(result.removed).toBeGreaterThanOrEqual(1);
+    const left = (await testDb.db.select({ id: oauthRecords.id }).from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).map((r) => r.id);
+    expect(left).toContain('just-registered');
+    expect(left).not.toContain('never-allowed');
+  });
 });

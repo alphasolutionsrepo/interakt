@@ -103,6 +103,20 @@ describe('rateLimiter limits', () => {
   });
 });
 
+describe('rateLimiter.peek', () => {
+  beforeEach(() => rateLimiter.clear());
+
+  it('says what is left without using any of it', () => {
+    expect(rateLimiter.peek('k', 3, 60_000)).toEqual({ remaining: 3 });
+    for (let i = 0; i < 4; i++) rateLimiter.peek('k', 3, 60_000);
+    rateLimiter.check('k', 3, 60_000);
+    expect(rateLimiter.peek('k', 3, 60_000)).toMatchObject({ remaining: 2, retryAfter: expect.any(Number) });
+    rateLimiter.check('k', 3, 60_000);
+    rateLimiter.check('k', 3, 60_000);
+    expect(rateLimiter.peek('k', 3, 60_000).remaining).toBe(0);
+  });
+});
+
 describe('withRateLimit', () => {
   beforeEach(() => rateLimiter.clear());
 

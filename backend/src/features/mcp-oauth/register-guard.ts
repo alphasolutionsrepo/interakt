@@ -14,7 +14,7 @@ import 'server-only';
 import { BlockList, isIP } from 'node:net';
 
 import { countRegisteredOAuthClients } from './oauth-adapter';
-import { ALLOWED_REDIRECT_HOSTS, LOOPBACK_HOSTS, OAUTH_PATHS, REGISTRATION_LIMITS, TRUSTED_AI_APP_RANGES } from './oauth-config';
+import { ALLOWED_REDIRECT_URLS, CHATGPT_CONNECTOR_CALLBACK, LOOPBACK_HOSTS, OAUTH_PATHS, REGISTRATION_LIMITS, TRUSTED_AI_APP_RANGES } from './oauth-config';
 import { providerRouteKey } from './oauth-paths';
 
 import { clientIp, clientKey, limitFor } from '@/shared/api/client-ip';
@@ -32,8 +32,13 @@ export function isAllowedRedirectUri(value: unknown): boolean {
   } catch {
     return false;
   }
-  if (url.username || url.password || url.hash) return false;
-  if (url.protocol === 'https:') return ALLOWED_REDIRECT_HOSTS.has(url.hostname) && url.port === '';
+  // An empty query or fragment (a bare ? or #) parses to nothing, so the text itself is checked too
+  if (url.username || url.password || url.hash || url.search || value.includes('?') || value.includes('#')) return false;
+  if (url.protocol === 'https:') {
+    if (url.hostname === 'chatgpt.com' && url.port === '' && CHATGPT_CONNECTOR_CALLBACK.test(url.pathname)) return true;
+    // The URL parser has lower-cased the host and dropped a default port; the whole address must be one documented
+    return url.port === '' && ALLOWED_REDIRECT_URLS.has(`${url.protocol}//${url.hostname}${url.pathname}`);
+  }
   // Claude Code and other desktop apps: the loopback address, on any port, at /callback
   return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname) && url.pathname === '/callback';
 }
@@ -67,6 +72,17 @@ export function isRegistrationRequest(request: Request): boolean {
 /** The registration's JSON text, read with a cap (never held whole when it is larger), or null when it is too large */
 export const readRegistrationBody = (request: Request): Promise<string | null> => readCappedText(request, REGISTRATION_LIMITS.maxBodyBytes);
 
+/**
+ * Whether any string in the registration (a value or a key, at any depth) holds a NUL or a lone
+ * surrogate: Postgres refuses both in its JSON type, so one such registration would be a 500.
+ * Refused as it is, never altered.
+ */
+export function findUnstorableString(value: unknown, depth = 0): boolean {
+  if (typeof value === 'string') return value.includes('\u0000') || !value.isWellFormed();
+  if (depth > 20 || typeof value !== 'object' || value === null) return false;
+  return Object.entries(value).some(([key, inner]) => findUnstorableString(key, depth + 1) || findUnstorableString(inner, depth + 1));
+}
+
 /** Why a registration is refused, or null when it may go on to the provider. `body` is the request's JSON text (null: too large). */
 export async function checkRegistration(request: Request, body: string | null): Promise<Refusal | null> {
   if (body === null) {
@@ -78,6 +94,8 @@ export async function checkRegistration(request: Request, body: string | null): 
   } catch {
     return { status: 400, error: 'invalid_client_metadata', description: 'The registration is not valid JSON.' };
   }
+  const unstorable = findUnstorableString(metadata);
+  if (unstorable) return { status: 400, error: 'invalid_client_metadata', description: 'The registration holds a character that can not be stored (a NUL, or half of a surrogate pair).' };
   const refused = REFUSED_METADATA.find((field) => typeof metadata === 'object' && metadata !== null && field in metadata);
   if (refused) return { status: 400, error: 'invalid_client_metadata', description: `${refused} is not accepted.` };
   const uris = metadata?.redirect_uris;
@@ -111,8 +129,10 @@ export async function checkRegistration(request: Request, body: string | null): 
 export function cleanAppName(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
    
-  const cleaned = value.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, REGISTRATION_LIMITS.maxNameLength);
-  return cleaned || undefined;
+  const cleaned = value.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim();
+  // Cut by characters, never through a surrogate pair
+  const cut = Array.from(cleaned).slice(0, REGISTRATION_LIMITS.maxNameLength).join('').trim();
+  return cut || undefined;
 }
 
 /** The registration text to pass on to the provider: as sent, with the app's name cleaned (checkRegistration has accepted it) */

@@ -137,6 +137,13 @@ export const rateLimiter = {
     return { allowed: true, remaining: maxRequests - 1 };
   },
 
+  /** What a key has left in its window, without counting anything (use check to count) */
+  peek(identifier: string, maxRequests: number, windowMs: number): { remaining: number; retryAfter?: number } {
+    const entry = store.get(identifier);
+    if (!entry || Date.now() - entry.windowStart >= windowMs) return { remaining: maxRequests };
+    return { remaining: Math.max(0, maxRequests - entry.count), retryAfter: Math.ceil((entry.windowStart + windowMs - Date.now()) / 1000) };
+  },
+
   /** Change the most entries held (for testing); no argument restores the default. */
   setMaxEntries(max: number = MAX_ENTRIES): void {
     maxEntries = max;
