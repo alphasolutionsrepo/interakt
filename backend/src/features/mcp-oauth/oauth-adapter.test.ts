@@ -193,6 +193,14 @@ describe('PostgresOAuthAdapter', () => {
     expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.id, 'in-use'))).toHaveLength(0);
   });
 
+  it('removes the where-from label of a grant that is gone, and keeps the label of one that is still there', async () => {
+    await new PostgresOAuthAdapter('Grant').upsert('has-grant', { jti: 'has-grant' }, 0);
+    await new PostgresOAuthAdapter('GrantDevice').upsert('has-grant', { grantId: 'has-grant', label: 'Chrome on macOS' }, 0);
+    await new PostgresOAuthAdapter('GrantDevice').upsert('no-grant', { grantId: 'no-grant', label: 'Safari on iOS' }, 0);
+    await deleteExpiredOAuthRecords();
+    expect((await testDb.db.select({ id: oauthRecords.id }).from(oauthRecords).where(eq(oauthRecords.kind, 'GrantDevice'))).map((r) => r.id)).toEqual(['has-grant']);
+  });
+
   it('removes the verified marker of an app that is gone, and keeps the marker of one that is still registered', async () => {
     await new PostgresOAuthAdapter('Client').upsert('here', { client_id: 'here' }, 0);
     await markVerifiedClient('here');

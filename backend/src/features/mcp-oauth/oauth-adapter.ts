@@ -33,7 +33,7 @@ const notExpired = (): SQL => or(isNull(oauthRecords.expiresAt), gt(oauthRecords
 const text = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
 
 /** Kinds whose ids are references or configuration, not credentials (see the header) */
-const PLAIN_ID_KINDS: ReadonlySet<string> = new Set(['Grant', 'Client', 'ClientUse', 'VerifiedClient', 'SigningKeys']);
+const PLAIN_ID_KINDS: ReadonlySet<string> = new Set(['Grant', 'Client', 'ClientUse', 'VerifiedClient', 'SigningKeys', 'GrantDevice']);
 /** Stands for the record's own id inside a stored payload (see withoutOwnId) */
 const OWN_ID = '__interakt_own_id__';
 const escaped = (text: string): string => JSON.stringify(text).slice(1, -1);
@@ -217,6 +217,11 @@ export async function deleteExpiredOAuthRecords(now = new Date()): Promise<numbe
   await db.delete(oauthRecords).where(and(
     eq(oauthRecords.kind, VERIFIED_CLIENT),
     sql`not exists (select 1 from ${oauthRecords} as c where c.kind = 'Client' and c.id = ${oauthRecords.id})`,
+  ));
+  // Where-from labels of grants that are gone (see grant-device.ts)
+  await db.delete(oauthRecords).where(and(
+    eq(oauthRecords.kind, 'GrantDevice'),
+    sql`not exists (select 1 from ${oauthRecords} as g where g.kind = 'Grant' and g.id = ${oauthRecords.id})`,
   ));
   return expired.length + unused.length + idle.length;
 }

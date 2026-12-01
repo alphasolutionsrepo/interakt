@@ -71,6 +71,7 @@ export function ConnectionsList({ scope }: { scope: ConnectionScope }) {
                     {c.appName}
                     {!c.verified && <Badge variant="outline" className="gap-1"><ShieldAlert className="size-3" />Not verified</Badge>}
                   </div>
+                  {c.connectedFrom && <p className="text-xs font-normal text-muted-foreground">Connected from {c.connectedFrom}</p>}
                 </TableCell>
                 {showOwner && <TableCell className="text-sm">{ownerLabel(c)}</TableCell>}
                 <TableCell className="text-sm text-muted-foreground">{c.scopes.map(scopeWords).join(', ')}</TableCell>

@@ -23,7 +23,7 @@ vi.mock('./_lib/hooks/useConnections', () => ({
 
 const row = (over: Record<string, unknown> = {}) => ({
   id: 'g1', userId: 'me', userEmail: 'me@x.test', userName: 'Me Self', appName: 'Claude Code', verified: true,
-  scopes: ['mcp:admin', 'offline_access'], connectedAt: new Date().toISOString(), lastActiveAt: null, ...over,
+  scopes: ['mcp:admin', 'offline_access'], connectedAt: new Date().toISOString(), lastActiveAt: null, connectedFrom: null, ...over,
 });
 const render = (scope: 'mine' | 'all') => renderToStaticMarkup(createElement(ConnectionsList, { scope }));
 
@@ -59,6 +59,15 @@ describe('ConnectionsList', () => {
     const all = render('all');
     expect(all).toContain('Signed in as');
     expect(all).toContain('Me Self (me@x.test)');
+  });
+
+  it('shows where a connection was allowed from under the app name, in both lists, and nothing extra for one without', () => {
+    state.query = { isLoading: false, isError: false, data: [row({ connectedFrom: 'Chrome on macOS' }), row({ id: 'g2', appName: 'Older app' })] };
+    for (const scope of ['mine', 'all'] as const) {
+      const html = render(scope);
+      expect(html).toContain('Connected from Chrome on macOS');
+      expect(html.match(/Connected from/g)).toHaveLength(1);
+    }
   });
 });
 

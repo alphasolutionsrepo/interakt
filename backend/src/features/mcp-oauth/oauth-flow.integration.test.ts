@@ -597,8 +597,8 @@ describe('the consent form', () => {
     stubs.pageCookie = [...c.browser.jar].map(([k, v]) => `${k}=${v}`).join('; ');
     return renderToStaticMarkup(await consentPage.default({ params: Promise.resolve({ uid: c.uid }), searchParams: Promise.resolve({}) }));
   };
-  const post = (c: Awaited<ReturnType<typeof atConsent>>, form: Record<string, string>) =>
-    decisionRoute.POST(c.browser.request(`/oauth/interaction/${c.uid}/decision`, { method: 'POST', body: new URLSearchParams(form) }), { params: Promise.resolve({ uid: c.uid }) });
+  const post = (c: Awaited<ReturnType<typeof atConsent>>, form: Record<string, string>, headers: Record<string, string> = {}) =>
+    decisionRoute.POST(c.browser.request(`/oauth/interaction/${c.uid}/decision`, { method: 'POST', body: new URLSearchParams(form), headers }), { params: Promise.resolve({ uid: c.uid }) });
 
   it('refuses an Allow without the CSRF token, or with a wrong one, and issues nothing', async () => {
     const c = await atConsent();
@@ -770,6 +770,59 @@ describe('the consent form', () => {
     const grants = await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'));
     expect(grants.map((g) => g.id)).toEqual([grantBefore.id]);
     expect((grants[0].payload as { openid?: { scope?: string } }).openid?.scope).toContain('openid');
+  });
+
+  describe('where a connection was allowed from', () => {
+    const CHROME_MAC = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+    const SAFARI_IOS = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Mobile/15E148 Safari/604.1';
+    const allow = (c: Awaited<ReturnType<typeof atConsent>>, ua?: string) => post(c, { action: 'allow', csrf: c.step.kind === 'consent' ? c.step.view.csrf : '' }, ua ? { 'user-agent': ua } : {});
+
+    it('keeps the label of the browser that clicked Allow, lists it for the person and for everyone, and stores no User-Agent or address', async () => {
+      const c = await atConsent();
+      expect((await allow(c, CHROME_MAC)).status).toBe(303);
+      await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() + 3600_000) }).where(eq(oauthRecords.kind, 'Grant'));
+      const [grant] = await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'));
+      await new PostgresOAuthAdapter('RefreshToken').upsert('rt-label', { jti: 'rt-label', grantId: grant.id }, 3600);
+      expect((await listConnections({ userId: c.admin.id })).map((x) => x.connectedFrom)).toEqual(['Chrome on macOS']);
+      expect((await listConnections()).map((x) => x.connectedFrom)).toEqual(['Chrome on macOS']);
+      const stored = await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'GrantDevice'));
+      expect(stored).toHaveLength(1);
+      expect(stored[0].grantId).toBe(grant.id);
+      const text = JSON.stringify(stored);
+      expect(text).not.toContain('Mozilla');
+      expect(text).not.toContain('131.0');
+      expect(text).not.toContain('203.0.113.9');
+    });
+
+    it('updates the label when the same connection is allowed again from another browser, and keeps it when the provider saves the grant', async () => {
+      const first = await atConsent();
+      const allowed = await allow(first, CHROME_MAC);
+      await first.browser.oauth(allowed.headers.get('location')!);
+      const again = await atConsent({ browser: first.browser, clientId: first.clientId, admin: first.admin, scope: 'mcp:admin openid' });
+      expect((await allow(again, SAFARI_IOS)).status).toBe(303);
+      const [grant] = await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'));
+      await new PostgresOAuthAdapter('RefreshToken').upsert('rt-label2', { jti: 'rt-label2', grantId: grant.id }, 3600);
+      expect((await listConnections()).map((x) => x.connectedFrom)).toEqual(['Safari on iOS']);
+      expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'GrantDevice'))).toHaveLength(1);
+    });
+
+    it('says "Unknown browser" without a User-Agent, and a connection from before this has none', async () => {
+      const c = await atConsent();
+      await allow(c);
+      const [grant] = await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'));
+      await new PostgresOAuthAdapter('RefreshToken').upsert('rt-label3', { jti: 'rt-label3', grantId: grant.id }, 3600);
+      expect((await listConnections())[0].connectedFrom).toBe('Unknown browser');
+      await testDb.db.delete(oauthRecords).where(eq(oauthRecords.kind, 'GrantDevice'));
+      expect((await listConnections())[0].connectedFrom).toBeNull();
+    });
+
+    it('removes the label with the connection', async () => {
+      const c = await atConsent();
+      await allow(c, CHROME_MAC);
+      const [grant] = await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'));
+      await (await import('./connections.service')).disconnect(grant.id);
+      expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'GrantDevice'))).toHaveLength(0);
+    });
   });
 
   it('puts an existing grant back as it was, and keeps it, when the interaction can not be finished for a returning app', async () => {

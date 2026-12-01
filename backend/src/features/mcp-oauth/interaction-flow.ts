@@ -15,6 +15,7 @@ import 'server-only';
 
 import { displayAppName } from './app-name';
 import { consentCsrfToken, isValidConsentCsrf } from './consent-csrf';
+import { recordGrantDevice } from './grant-device';
 import { capturingResponse, toNodeRequest } from './node-bridge';
 import { isVerifiedClient, markOAuthClientUsed } from './oauth-adapter';
 import { ALLOWED_METADATA_CLIENT_IDS, ALLOWED_METADATA_CLIENTS, OAUTH_PATHS, SCOPE_TEXT } from './oauth-config';
@@ -203,7 +204,10 @@ export async function answerConsent(request: Request, uid: string, person: Perso
     }
     // Kept for a month after this, even if no connection is left (see deleteExpiredOAuthRecords)
     await markOAuthClientUsed(String(details.params.client_id));
-    return await finish(opened, { consent: details.grantId ? {} : { grantId } }, true);
+    const step = await finish(opened, { consent: details.grantId ? {} : { grantId } }, true);
+    // Where this was allowed from, a coarse label only (the latest on re-consent). Cosmetic: a failure here never undoes the sign-in
+    await recordGrantDevice(grantId, request.headers.get('user-agent')).catch((cause) => logger.error('Could not save where a connection was allowed from', cause instanceof Error ? cause : new Error(String(cause)), { grantId }));
+    return step;
   } catch (error) {
     // A new grant that the interaction never took would be listed as a connected app that was never finished
     if (details.grantId) await before?.save().catch((cause) => logger.error('Could not put a grant back as it was', cause instanceof Error ? cause : new Error(String(cause)), { grantId }));

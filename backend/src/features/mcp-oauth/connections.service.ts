@@ -12,6 +12,7 @@ import 'server-only';
 import { and, eq, inArray, max, sql } from 'drizzle-orm';
 
 import { displayAppName } from './app-name';
+import { grantDevices } from './grant-device';
 import { grantHasLiveToken, PostgresOAuthAdapter } from './oauth-adapter';
 import { ALLOWED_METADATA_CLIENTS, ALLOWED_METADATA_CLIENT_IDS } from './oauth-config';
 
@@ -31,6 +32,8 @@ export type AiAppConnection = {
   connectedAt: string | null;
   /** The last time the app signed in or refreshed its tokens */
   lastActiveAt: string | null;
+  /** Browser and system the person allowed it in, e.g. "Chrome on macOS"; null for a connection made before this was kept */
+  connectedFrom: string | null;
 };
 
 type GrantPayload = { jti?: string; accountId?: string; clientId?: string; iat?: number; openid?: { scope?: string }; resources?: Record<string, string> };
@@ -65,7 +68,7 @@ export async function listConnections(filter: { userId?: string } = {}): Promise
 
   const payloads = grants.map((g) => g.payload as GrantPayload);
   const clients = [...new Set(payloads.map((p) => p.clientId).filter((c): c is string => !!c))];
-  const [names, verified, people, active] = await Promise.all([
+  const [names, verified, people, active, devices] = await Promise.all([
     clientNames(clients),
     verifiedClients(clients),
     db.select({ id: user.id, email: user.email, firstName: user.firstName, lastName: user.lastName })
@@ -74,6 +77,7 @@ export async function listConnections(filter: { userId?: string } = {}): Promise
       .from(oauthRecords)
       .where(and(inArray(oauthRecords.kind, ['AccessToken', 'RefreshToken']), inArray(oauthRecords.grantId, grants.map((g) => g.id))))
       .groupBy(oauthRecords.grantId),
+    grantDevices(grants.map((g) => g.id)),
   ]);
   const peopleById = new Map(people.map((p) => [p.id, p]));
   const lastById = new Map(active.map((a) => [a.grantId, a.last]));
@@ -94,6 +98,7 @@ export async function listConnections(filter: { userId?: string } = {}): Promise
       scopes,
       connectedAt: iso(p.iat) ?? grant.createdAt.toISOString(),
       lastActiveAt: lastById.get(grant.id)?.toISOString() ?? null,
+      connectedFrom: devices.get(grant.id) ?? null,
     }];
   });
 }
