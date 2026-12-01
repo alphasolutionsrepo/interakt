@@ -75,6 +75,9 @@ export function buildSummarySources(
 export function safeUrl(value: unknown): string | undefined {
   const url = typeof value === 'string' ? cleanText(value) : undefined;
   if (!url || url.length > MAX_URL_CHARS || /\s/.test(url)) return undefined;
+  // Browsers drop control characters and read a backslash as a slash, so either could turn a
+  // harmless-looking value into another scheme or another host
+  if (/[\u0000-\u001f\u007f\\]/.test(url)) return undefined;
   if (url.startsWith('//')) return undefined;
   if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return /^https?:\/\//i.test(url) ? url : undefined;
   return url;
