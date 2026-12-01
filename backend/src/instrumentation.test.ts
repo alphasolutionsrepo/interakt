@@ -2,10 +2,13 @@
 
 /**
  * Boot wiring for graceful shutdown: register() takes over SIGTERM/SIGINT when Next.js has been
- * told to leave them (NEXT_MANUAL_SIG_HANDLE), and `npm run start` sets that.
+ * told to leave them (NEXT_MANUAL_SIG_HANDLE), which the Docker image and `npm run start`
+ * (scripts/start.js) set.
  */
 
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -59,9 +62,22 @@ describe('register() and shutdown handlers', () => {
 });
 
 describe('npm run start', () => {
-  it('sets NEXT_MANUAL_SIG_HANDLE so Next.js does not exit on the signal itself', () => {
+  it('runs scripts/start.js, a node script, so it works on every platform (no VAR=value prefix)', () => {
     const pkg = JSON.parse(readFileSync(path.resolve(__dirname, '../package.json'), 'utf8'));
-    expect(pkg.scripts.start).toMatch(/NEXT_MANUAL_SIG_HANDLE=true\s+next start/);
+    expect(pkg.scripts.start).toBe('node scripts/start.js');
+  });
+
+  it('starts next start in its own process with NEXT_MANUAL_SIG_HANDLE set, passing arguments on', () => {
+    // A preload prints the variable as the process ends: the same process that ran next
+    const dir = mkdtempSync(path.join(tmpdir(), 'start-script-'));
+    const preload = path.join(dir, 'print-env.cjs');
+    writeFileSync(preload, "process.on('exit', () => process.stdout.write('\\nSIG=' + process.env.NEXT_MANUAL_SIG_HANDLE + '\\n'));");
+    const env = { ...process.env };
+    delete env.NEXT_MANUAL_SIG_HANDLE;
+    const out = execFileSync(process.execPath, ['--require', preload, path.resolve(__dirname, '../scripts/start.js'), '--help'], { env, encoding: 'utf8' });
+    rmSync(dir, { recursive: true, force: true });
+    expect(out).toContain('Usage: next start');
+    expect(out).toContain('SIG=true');
   });
 });
 

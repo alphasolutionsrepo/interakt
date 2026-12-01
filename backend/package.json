@@ -34,7 +34,7 @@
     "dev": "next dev",
     "prebuild": "npm run widgets:install && npm run widgets:build",
     "build": "next build",
-    "start": "NEXT_MANUAL_SIG_HANDLE=true next start",
+    "start": "node scripts/start.js",
     "lint": "eslint .",
     "lint:fix": "eslint --fix .",
     "lint:strict": "eslint --max-warnings=0 .",

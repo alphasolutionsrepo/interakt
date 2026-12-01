@@ -83,8 +83,9 @@ export async function trackUsage(metrics: AIUsageMetrics): Promise<void> {
 /**
  * Flush pending analytics to database
  */
-export async function flushAnalytics(): Promise<void> {
-    if (analyticsQueue.length === 0) return;
+/** Forward one batch to the analytics collector; returns how many events it forwarded (0 when the queue is empty or the hand-off failed) */
+export async function flushAnalytics(): Promise<number> {
+    if (analyticsQueue.length === 0) return 0;
 
     // Take items from queue
     const batch = analyticsQueue.splice(0, BATCH_SIZE);
@@ -120,12 +121,14 @@ export async function flushAnalytics(): Promise<void> {
         logger.debug('Forwarded AI analytics to collector', {
             count: batch.length,
         });
+        return batch.length;
     } catch (error) {
         // Re-add to queue on failure (will retry next flush)
         analyticsQueue.unshift(...batch);
         logger.error('Failed to write analytics batch', error as Error, {
             count: batch.length,
         });
+        return 0;
     }
 }
 

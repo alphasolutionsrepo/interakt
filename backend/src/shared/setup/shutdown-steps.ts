@@ -23,8 +23,9 @@ export function shutdownSteps(): ShutdownStep[] {
       run: async () => {
         const ai = await import('@/features/ai-service');
         ai.stopAnalyticsFlush();
-        // Each flush forwards one batch to the analytics collector; the analytics step after this one stores them
-        for (let i = 0; i < MAX_AI_USAGE_BATCHES; i++) await ai.flushAnalytics();
+        // Each flush forwards one batch to the analytics collector; the analytics step after this one stores them.
+        // Stops at the first pass that forwards nothing (queue empty, or the hand-off failed)
+        for (let i = 0; i < MAX_AI_USAGE_BATCHES; i++) if ((await ai.flushAnalytics()) === 0) break;
       },
     },
     {
