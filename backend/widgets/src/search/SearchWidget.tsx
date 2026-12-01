@@ -13,6 +13,7 @@ import type {
   SearchResultHit,
 } from '../shared/types';
 import { createShadowHost } from '../shared/shadow-host';
+import { safeLink } from '../shared/safe-link';
 import { searchShortcutLabel } from '../shared/shortcut';
 import { isMouseClick } from '../shared/pointer';
 import { resolveTheme } from '../shared/theme';
@@ -118,6 +119,8 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
   const displayConfig = useSignal<DisplayConfig | null>(null);
   /** The results the current summary was given, in prompt order: citation [n] is entry n-1. */
   const summarySources = useSignal<SummarySource[]>([]);
+  /** The query the results did not answer: no overview is shown, and it is not asked for again. */
+  const summaryDeclinedFor = useSignal<string | null>(null);
   /** All facets returned by the search — only the first `terms` facet is rendered as category chips. */
   const facets = useSignal<Facet[]>([]);
   /**
@@ -216,6 +219,7 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
     // Any in-flight summary belongs to the previous query — cancel it.
     cancelSummary();
     summaryStoppedForRef.current = null;
+    summaryDeclinedFor.value = null;
 
     if (!q.trim()) {
       // A search still on its way is out of date now: its answer must not fill the results back in
@@ -333,7 +337,8 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
     const sent = hits.slice(0, 10);
     summarySources.value = sent.map((h) => {
       const r = renderResultFields(h, displayConfig.value);
-      return { title: r.titleText, url: r.url };
+      // Only web links: a citation's href comes from the index's data
+      return { title: r.titleText, url: safeLink(r.url) };
     });
 
     try {
@@ -341,13 +346,16 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
         query: q,
         // The real total, so the overview can say how much there is to look at
         totalResults: total.value || hits.length,
-        results: sent.map((h) => ({
+        results: sent.map((h, i) => ({
           id: h.id,
           index: { id: 'default', name: 'default' },
           fields: h.source ?? {},
+          // The title and link the visitor sees on the result: the links in the overview match
+          title: summarySources.value[i].title,
+          url: summarySources.value[i].url,
         })),
       };
-      for await (const token of streamSummarize(
+      for await (const item of streamSummarize(
         apiBaseUrl,
         config.accessToken,
         payload,
@@ -356,7 +364,15 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
       )) {
         // Bail if the query has moved on.
         if (lastQueryRef.current !== q) return;
-        summary.value += token;
+        if ('text' in item) {
+          summary.value += item.text;
+        } else if (item.outcome === 'no_answer') {
+          // The results do not answer it: no overview, and no asking again for this query.
+          // Any text already shown is taken back.
+          summary.value = '';
+          summaryDeclinedFor.value = q;
+          config.onEvent?.({ type: 'search:summary_no_answer', payload: { query: q } });
+        }
       }
     } catch (err) {
       if (err instanceof ApiError && (err.status === 403 || err.status === 404)) {
@@ -371,7 +387,7 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
       if (summaryAbortRef.current === ac) {
         summaryStreaming.value = false;
         // Nothing came back (an error or an empty answer): the visitor can ask again
-        if (!ac.signal.aborted && summary.value === '' && summaryForRef.current === q) summaryForRef.current = null;
+        if (!ac.signal.aborted && summary.value === '' && summaryForRef.current === q && summaryDeclinedFor.value !== q) summaryForRef.current = null;
       }
     }
   };
@@ -557,7 +573,7 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
             <AiSummary text={summary.value} streaming={summaryStreaming.value} sources={summarySources.value} />
           )}
           {summaryOnClick && !summary.value && !summaryStreaming.value && !loading.value
-            && query.value.trim() !== '' && query.value === lastQueryRef.current && startsSummary() && (
+            && query.value.trim() !== '' && query.value === lastQueryRef.current && summaryDeclinedFor.value !== query.value && startsSummary() && (
             <button type="button" class="ik-summary-ask" onClick={() => startSummaryNow(lastQueryRef.current)}>
               <span aria-hidden="true">✦</span> AI summary
             </button>
@@ -1008,28 +1024,32 @@ interface SummarySource {
   url?: string;
 }
 
-/** A citation marker: a numbered chip linking to the cited result. */
-function Citation({ n, sources }: { n: number; sources: SummarySource[] }) {
+/**
+ * A cited page: its title as a link, no number. A page already cited in the same paragraph
+ * (`seen`) is not repeated.
+ */
+function Citation({ n, sources, seen }: { n: number; sources: SummarySource[]; seen: Set<number> }) {
   const src = sources[n - 1];
-  if (!src) return null; // the model cited a result it wasn't given: drop it
+  if (!src || seen.has(n)) return null; // not a result it was given, or already shown here
+  seen.add(n);
   return src.url ? (
-    <a class="ik-cite" href={src.url} target="_blank" rel="noopener noreferrer" title={src.title}>
-      {n}
+    <a class="ik-cite-link" href={src.url} target="_blank" rel="noopener noreferrer" title={src.title}>
+      {src.title}
     </a>
   ) : (
-    <span class="ik-cite" title={src.title}>{n}</span>
+    <span class="ik-cite-link" title={src.title}>{src.title}</span>
   );
 }
 
-function Runs({ runs, sources, labelLink }: { runs: InlineRun[]; sources: SummarySource[]; labelLink?: number | null }) {
-  // A list item's lead bold label links to the page it cites, like its citation chip
+function Runs({ runs, sources, seen, labelLink }: { runs: InlineRun[]; sources: SummarySource[]; seen: Set<number>; labelLink?: number | null }) {
+  // A list item's lead bold label links to the page it cites, like its citation link
   const labelUrl = labelLink ? sources[labelLink - 1]?.url : undefined;
   const labelIndex = labelUrl ? runs.findIndex((r) => r.kind === 'bold') : -1;
   return (
     <>
       {runs.map((r, i) =>
         r.kind === 'cite' ? (
-          <Citation key={i} n={r.n} sources={sources} />
+          <Citation key={i} n={r.n} sources={sources} seen={seen} />
         ) : r.kind === 'bold' && i === labelIndex ? (
           <a key={i} class="ik-summary-label" href={labelUrl} target="_blank" rel="noopener noreferrer">
             <strong>{r.text}</strong>
@@ -1058,35 +1078,36 @@ function AiSummary({ text, streaming, sources }: { text: string; streaming: bool
       <div class={`ik-summary-body${isEmpty ? ' ik-summary-body--loading' : ''}`}>
         {isEmpty
           ? 'Summarizing results…'
-          : blocks.map((b, i) =>
-              b.kind === 'paragraph' ? (
+          : blocks.map((b, i) => {
+              // One set per paragraph or list: a page is linked once in it
+              const seen = new Set<number>();
+              return b.kind === 'paragraph' ? (
                 <p key={i}>
-                  <Runs runs={b.runs} sources={sources} labelLink={labelCitation(b.runs)} />
+                  <Runs runs={b.runs} sources={sources} seen={seen} labelLink={labelCitation(b.runs)} />
                 </p>
               ) : (
                 <ul key={i}>
                   {b.items.map((item, j) => (
                     <li key={j}>
-                      <Runs runs={item} sources={sources} labelLink={labelCitation(item)} />
+                      <Runs runs={item} sources={sources} seen={seen} labelLink={labelCitation(item)} />
                     </li>
                   ))}
                 </ul>
-              ),
-            )}
+              );
+            })}
         {streaming && !isEmpty && <span class="ik-summary-caret" aria-hidden="true" />}
       </div>
       {!streaming && cited.length > 0 && (
-        <div class="ik-summary-sources">
+        <div class="ik-summary-sources" aria-label="Sources">
+          <span class="ik-summary-sources-label">Sources</span>
           {cited.map((n) => {
             const src = sources[n - 1];
             return src.url ? (
-              <a key={n} class="ik-summary-source" href={src.url} target="_blank" rel="noopener noreferrer">
-                <span class="ik-cite">{n}</span>
+              <a key={n} class="ik-summary-source" href={src.url} target="_blank" rel="noopener noreferrer" title={src.title}>
                 <span class="ik-summary-source-title">{src.title}</span>
               </a>
             ) : (
-              <span key={n} class="ik-summary-source">
-                <span class="ik-cite">{n}</span>
+              <span key={n} class="ik-summary-source" title={src.title}>
                 <span class="ik-summary-source-title">{src.title}</span>
               </span>
             );

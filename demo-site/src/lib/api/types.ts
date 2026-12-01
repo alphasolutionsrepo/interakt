@@ -126,6 +126,8 @@ export interface SummarizeRequest {
 // SSE event types
 export type SummarizeEvent =
   | { type: 'content'; text: string }
+  /** `no_answer`: none of the results answer the search; any text sent before it is to be taken back */
+  | { type: 'outcome'; outcome: 'answered' | 'no_answer' }
   | { type: 'done'; usage?: { promptTokens: number; completionTokens: number; totalTokens: number }; messageId?: string }
   | { type: 'error'; error: string };
 

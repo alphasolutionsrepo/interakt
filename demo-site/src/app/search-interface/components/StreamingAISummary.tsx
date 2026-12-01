@@ -32,6 +32,7 @@ export function StreamingAISummary({ query, results, totalResults, displayConfig
     isStreaming,
     isComplete,
     isCollapsed,
+    noAnswer,
     shouldShow,
     generate,
     reset,
@@ -85,7 +86,8 @@ export function StreamingAISummary({ query, results, totalResults, displayConfig
   };
 
   // Show prompt to generate if no summary but enough results
-  const showGeneratePrompt = !shouldShow && !isStreaming && query && hasEnoughResults && !isSearchLoading;
+  // Not when the results did not answer the search: there is nothing to generate
+  const showGeneratePrompt = !shouldShow && !isStreaming && !noAnswer && query && hasEnoughResults && !isSearchLoading;
 
   // Show the component if we have summary/streaming OR if we can generate
   if (!shouldShow && !isStreaming && !showGeneratePrompt) {

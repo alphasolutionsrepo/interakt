@@ -70,6 +70,42 @@ The display configuration is included so your frontend can format result cards c
 
 Without `language`, the summary is written in the language of the index the results came from, when all the results come from indexes set to the same language (an index set to *English*, *Standard* or *CJK* names none: the summary then follows the language of its results, which gives English for English pages). Otherwise the model matches the language of the search results. A tag that names no language, such as `und` (undetermined), is treated as if none was sent. An invalid tag is refused with a 400.
 
+## Links to the supporting pages
+
+The summary text is plain by default: a page that draws the text itself gets it unchanged. To get links to the pages the summary uses, send `"citations": "inline"` with the request (`"none"` is the default). The stream carries each page's title and address, so your own front end can show links with the page title as the link text, with no numbers:
+
+1. A `sources` event comes first. It lists the results the summary was written from, each with `n` (the number the summary uses for it), `title`, `url` when the result has an address, plus `id`, `indexId` and `indexName`.
+2. With `"citations": "inline"`, the summary text marks the pages it uses with their numbers in square brackets at the end of the sentence, for example `[2]` or `[1][3]`. Replace each marker with a link to that page, using its `title`. Without it the markers are left out of the text.
+3. After the text, a `citations` event lists the pages the summary cited, in the order they first appear and each once: `n`, `id`, `title` and `url`. Use it for a "Sources" row. The `sources`, `citations`, `outcome` and `done` events are sent whichever way you ask, so a page that shows plain text can still list its sources.
+
+The title comes from, in order: the `title` you send with the result, the experience's title field (see [Display configuration](../concepts/display-configuration)), then `title`, `name`, `heading` or `label` in the result's fields. The address works the same way with `url`, `link` or `href`. A title over 300 characters is shortened. Addresses that are not `http`, `https` or a relative path, and addresses over 2000 characters, are left out; the request still works. To make the links match what your page shows, send `title` and `url` with each result:
+
+```json
+{ "id": "p1", "index": { "id": "<index id>", "name": "pages" }, "fields": { "...": "..." }, "title": "Opening hours", "url": "/opening-hours" }
+```
+
+## When the results don't answer
+
+When none of the results address the question, the summary says so instead of guessing. The stream sends `{"type":"outcome","outcome":"no_answer"}` and no text, and the final `done` event carries `"outcome": "no_answer"`. Show your normal results, and hide the summary box on `no_answer` (also if some text was already shown). The search itself is unaffected.
+
+If the results cover only part of the question, the summary answers that part and says in one sentence what the results don't cover; that counts as answered. Related results, such as similar items in a shop, also count as answered.
+
+Custom instructions set the length, format and tone of the summary. They don't turn off the links to pages or the no-answer reply.
+
+Events, in order:
+
+| Event | When | Fields |
+|---|---|---|
+| `sources` | First | `sources`: `id`, `indexId`, `indexName`, `title`, `n`, `url` |
+| `outcome` | Before the first text, or instead of any text | `outcome`: `answered` or `no_answer` |
+| `content` | While the summary is written | `text` (with `[n]` markers only when you ask for `"citations": "inline"`) |
+| `outcome` | Rarely, after some text | `no_answer`: take the text so far back and show no overview. The last `outcome` is the one that counts |
+| `citations` | After the text, when answered | `citations`: `n`, `id`, `title`, `url` |
+| `done` | The end | `usage`, `messageId`, `outcome` |
+| `error` | If something fails | `error`, `code` |
+
+The stream ends with `[DONE]`. A client that ignores `outcome` and `citations` still gets the text, and no text when the results don't answer.
+
 ## Where to find the full request and response shape
 
 The exact JSON shape evolves. Two living references that are always current:
