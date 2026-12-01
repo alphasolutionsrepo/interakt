@@ -104,7 +104,8 @@ export const OAUTH_MAX_BODY_BYTES = 64 * 1024;
  * (everyone using that service shares these addresses). Anthropic's published outbound range, from
  * https://platform.claude.com/docs/en/api/ip-addresses . ChatGPT has no published range that is
  * confirmed, so it is not listed. IPv4 CIDR only. Whether a request is from one depends on
- * CLIENT_IP_SOURCE being right (Health checks it): an address that can't be read is not trusted.
+ * CLIENT_IP_SOURCE being set and right (Health checks it): an address that can't be read is not
+ * trusted, and while CLIENT_IP_SOURCE is unset no address is (the caller could write it).
  */
 export const TRUSTED_AI_APP_RANGES: readonly string[] = ['160.79.104.0/21'];
 

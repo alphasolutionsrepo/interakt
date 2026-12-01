@@ -48,7 +48,7 @@ A person who manages users (and only such a person) also sees the connections of
 
 ## Firewalls
 
-Claude connects to Interakt from Anthropic's servers, not from your computer. If a firewall protects your Interakt address, allow Anthropic's published outbound IP address ranges (find them in Anthropic's documentation). Claude Code runs on your own computer and needs no change. Interakt also limits how many apps one client address may register (10 an hour), except from Anthropic's published range; for that to work, `CLIENT_IP_SOURCE` must be set right (Health checks it).
+Claude connects to Interakt from Anthropic's servers, not from your computer. If a firewall protects your Interakt address, allow Anthropic's published outbound IP address ranges (find them in Anthropic's documentation). Claude Code runs on your own computer and needs no change. Interakt also limits how many apps one client address may register (10 an hour), except from Anthropic's published range; for that to work, set `CLIENT_IP_SOURCE` explicitly (for one proxy in front: `forwarded-for:1`) so Claude's sign-ins aren't limited per address; until then every address, Claude's included, is held to the limit (Health checks it).
 
 ## If something goes wrong
 

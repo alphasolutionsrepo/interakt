@@ -18,7 +18,7 @@ import { countRegisteredOAuthClients } from './oauth-adapter';
 import { ALLOWED_REDIRECT_URLS, CHATGPT_CONNECTOR_CALLBACK, LOOPBACK_HOSTS, OAUTH_PATHS, REGISTRATION_LIMITS, TRUSTED_AI_APP_RANGES } from './oauth-config';
 import { providerRouteKey } from './oauth-paths';
 
-import { clientIp, clientKey, limitFor } from '@/shared/api/client-ip';
+import { clientIp, clientIpSourceIsExplicit, clientKey, limitFor } from '@/shared/api/client-ip';
 import { rateLimiter } from '@/shared/api/rate-limit';
 import { readCappedText } from '@/shared/api/read-capped-text';
 
@@ -50,9 +50,14 @@ for (const range of TRUSTED_AI_APP_RANGES) {
   trustedRanges.addSubnet(network, Number(bits), 'ipv4');
 }
 
-/** Whether a client address is inside a published AI-service range (null: not readable, so not) */
+/**
+ * Whether a client address is inside a published AI-service range (null: not readable, so not).
+ * Only when the deployment has set CLIENT_IP_SOURCE (clientIpSourceIsExplicit): until it says
+ * what is in front of Interakt the address may be one the caller wrote itself, so no address
+ * counts. Registration is then limited per address for everyone and nothing is verified by range.
+ */
 export function isTrustedAiAppAddress(address: string | null): boolean {
-  if (!address) return false;
+  if (!address || !clientIpSourceIsExplicit()) return false;
   // An IPv4 address that arrived in IPv6 form (::ffff:a.b.c.d) is still that address
   const v4 = address.startsWith('::ffff:') ? address.slice(7) : address;
   return isIP(v4) === 4 && trustedRanges.check(v4, 'ipv4');
@@ -120,7 +125,7 @@ export async function checkRegistration(request: Request, body: string | null): 
   // range (TRUSTED_AI_APP_RANGES: claude.ai registers a new app per fresh connection for everyone,
   // all from those addresses), which is bounded by the total below and the one-hour expiry of an
   // app nobody allows. Redirect hosts don't matter here: anyone can name claude.ai in a redirect.
-  // An address that can't be read (CLIENT_IP_SOURCE not right) is never trusted. The unit is taken
+  // An address that can't be read, or any address while CLIENT_IP_SOURCE is not set, is never trusted. The unit is taken
   // up front and in one step (nothing awaited between the check and the count, so a burst of
   // registrations can't all pass), and given back if the registration is refused at the total.
   const key = clientKey(request);

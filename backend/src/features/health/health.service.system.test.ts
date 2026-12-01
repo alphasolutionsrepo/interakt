@@ -75,3 +75,29 @@ describe('checkSystemHealth', () => {
     expect(broken.status).toBe('unhealthy');
   });
 });
+
+describe('AI apps and client addresses note', () => {
+  const NOTE = 'AI apps and client addresses';
+
+  it('shows while the AI apps switch is on and CLIENT_IP_SOURCE is not set: degraded (not unhealthy), in plain words', async () => {
+    switches.aiAppsAdmin = true;
+    vi.stubEnv('CLIENT_IP_SOURCE', '');
+    vi.stubEnv('SECRETS_ENCRYPTION_KEY', 'ab'.repeat(32));
+    vi.stubEnv('AUTH_SECRET', 'a-long-enough-secret-for-tests-1234');
+    const health = await checkSystemHealth();
+    const note = health.services.find((s) => s.name === NOTE);
+    expect(note?.status).toBe('degraded');
+    expect(note?.message).toContain("Claude's sign-ins count against the per-address registration limit (10 an hour, shared by all claude.ai users) until CLIENT_IP_SOURCE says what is in front of Interakt.");
+    expect(health.status).toBe('degraded');
+  });
+
+  it('is absent once CLIENT_IP_SOURCE is set, and while the switch is off', async () => {
+    vi.stubEnv('CLIENT_IP_SOURCE', '');
+    expect((await checkSystemHealth()).services.map((s) => s.name)).not.toContain(NOTE);
+    switches.aiAppsAdmin = true;
+    vi.stubEnv('CLIENT_IP_SOURCE', 'forwarded-for:1');
+    vi.stubEnv('SECRETS_ENCRYPTION_KEY', 'ab'.repeat(32));
+    vi.stubEnv('AUTH_SECRET', 'a-long-enough-secret-for-tests-1234');
+    expect((await checkSystemHealth()).services.map((s) => s.name)).not.toContain(NOTE);
+  });
+});

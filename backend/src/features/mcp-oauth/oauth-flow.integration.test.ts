@@ -351,6 +351,22 @@ describe('registering an app', () => {
     for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests * 3; i++) expect((await post('160.79.104.40')).status).toBe(201);
   });
 
+  it('trusts the published range only once CLIENT_IP_SOURCE is set: with it unset, a forged X-Forwarded-For gets the per-address limit', async () => {
+    vi.stubEnv('CLIENT_IP_SOURCE', '');
+    try {
+      const post = () => oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '160.79.104.5' }, body: JSON.stringify({ client_name: 'App', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] }),
+      }));
+      for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests; i++) expect((await post()).status).toBe(201);
+      expect((await post()).status).toBe(429);
+      // set to say one proxy is in front, the same request is exempt
+      vi.stubEnv('CLIENT_IP_SOURCE', 'forwarded-for:1');
+      for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests * 2; i++) expect((await post()).status).toBe(201);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('refuses a registration with a NUL or a lone surrogate (400, not a 500 from the database), and answers a storage failure as JSON', async () => {
     const post = (text: string) => oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9' }, body: text }));
     for (const text of ['{"client_name":"A\\u0000","redirect_uris":["http://localhost/callback"]}', '{"client_name":"App\\ud83d","redirect_uris":["http://localhost/callback"]}']) {
@@ -701,6 +717,21 @@ describe('the consent form', () => {
     expect(view).toMatchObject({ appName: 'Claude', verified: true });
     expect(text).not.toContain('Not verified');
     // and in the connections list, once connected
+  });
+
+  it('does not mark a claude.ai registration verified by an address in the range while CLIENT_IP_SOURCE is unset', async () => {
+    vi.stubEnv('CLIENT_IP_SOURCE', '');
+    try {
+      const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': '160.79.104.9' },
+        body: JSON.stringify({ client_name: 'Claude', redirect_uris: [CLAUDE] }),
+      }));
+      expect(res.status).toBe(201);
+      const { view } = await viewFor(((await res.json()) as { client_id: string }).client_id, CLAUDE);
+      expect(view).toMatchObject({ verified: false });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('accepts the same registration from any other address but shows it as an app that calls itself that, not verified, with where it signs in', async () => {

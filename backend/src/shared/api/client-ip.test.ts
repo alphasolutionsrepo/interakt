@@ -7,7 +7,7 @@ vi.mock('@/shared/logger/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() }),
 }));
 
-import { clientIp, clientKey, limitFor, resetClientIpWarnings, clientAddressSetup, resetClientAddressSetup } from './client-ip';
+import { clientIp, clientIpSourceIsExplicit, clientKey, limitFor, resetClientIpWarnings, clientAddressSetup, resetClientAddressSetup } from './client-ip';
 
 function request(headers: Record<string, string> | Headers) {
   return { headers: headers instanceof Headers ? headers : new Headers(headers) };
@@ -337,5 +337,24 @@ describe('clientKey groups IPv6 by prefix', () => {
   it('counts a mapped address as the IPv4 address, IPv4 unchanged', () => {
     expect(key('::ffff:1.2.3.4')).toEqual({ key: '1.2.3.4', shared: false });
     expect(key('1.2.3.4').key).toBe('1.2.3.4');
+  });
+});
+
+describe('clientIpSourceIsExplicit', () => {
+  it.each([[undefined], [''], ['  '], ['nonsense'], ['forwarded-for:0'], ['forwarded-for:x'], ['header:bad name'], ['none']])('is false for CLIENT_IP_SOURCE=%j', (setting) => {
+    if (setting !== undefined) vi.stubEnv('CLIENT_IP_SOURCE', setting);
+    else vi.stubEnv('CLIENT_IP_SOURCE', '');
+    expect(clientIpSourceIsExplicit()).toBe(false);
+  });
+
+  it.each([['forwarded-for:1'], ['forwarded-for:2'], ['forwarded-for'], ['header:x-azure-socketip']])('is true for CLIENT_IP_SOURCE=%s', (setting) => {
+    vi.stubEnv('CLIENT_IP_SOURCE', setting);
+    expect(clientIpSourceIsExplicit()).toBe(true);
+  });
+
+  it('is false for forwarded-for when TRUSTED_PROXY_HOPS it depends on is invalid', () => {
+    vi.stubEnv('CLIENT_IP_SOURCE', 'forwarded-for');
+    vi.stubEnv('TRUSTED_PROXY_HOPS', 'abc');
+    expect(clientIpSourceIsExplicit()).toBe(false);
   });
 });
