@@ -362,6 +362,8 @@ export interface SummarizeAPIRequest {
   instruction?: string;
   /** Language tag the summary is written in, e.g. `da`, `nb`, `de-DE` */
   language?: string;
+  /** `inline` keeps the [n] markers in the summary text; the default `none` sends plain text */
+  citations?: 'inline' | 'none';
 }
 
 /**
@@ -394,7 +396,22 @@ export interface DocumentReference {
   indexId: string;
   indexName: string;
   title?: string;
+  /** AI summary: the number the model cites this page by ([1], [2] …) */
+  n?: number;
+  /** AI summary: the page's address (http(s) or relative), when the result has one */
+  url?: string;
   relevance?: number;
+}
+
+/** How an AI summary ended: it answered the search, or the results did not answer it */
+export type SummaryOutcome = 'answered' | 'no_answer';
+
+/** A page an AI summary cites */
+export interface SummaryCitation {
+  n: number;
+  id: string;
+  title: string;
+  url?: string;
 }
 
 // ============================================================================
@@ -421,8 +438,11 @@ export interface StreamSearchResult {
  * - response_start: AI is generating final response (frontend shows typing indicator)
  * - content: Text content from AI (for markdown streaming)
  * - preset: Structured response with preset format (frontend renders progressively)
- * - sources: Document references used
- * - done: Stream complete with usage stats
+ * - sources: Document references used (AI summary: each with its number `n` and its `url`)
+ * - outcome: AI summary only. `answered` before the first text, or `no_answer` when the results
+ *   do not answer the search (no text follows; a late `no_answer` takes the text so far back)
+ * - citations: AI summary only. The pages the answer cites, in order of first use, once each
+ * - done: Stream complete with usage stats (AI summary: and its `outcome`)
  * - error: Error occurred
  */
 export type ChatStreamEvent =
@@ -434,7 +454,9 @@ export type ChatStreamEvent =
   | { type: 'content'; text: string; content?: string }
   | { type: 'preset'; preset: string; content: unknown }
   | { type: 'sources'; sources: DocumentReference[] }
-  | { type: 'done'; usage: TokenUsage; messageId: string }
+  | { type: 'outcome'; outcome: SummaryOutcome }
+  | { type: 'citations'; citations: SummaryCitation[] }
+  | { type: 'done'; usage: TokenUsage; messageId: string; outcome?: SummaryOutcome }
   | { type: 'error'; error: string; code?: string };
 
 // ============================================================================

@@ -151,6 +151,7 @@ Every host can pass `onEvent` to pipe widget activity into GA4, Segment, PostHog
 | `search:query` | Query submitted (fires before results land) | `{ query: string }` |
 | `search:results` | Results returned for a query | `{ query: string, count: number }` |
 | `search:no_results` | Query returned zero hits | `{ query: string }` |
+| `search:summary_no_answer` | The AI summary found nothing in the results that answers the query, so no summary is shown | `{ query: string }` |
 | `search:result_clicked` | User clicked a result row | `{ id: string, url?: string }` |
 
 ## Deferred capabilities

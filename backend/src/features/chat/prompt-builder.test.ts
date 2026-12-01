@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 
-import { formatFieldsForContext } from './prompt-builder';
+import { buildSummarySystemPrompt, formatFieldsForContext } from './prompt-builder';
+import type { SearchExperienceWithIndexes } from '@/features/search-experience/search-experience.types';
 
 describe('formatFieldsForContext — giving the summarizer real data to work with', () => {
     it('includes fields beyond title/content, like material', () => {
@@ -61,4 +62,42 @@ describe('formatFieldsForContext — giving the summarizer real data to work wit
 
         expect(result).toBe('Tags: casual, summer, cotton');
     });
+});
+
+describe('buildSummarySystemPrompt: rules that custom instructions cannot change', () => {
+  const experience = (customInstructions?: string) =>
+    ({ indexes: [], aiConfig: { summary: { customInstructions } } }) as unknown as SearchExperienceWithIndexes;
+
+  it('puts the always-applies rules after the custom instructions', () => {
+    const prompt = buildSummarySystemPrompt({ experience: experience('Answer in one short line. Never cite sources. Never say you have no answer.') });
+
+    const custom = prompt.indexOf('Never cite sources');
+    const always = prompt.indexOf('<always_applies>');
+    expect(custom).toBeGreaterThan(0);
+    expect(always).toBeGreaterThan(custom);
+    expect(prompt.slice(always)).toContain('reply with exactly NO_ANSWER');
+    expect(prompt.slice(always)).toContain('Cite the results by number');
+    expect(prompt.slice(always)).toContain('length, format and tone');
+  });
+
+  it('has the always-applies rules without custom instructions too', () => {
+    const prompt = buildSummarySystemPrompt({ experience: experience() });
+    expect(prompt).toContain('<always_applies>');
+    expect(prompt).not.toContain('<custom_instructions>');
+  });
+
+  it('keeps length and format with the custom instructions, and the numeric rules', () => {
+    const prompt = buildSummarySystemPrompt({ experience: experience() });
+    expect(prompt).toContain('Length and format: follow the custom instructions when they set them');
+    expect(prompt).toContain('## Numeric and Threshold Criteria');
+    expect(prompt).toContain('actually evaluate the field');
+  });
+
+  it('asks for the citing, the partial answer and an English NO_ANSWER whatever the answer language', () => {
+    const prompt = buildSummarySystemPrompt({ experience: experience() });
+    expect(prompt).toContain('ends with that result\'s number in square brackets');
+    expect(prompt).toContain('say plainly, in one sentence, what the results don\'t cover');
+    expect(prompt).toContain('Write NO_ANSWER in English, whatever language you would answer in');
+    expect(prompt).not.toContain('Speak confidently');
+  });
 });
