@@ -376,7 +376,7 @@ export async function getOverviewMetrics(
         .select({
           total: count(),
           ran: sql<number>`COUNT(CASE WHEN ${toolCallRan(otelSpans)} THEN 1 END)::int`,
-          zeroResults: sql<number>`COUNT(CASE WHEN (${otelSpans.attributes}->>'alpha.v2.step.result_count')::int = 0 THEN 1 END)::int`,
+          zeroResults: sql<number>`COUNT(CASE WHEN ${toolCallFoundNothing(otelSpans)} THEN 1 END)::int`,
           avgDuration: sql<number>`COALESCE(AVG((${otelSpans.attributes}->>'alpha.v2.action_step.duration_ms')::int), 0)`,
         })
         .from(otelSpans)
@@ -461,6 +461,11 @@ export function searchToolCall(otelSpans: typeof import('@/db/analytics-schema')
 /** Tool calls that ran: a failed call found nothing because it didn't run. Older spans count. */
 export function toolCallRan(otelSpans: typeof import('@/db/analytics-schema').otelSpans): SQL {
   return sql`COALESCE(${otelSpans.attributes}->>'alpha.v2.step.tool_success', 'true') <> 'false'`;
+}
+
+/** Tool calls that ran and found nothing: the zero-result count, over the calls that ran. */
+export function toolCallFoundNothing(otelSpans: typeof import('@/db/analytics-schema').otelSpans): SQL {
+  return sql`(${toolCallRan(otelSpans)} AND (${otelSpans.attributes}->>'alpha.v2.step.result_count')::int = 0)`;
 }
 
 function getEmptyOverviewMetrics(): OverviewMetrics {

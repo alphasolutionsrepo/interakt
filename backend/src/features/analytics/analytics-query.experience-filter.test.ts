@@ -355,6 +355,20 @@ describe('searches counted from tool calls (experiences without stored searches)
     expect(await getOverviewMetrics('custom', experience, range)).toMatchObject({ totalSearches: 2, searchesFromToolCalls: true });
   });
 
+  it("doesn't count a failed Search tool call as a zero-result search, even when it reports 0 results", async () => {
+    const experience = id();
+    const search = { executor: 'data_source', operation: 'search' };
+    await testDb.db.insert(otelSpans).values([
+      ...toolTurn(experience, 0, 'api', { ...search, success: true }),
+      ...toolTurn(experience, 0, 'api', { ...search, success: false }),
+      ...toolTurn(experience, 0, 'api', { ...search, success: false }),
+    ]);
+
+    expect(await getOverviewMetrics('24h', experience)).toMatchObject({ totalSearches: 3, zeroResultSearches: 1, zeroResultRate: 1 });
+    const row = (await getExperienceSummaries('24h')).find((s) => s.id === experience);
+    expect(row?.zeroResultRate).toBe(1);
+  });
+
   it("counts an assistant's first search once: its tool call is traced a moment before the search is stored", async () => {
     const experience = id();
     // The tool call's span starts about 100 ms before its search row is stamped

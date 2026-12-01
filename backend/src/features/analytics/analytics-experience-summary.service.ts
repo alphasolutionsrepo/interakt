@@ -11,7 +11,7 @@ import 'server-only';
 
 import { sql, count, eq, gte, inArray, lte, and, isNotNull, type SQL } from 'drizzle-orm';
 import { createLogger } from '@/shared/logger/logger';
-import { abandonedTurn, buildSearchConditions, countedSearch, getDateRange, notTestTraffic, searchToolCall, toolCallRan, type DateRange, type TimeRange } from './analytics-query.service';
+import { abandonedTurn, buildSearchConditions, countedSearch, getDateRange, notTestTraffic, searchToolCall, toolCallFoundNothing, toolCallRan, type DateRange, type TimeRange } from './analytics-query.service';
 import { LIVE_SOURCES } from './analytics.types';
 
 const logger = createLogger('analytics-experience-summary');
@@ -84,7 +84,7 @@ export async function getExperienceSummaries(
         experienceId: otelSpans.experienceId,
         totalSearches: sql<number>`COUNT(*)::int`,
         ranSearches: sql<number>`COUNT(CASE WHEN ${toolCallRan(otelSpans)} THEN 1 END)::int`,
-        zeroResults: sql<number>`COUNT(CASE WHEN (${otelSpans.attributes}->>'alpha.v2.step.result_count')::int = 0 THEN 1 END)::int`,
+        zeroResults: sql<number>`COUNT(CASE WHEN ${toolCallFoundNothing(otelSpans)} THEN 1 END)::int`,
       })
       .from(otelSpans)
       .where(
