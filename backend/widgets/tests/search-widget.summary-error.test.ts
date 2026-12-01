@@ -106,7 +106,9 @@ describe('streamSummarize', () => {
     stubServer(stalled);
     const tokens: string[] = [];
     const reading = (async () => {
-      for await (const t of streamSummarize('https://interakt.test', 'token', { query: 'q', results: [], totalResults: 0 })) tokens.push(t);
+      for await (const item of streamSummarize('https://interakt.test', 'token', { query: 'q', results: [], totalResults: 0 })) {
+        if ('text' in item) tokens.push(item.text);
+      }
     })();
 
     await expect(reading).rejects.toEqual(new ApiError(stalled.error, 500, 'INTERNAL_ERROR'));

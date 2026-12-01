@@ -52,6 +52,12 @@ Both widget cards have a live preview and an editor. Changes to the editor updat
 | Show suggestions | Whether autocomplete suggestions appear as the user types. |
 | Result card layout | Grid, list, or compact. |
 
+### The AI summary in the search widget
+
+Each sentence of the summary that uses a page ends with a short link showing that page's title, and a **Sources** row under the summary lists the pages it drew on. A page used again in the same paragraph is linked once.
+
+When the results don't answer what the visitor asked, no summary box is shown and the results appear as usual. The widget tells your page with the `search:summary_no_answer` event (`{ query }`), which you can use for your own analytics.
+
 ### Chat-specific fields
 
 | Field | What it controls |

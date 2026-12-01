@@ -1,7 +1,8 @@
 // src/hooks/use-ai-summary.test.tsx
 
 /**
- * An AI summary's citations number the results it was written from. The
+ * An AI summary links the pages it uses by title (no numbers), and shows nothing when the
+ * results do not answer the search. Citations number the results it was written from. The
  * results on screen change when the visitor pages or filters, but the summary
  * isn't rewritten, so its citations must keep pointing at the results it cites.
  */
@@ -17,12 +18,13 @@ import { useAISummary } from './use-ai-summary';
 type Stream = {
   onContent: (text: string) => void;
   onComplete: () => void;
+  onOutcome?: (outcome: 'answered' | 'no_answer') => void;
   request: { results: Array<{ id: string }> };
   signal: AbortSignal;
 };
 let stream: Stream;
-const streamSummary = vi.fn((request, onContent, onComplete, _onError, signal) => {
-  stream = { request, onContent, onComplete, signal };
+const streamSummary = vi.fn((request, onContent, onComplete, _onError, signal, onOutcome) => {
+  stream = { request, onContent, onComplete, onOutcome, signal };
 });
 vi.mock('@/lib/api/client', () => ({ createApiClient: () => ({ streamSummary }) }));
 vi.mock('@/contexts/settings-context', () => ({
@@ -43,6 +45,7 @@ function SearchPage({ results, query = 'jackets' }: { results: SearchResult[]; q
   return (
     <>
       <button onClick={() => summary.generate(query, results)}>summarize</button>
+      <span data-testid="shown">{String(summary.shouldShow)}</span>
       <AISummaryContent
         summary={summary.summary}
         isStreaming={summary.isStreaming}
@@ -61,7 +64,8 @@ function summarize(text: string) {
   });
 }
 
-const citation = (n: number) => screen.getAllByRole('link').find((a) => a.textContent === String(n));
+/** The inline link a citation draws: the page title, the first link with that text (the Sources row comes after) */
+const citation = (title: string) => screen.queryAllByRole('link').find((a) => a.textContent === title);
 
 beforeEach(() => {
   streamSummary.mockClear();
@@ -73,7 +77,7 @@ describe('AI summary citations', () => {
     render(<SearchPage results={page1} />);
     summarize('The best match is Product 2 [2].');
 
-    expect(citation(2)?.getAttribute('href')).toBe('/products/2');
+    expect(citation('Product 2')?.getAttribute('href')).toBe('/products/2');
   });
 
   it('keep linking to the cited result after the visitor goes to page 2', () => {
@@ -82,8 +86,8 @@ describe('AI summary citations', () => {
 
     rerender(<SearchPage results={page2} />);
 
-    expect(citation(2)?.getAttribute('href')).toBe('/products/2');
-    expect(screen.getByText('Product 2')).toBeTruthy(); // the Sources row
+    expect(citation('Product 2')?.getAttribute('href')).toBe('/products/2');
+    expect(screen.getAllByText('Product 2')).toHaveLength(2); // the sentence's link and the Sources row
   });
 
   it('number the results sent for summarizing, at most 10', () => {
@@ -92,8 +96,8 @@ describe('AI summary citations', () => {
     summarize('Product 10 [10] and Product 11 [11].');
 
     expect(stream.request.results.map((r) => r.id)).toEqual(many.slice(0, 10).map((r) => r.id));
-    expect(citation(10)?.getAttribute('href')).toBe('/products/10');
-    expect(citation(11)).toBeUndefined(); // not sent, so not a citation
+    expect(citation('Product 10')?.getAttribute('href')).toBe('/products/10');
+    expect(citation('Product 11')).toBeUndefined(); // not sent, so not a citation
   });
 
   it('follow a new summary', () => {
@@ -103,7 +107,39 @@ describe('AI summary citations', () => {
     rerender(<SearchPage results={page2} query="boots" />);
     summarize('Product 6 [2].');
 
-    expect(citation(2)?.getAttribute('href')).toBe('/products/6');
+    expect(citation('Product 6')?.getAttribute('href')).toBe('/products/6');
+  });
+});
+
+describe('AI summary links', () => {
+  it('show page titles, never numbers, and link a page once per paragraph', () => {
+    const { container } = render(<SearchPage results={page1} />);
+    summarize('Product 2 is a jacket [2]. It also comes in blue [2]. Product 3 is a coat [3].\n\nProduct 2 again [2].');
+
+    const paragraphs = [...container.querySelectorAll('p')];
+    expect(paragraphs.map((p) => [...p.querySelectorAll('a')].map((a) => a.textContent))).toEqual([
+      ['Product 2', 'Product 3'],
+      ['Product 2'],
+    ]);
+    expect(container.textContent).not.toMatch(/\[\d\]/);
+    expect([...container.querySelectorAll('a')].some((a) => /^\d+$/.test(a.textContent ?? ''))).toBe(false);
+    expect(screen.getByText('Sources')).toBeTruthy();
+  });
+});
+
+describe('AI summary when the results do not answer', () => {
+  it('shows nothing and takes back text that came before', () => {
+    const { container } = render(<SearchPage results={page1} />);
+    act(() => screen.getByText('summarize').click());
+    act(() => {
+      stream.onContent('Here is what I found. ');
+      stream.onOutcome?.('no_answer');
+      stream.onComplete();
+    });
+
+    expect(container.textContent).not.toContain('Here is what I found');
+    expect(container.querySelector('a')).toBeNull();
+    expect(screen.getByTestId('shown').textContent).toBe('false');
   });
 });
 

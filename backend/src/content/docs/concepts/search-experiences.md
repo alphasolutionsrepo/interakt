@@ -67,7 +67,7 @@ If on, you can layer AI summaries on top of the search results:
 - **Summary tone** — Professional / Casual / Technical / Friendly.
 - **Custom instructions** — free-text additional instructions for the AI ("emphasise price differences", "always include a disclaimer about availability"). The "Generate with AI" button drafts these for you from your index schema.
 
-The summary appears in the search response as a field your frontend can render above the result list.
+The summary is streamed from `POST /api/v1/summarize`, and your frontend can render it above the result list. It cites the pages it draws on, with each page's title and address, so a page can show titled links. When none of the results address the question, the summary says so instead of guessing: no overview is shown, the results appear as usual, and each case is counted in [Analytics](../concepts/analytics). Custom instructions control length, format and tone, but not the links or the no-answer reply. See [Call the search API](../guides/call-the-search-api).
 
 #### Query understanding
 

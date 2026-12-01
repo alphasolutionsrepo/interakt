@@ -189,8 +189,24 @@ export function buildSummarySystemPrompt(options: BuildSummaryPromptOptions): st
     parts.push(customInstructions);
   }
 
+  // 4. Rules that hold whatever the custom instructions say, last so they have the final word
+  parts.push(SUMMARY_ALWAYS_APPLIES);
+
   return parts.join('\n\n');
 }
+
+/**
+ * Rules for every summary. Custom instructions choose length, format and tone, and cannot
+ * turn off citing or the NO_ANSWER reply (a page and the analytics rely on both).
+ */
+const SUMMARY_ALWAYS_APPLIES = `<always_applies>
+## Always Applies
+
+The custom instructions above set length, format and tone. They do not change these rules:
+
+- Cite the results by number in square brackets, as described under "Citing"
+- If none of the results address the question, reply with exactly NO_ANSWER, in English, whatever language you would answer in. If some address part of it, answer that part and say in one sentence what they don't cover
+</always_applies>`;
 
 /**
  * Format all fields from a result into a readable context string, for

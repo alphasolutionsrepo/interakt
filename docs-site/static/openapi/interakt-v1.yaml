@@ -440,6 +440,12 @@ components:
               fields:
                 type: object
                 additionalProperties: {}
+              title:
+                type: string
+                maxLength: 300
+              url:
+                type: string
+                maxLength: 2000
             required:
               - id
               - index
@@ -705,7 +711,16 @@ paths:
       description: "Generates an AI summary over a set of search results. Server-Sent
         Events stream (`text/event-stream`). Each line is `data: <json>`. Event
         objects carry a `type` of `content` | `tool_call` | `tool_result` |
-        `done` | `error`."
+        `sources` | `done` | `error`. The stream starts with a `sources` event:
+        the results the summary was written from, each with `n` (the number the
+        text marks it with, such as `[2]`), `title`, `url` when it has one,
+        `id`, `indexId` and `indexName`. An `outcome` event (`answered` or
+        `no_answer`) comes before the first `content` event (`text`). With
+        `no_answer`, none of the results answer the search and no text follows;
+        a `no_answer` after some text takes that text back, and the last
+        `outcome` counts. After the text, a `citations` event lists the pages
+        the summary cited (`n`, `id`, `title`, `url`), in order of first use,
+        each once. `done` carries `usage`, `messageId` and `outcome`."
       security: *a1
       requestBody:
         content:
@@ -795,7 +810,8 @@ paths:
       description: "Sends a user message to the AI Experience identified by the access
         token and streams the assistant response. Server-Sent Events stream
         (`text/event-stream`). Each line is `data: <json>`. Event objects carry
-        a `type` of `content` | `tool_call` | `tool_result` | `done` | `error`."
+        a `type` of `content` | `tool_call` | `tool_result` | `sources` | `done`
+        | `error`."
       security: *a1
       requestBody:
         content:

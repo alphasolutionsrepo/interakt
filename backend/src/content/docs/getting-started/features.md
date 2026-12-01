@@ -19,7 +19,7 @@ Give visitors a search box that finds the right thing, even when they don't use 
 - **Synonyms.** Teach search that "sofa" and "couch" mean the same thing, or that "tee" should find "t-shirt".
 - **Stop words and language settings.** Ignore filler words and tune search for the language of your content.
 - **Highlighted matches.** The words that matched are highlighted in each result.
-- **AI summary of results.** Optionally show a short AI-written summary above the results, with a length limit you set and your own instructions such as "point out price differences". The summary cites the results it drew on, and appears as it's written.
+- **AI summary of results.** Optionally show a short AI-written summary above the results, with a length limit you set and your own instructions such as "point out price differences". Each sentence links to the page it comes from, by the page's title, and the summary appears as it's written. When the results don't answer the question, no summary is shown and the results appear as usual.
 - **Search several sources at once.** One search box can cover several collections (for example products and help articles), with control over which counts most.
 - **Use the search engine you already have.** Interakt can search an existing Elasticsearch, Azure AI Search or Sitecore Search setup without copying the data.
 - **Control how results look.** Choose which fields appear on result cards (title, image, price, description and so on) and in what order.

@@ -55,7 +55,7 @@ describe('the language line in the summary prompt', () => {
 
   it('puts the line last, with the request', async () => {
     const prompt = await userPromptFor({ results: ['i1'], indexes: [index('i1', 'danish')] });
-    expect(prompt.endsWith('Please provide a helpful summary of these search results. Write the summary in Danish.')).toBe(true);
+    expect(prompt.endsWith('If none of them answer it, reply NO_ANSWER, exactly as written. Write the summary in Danish.')).toBe(true);
   });
 
   it('lets the caller language win over the index language', async () => {
