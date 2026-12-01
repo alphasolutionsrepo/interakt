@@ -98,7 +98,7 @@ describe('the Disconnect dialog, which waits for the request', () => {
   it('keeps the dialog showing Disconnecting... while the request runs', () => {
     state.disconnect = { ...state.disconnect, isPending: true };
     render('mine');
-    expect(dialog.props).toMatchObject({ isLoading: true, loadingText: 'Disconnecting...' });
+    expect(dialog.props).toMatchObject({ isLoading: true, loadingText: 'Disconnecting...', stayOpenUntilDone: true });
   });
 
   it('shows why in the dialog when the disconnect failed', () => {

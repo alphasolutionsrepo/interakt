@@ -42,6 +42,22 @@ export interface DeleteConfirmDialogProps {
     error?: string;
     /** Text on the confirm button while working (default "Deleting...") */
     loadingText?: string;
+    /**
+     * Keep the dialog open until onConfirm finishes (closing on success, staying open on failure
+     * so `error` shows). Off by default: the confirm button then closes the dialog at once.
+     */
+    stayOpenUntilDone?: boolean;
+}
+
+/**
+ * What a click on the confirm button does. The dialog library closes the dialog on that click
+ * unless the event's default is prevented, so a dialog that waits for the work prevents it.
+ */
+export function confirmClick(stayOpenUntilDone: boolean, confirm: () => void) {
+    return (event: { preventDefault: () => void }) => {
+        if (stayOpenUntilDone) event.preventDefault();
+        confirm();
+    };
 }
 
 // ============================================================================
@@ -60,6 +76,7 @@ export function DeleteConfirmDialog({
     cancelText = 'Cancel',
     loadingText = 'Deleting...',
     error,
+    stayOpenUntilDone = false,
 }: DeleteConfirmDialogProps) {
     const [isDeleting, setIsDeleting] = React.useState(false);
 
@@ -97,7 +114,7 @@ export function DeleteConfirmDialog({
                         {cancelText}
                     </AlertDialogCancel>
                     <AlertDialogAction
-                        onClick={handleConfirm}
+                        onClick={confirmClick(stayOpenUntilDone, () => void handleConfirm())}
                         disabled={isProcessing}
                         className="bg-red-500 text-white hover:bg-red-600 focus:ring-red-500"
                     >

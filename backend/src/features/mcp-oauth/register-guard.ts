@@ -80,7 +80,9 @@ export const readRegistrationBody = (request: Request): Promise<string | null> =
  */
 export function findUnstorableString(value: unknown, depth = 0): boolean {
   if (typeof value === 'string') return value.includes('\u0000') || !value.isWellFormed();
-  if (depth > 20 || typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null) return false;
+  // Nothing a registration needs is nested this deep: treat it as unstorable rather than not look
+  if (depth > 20) return true;
   return Object.entries(value).some(([key, inner]) => findUnstorableString(key, depth + 1) || findUnstorableString(inner, depth + 1));
 }
 
@@ -96,7 +98,7 @@ export async function checkRegistration(request: Request, body: string | null): 
     return { status: 400, error: 'invalid_client_metadata', description: 'The registration is not valid JSON.' };
   }
   const unstorable = findUnstorableString(metadata);
-  if (unstorable) return { status: 400, error: 'invalid_client_metadata', description: 'The registration holds a character that can not be stored (a NUL, or half of a surrogate pair).' };
+  if (unstorable) return { status: 400, error: 'invalid_client_metadata', description: 'The registration holds a character that can not be stored (a NUL, or half of a surrogate pair), or is nested too deeply.' };
   // Public clients only: a secret would be kept in the database, and PKCE already protects the code
   const method = typeof metadata === 'object' && metadata !== null ? metadata.token_endpoint_auth_method : undefined;
   if (method !== undefined && method !== 'none') {

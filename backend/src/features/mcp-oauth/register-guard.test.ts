@@ -183,6 +183,7 @@ describe('strings a registration can not store', () => {
     ['a NUL in the name', '{"client_name":"A\\u0000pp","redirect_uris":["http://localhost/callback"]}'],
     ['a NUL deep inside a field', '{"client_name":"App","redirect_uris":["http://localhost/callback"],"contacts":[["a\\u0000b"]]}'],
     ['a lone surrogate in a key', '{"client_name":"App","redirect_uris":["http://localhost/callback"],"x\\ud800":"y"}'],
+    ['a NUL nested deeper than any registration needs', '{"client_name":"App","redirect_uris":["http://localhost/callback"],"contacts":[[[[[[[[[[[[[[[[[[[[[[[[[[[[[["a\\u0000b"]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]}'],
   ])('refuses %s as invalid_client_metadata (and does not alter other fields)', async (_label, text) => {
     expect(await checkRegistration(request(), text)).toMatchObject({ status: 400, error: 'invalid_client_metadata' });
   });
