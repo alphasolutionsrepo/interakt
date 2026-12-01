@@ -216,6 +216,9 @@ export interface SearchHit {
     /** Document source fields */
     source: Record<string, unknown>;
 
+    /** false when the id is only a stand-in (such as the hit's position) that no document is fetched by */
+    fetchable?: false;
+
     /**
      * Searched fields kept out of responses, only when the request sets
      * includeHiddenSearchedFields. For matching, never for showing.

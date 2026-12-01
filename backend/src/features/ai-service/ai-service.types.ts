@@ -9,7 +9,7 @@
  * NOTE: Provider/Model configuration types come from ai-providers feature.
  */
 
-import type { AIFeature } from '@/features/analytics/analytics.types';
+import type { AIFeature, AnalyticsSource } from '@/features/analytics/analytics.types';
 
 // ============================================================================
 // OPERATION TYPES (Enum-like constants)
@@ -431,7 +431,7 @@ export interface AIUsageMetrics {
     feature?: AIFeature;
     metadata?: Record<string, unknown>;
     /** Where the call came from (live traffic, an admin test chat, the playground) */
-    source?: 'api' | 'playground' | 'admin_test';
+    source?: AnalyticsSource;
 }
 
 // ============================================================================

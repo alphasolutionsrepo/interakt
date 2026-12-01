@@ -241,6 +241,13 @@ describe('mapSitecoreResponse', () => {
     expect(mapped.hits[1].source.name).toBe('Computer science (B.S.C.S.)');
   });
 
+  it('keeps a distinct id for an item with no id attribute but marks it not fetchable (a position finds no document)', () => {
+    const body = { widgets: [{ rfk_id: 'w', content: [{ id: 'a', name: 'A' }, { name: 'No id' }, { id: 'c' }] }] };
+    const hits = mapSitecoreResponse(body, 'w', 20).hits;
+    expect(hits.map((h) => h.id)).toEqual(['a', '21', 'c']);
+    expect(hits.map((h) => h.fetchable)).toEqual([undefined, false, undefined]);
+  });
+
   it('keeps scores decreasing across pages', () => {
     expect(mapSitecoreResponse(RESPONSE, 'rfk_global_search', 10).hits[0].score).toBeCloseTo(1 / 11);
   });

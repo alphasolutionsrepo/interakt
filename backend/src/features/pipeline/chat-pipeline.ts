@@ -28,6 +28,7 @@ import { guardrailDecision, resolveExecutionPolicy, type ExecutionPolicy } from 
 import type { ClassificationResult } from '@/features/guardrails/message-classification.types';
 import { classifyMessage } from '@/features/guardrails/message-classifier';
 import { withAnalyticsSource } from '@/features/analytics/analytics-source-context';
+import type { AnalyticsSource } from '@/features/analytics/analytics.types';
 import { withSpan } from '@/features/telemetry';
 import { ATTR } from '@/features/telemetry/attribute-keys';
 import { runWithVisitorInputs } from '@/features/telemetry/redact-visitor-text';
@@ -78,8 +79,8 @@ export interface ChatPipelineInput {
   message: string;
   /** Session ID (existing or new) */
   sessionId?: string;
-  /** Analytics source: 'api' (external), 'admin_test' (dashboard), 'playground' */
-  analyticsSource?: 'api' | 'playground' | 'admin_test';
+  /** Analytics source: 'api' (external), 'mcp' (an AI app), 'admin_test' (dashboard), 'playground' */
+  analyticsSource?: AnalyticsSource;
   /** Callback for streaming events */
   onEvent: (event: PipelineStreamEvent) => void;
   /** Aborted when the visitor closes the chat: the turn stops before its next step (TurnAbandonedError) */

@@ -19,6 +19,7 @@ import { useState } from 'react';
 
 import { useSearchExperience } from '../_lib/hooks';
 
+import { AiAppsCard } from './AiAppsCard';
 import { SearchWidgetCard } from './SearchWidgetCard';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -454,6 +455,15 @@ export function SearchExperienceDetail({ id, basePath = '/search-experiences', l
           defaultContainerId="interakt-search"
         />
         </>
+        )}
+
+        {/* AI apps (MCP): any experience but the built-in help; changing it needs the edit permission (the switch locks otherwise) */}
+        {!experience.isBuiltIn && (
+          <AiAppsCard
+            experience={experience}
+            updateExperience={updateExperience}
+            isUpdating={isUpdating}
+          />
         )}
       </div>
 

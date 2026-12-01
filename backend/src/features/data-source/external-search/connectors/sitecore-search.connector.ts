@@ -137,7 +137,7 @@ function retryWithOtherTypes(
 export const sitecoreSearchConnector: ExternalSearchConnector = {
   provider: 'sitecore-search',
   displayName: SITECORE,
-  capabilities: { facets: true, paging: true, sort: true, highlights: false },
+  capabilities: { facets: true, paging: true, sort: true, highlights: false, hitIdField: 'id' },
 
   async search(
     connection: ExternalConnection,

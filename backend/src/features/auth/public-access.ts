@@ -37,6 +37,8 @@ export interface AccessPolicy {
   perMinute: number;
   /** Requests per day for the whole experience (AI experiences: chat messages); unset means no daily total. */
   perDay?: number;
+  /** Requests per minute for the whole experience, all clients together; unset means no such total. */
+  perExperiencePerMinute?: number;
 }
 
 export interface AccessCheckOptions {
@@ -70,7 +72,7 @@ interface SearchExperienceAccessInput {
   id: string;
   accessToken?: string | null;
   allowedOrigins?: string[] | null;
-  rateLimitConfig?: { searchPerMinute?: number; summaryPerMinute?: number } | null;
+  rateLimitConfig?: { searchPerMinute?: number; summaryPerMinute?: number; mcpPerMinute?: number; mcpPerExperiencePerMinute?: number } | null;
   isBuiltIn?: boolean;
 }
 
@@ -88,6 +90,26 @@ export function searchSummaryAccess(experience: SearchExperienceAccessInput): Ex
   const perMinute = experience.rateLimitConfig?.summaryPerMinute
     ?? Math.min(DEFAULT_RATE_LIMIT_CONFIG.summaryPerMinute, searchPerMinuteOf(experience));
   return searchAccess(experience, 'summary', perMinute);
+}
+
+/**
+ * A search experience reached from AI apps (MCP): tool calls count against mcpPerMinute for
+ * each client and mcpPerExperiencePerMinute for all clients together, apart from its searches.
+ * No allowed origins: an AI app isn't a web page, and a page from any site is refused (the
+ * MCP route checks Origin itself, since an empty list here means any site).
+ */
+export function mcpExperienceAccess(experience: SearchExperienceAccessInput): ExperienceAccess {
+  const limits = experience.rateLimitConfig;
+  return {
+    scope: `mcp:${experience.id}`,
+    accessToken: experience.accessToken,
+    isBuiltIn: experience.isBuiltIn === true,
+    policy: {
+      allowedOrigins: [],
+      perMinute: limits?.mcpPerMinute ?? DEFAULT_RATE_LIMIT_CONFIG.mcpPerMinute,
+      perExperiencePerMinute: limits?.mcpPerExperiencePerMinute ?? DEFAULT_RATE_LIMIT_CONFIG.mcpPerExperiencePerMinute,
+    },
+  };
 }
 
 function searchPerMinuteOf(experience: SearchExperienceAccessInput): number {
@@ -205,7 +227,11 @@ export function checkPublicAccess(
   const client = clientKey(request);
   let { retryAfter } = rateLimiter.check(`${scope}:${client.key}:minute`, limitFor(client, policy.perMinute), MINUTE);
   let limit = 'per-minute';
-  // The daily total is checked only for requests the per-client limit lets through.
+  // The totals are checked only for requests the per-client limit lets through.
+  if (!retryAfter && policy.perExperiencePerMinute) {
+    ({ retryAfter } = rateLimiter.check(`${scope}:total:minute`, policy.perExperiencePerMinute, MINUTE));
+    limit = 'experience-per-minute';
+  }
   if (!retryAfter && policy.perDay) {
     ({ retryAfter } = rateLimiter.check(`${scope}:day`, policy.perDay, DAY));
     limit = 'daily';

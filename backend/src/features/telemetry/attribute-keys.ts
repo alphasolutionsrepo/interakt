@@ -17,7 +17,10 @@ export const ATTR = {
   EXPERIENCE_ID: 'alpha.experience.id',
   EXPERIENCE_TYPE: 'alpha.experience.type', // 'search' | 'ai'
   EXPERIENCE_SLUG: 'alpha.experience.slug',
-  ANALYTICS_SOURCE: 'alpha.analytics.source', // 'api' | 'playground' | 'admin_test'
+  ANALYTICS_SOURCE: 'alpha.analytics.source', // 'api' | 'mcp' | 'playground' | 'admin_test'
+
+  /** The AI app calling through MCP, as it names itself (clientInfo.name); set on searches that come in over MCP */
+  MCP_CLIENT_NAME: 'alpha.mcp.client_name',
 
   // === Pipeline ===
   PIPELINE_TYPE: 'alpha.pipeline.type', // 'agentic' | 'deterministic' | 'ai_experience'

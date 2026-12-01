@@ -12,6 +12,7 @@ import {
   aiExperienceAccess,
   checkPublicAccess,
   isOriginAllowed,
+  mcpExperienceAccess,
   readAccessToken,
   searchExperienceAccess,
   searchSummaryAccess,
@@ -307,5 +308,26 @@ describe('checkPublicAccess', () => {
     const settings = access({ allowedOrigins: ['https://shop.example'], perMinute: 1 });
     expect(checkPublicAccess(request({ Origin: 'https://other.example' }), settings)?.status).toBe(403);
     expect(checkPublicAccess(request({ Origin: 'https://shop.example' }), settings)).toBeNull();
+  });
+});
+
+describe('AI apps (MCP) access', () => {
+  beforeEach(() => rateLimiter.clear());
+
+  it('counts apart from searches, per caller (60 a minute) and per experience (300 a minute) unless the experience sets them', () => {
+    expect(mcpExperienceAccess({ id: 'e1' })).toMatchObject({ scope: 'mcp:e1', policy: { allowedOrigins: [], perMinute: 60, perExperiencePerMinute: 300 } });
+    expect(mcpExperienceAccess({ id: 'e1', rateLimitConfig: { searchPerMinute: 5, mcpPerMinute: 7, mcpPerExperiencePerMinute: 9 } }).policy).toMatchObject({ perMinute: 7, perExperiencePerMinute: 9 });
+  });
+
+  it('holds all callers of an experience to its total, and an experience to its own', () => {
+    const one = access({ perMinute: 100, perExperiencePerMinute: 2 });
+    const from = (ip: string) => request({ 'X-Forwarded-For': ip });
+    expect(checkPublicAccess(from('203.0.113.1'), one)).toBeNull();
+    expect(checkPublicAccess(from('203.0.113.2'), one)).toBeNull();
+    const refused = checkPublicAccess(from('203.0.113.3'), one);
+    expect(refused?.status).toBe(429);
+    expect(refused?.headers.get('Retry-After')).toBeTruthy();
+    // Another experience has its own count
+    expect(checkPublicAccess(from('203.0.113.3'), { ...one, scope: 'mcp:e2' })).toBeNull();
   });
 });

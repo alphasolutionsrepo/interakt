@@ -76,8 +76,9 @@ describe('an answer that cannot be read', () => {
   });
 
   it.each(connectors)('$name explains a timeout while the answer was arriving as a timeout', async ({ connector }) => {
-    const stalled = new ReadableStream({ start: (c) => c.error(new DOMException('The operation was aborted due to timeout', 'TimeoutError')) });
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(stalled, { status: 200 })));
+    // A new stream per request: Azure also reads the index definition before a search
+    const stalled = () => new ReadableStream({ start: (c) => c.error(new DOMException('The operation was aborted due to timeout', 'TimeoutError')) });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(stalled(), { status: 200 })));
     const failed = await search(connector).catch((e: unknown) => e);
     expect(failed).toMatchObject({ name: 'ExternalSearchError' });
     expect(classifyUpstream(failed)).toMatchObject({ code: 'UPSTREAM_TIMEOUT' });
