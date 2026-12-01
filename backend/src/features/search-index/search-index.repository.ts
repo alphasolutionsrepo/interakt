@@ -7,7 +7,7 @@
  * UPDATED: Uses searchIndexFields instead of indexFieldMappings
  */
 
-import { eq, desc, asc, ilike, or, sql, and, count, SQL } from 'drizzle-orm';
+import { eq, desc, asc, or, sql, and, count, SQL } from 'drizzle-orm';
 
 import type {
     SearchIndexComplete,
@@ -16,6 +16,7 @@ import type {
 } from './search-index.types';
 
 import { db } from '@/db/index';
+import { containsAnyCase } from '@/shared/utils/like-pattern';
 import {
     searchIndex,
     searchIndexFields,
@@ -242,9 +243,9 @@ export async function listSearchIndexes(
         if (search) {
             conditions.push(
                 or(
-                    ilike(searchIndex.name, `%${search}%`),
-                    ilike(searchIndex.displayName, `%${search}%`),
-                    ilike(searchIndex.description, `%${search}%`)
+                    containsAnyCase(searchIndex.name, search),
+                    containsAnyCase(searchIndex.displayName, search),
+                    containsAnyCase(searchIndex.description, search)
                 ) as SQL
             );
         }

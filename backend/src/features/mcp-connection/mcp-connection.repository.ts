@@ -1,8 +1,9 @@
 // src/features/mcp-connection/mcp-connection.repository.ts
 
-import { eq, and, like, desc, asc, count, type SQL } from 'drizzle-orm';
+import { eq, and, desc, asc, count, type SQL } from 'drizzle-orm';
 import { mcpConnections, aiExperienceMcpConnections } from '@/db/schema';
 import { db } from '@/db/index';
+import { containsAnyCase } from '@/shared/utils/like-pattern';
 import { createLogger } from '@/shared/logger/logger';
 import type { ListMcpConnectionsQuery } from './mcp-connection.validation';
 import type { NewMcpConnection, NewAIExperienceMcpConnection } from '@/db/schema/mcp-connections.schema';
@@ -32,7 +33,7 @@ export async function list(query: ListMcpConnectionsQuery) {
   const conditions: SQL[] = [];
   if (query.isActive !== undefined) conditions.push(eq(mcpConnections.isActive, query.isActive));
   if (query.status) conditions.push(eq(mcpConnections.status, query.status));
-  if (query.search) conditions.push(like(mcpConnections.name, `%${query.search}%`));
+  if (query.search) conditions.push(containsAnyCase(mcpConnections.name, query.search));
 
   const where = conditions.length > 0 ? and(...conditions) : undefined;
 
