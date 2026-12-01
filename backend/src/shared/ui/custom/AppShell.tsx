@@ -21,7 +21,8 @@ export function AppShell({ children }: AppShellProps) {
   const pathname = usePathname()
 
   // Check if current route is a public route (no sidebar needed)
-  const isPublicRoute = PUBLIC_ROUTES.includes(pathname)
+  // (the sign-in and consent pages of AI apps signing in are too: a plain page, no menu or access gate)
+  const isPublicRoute = PUBLIC_ROUTES.includes(pathname) || pathname.startsWith('/oauth/')
 
   // Show public layout without sidebar for public routes
   if (isPublicRoute) {

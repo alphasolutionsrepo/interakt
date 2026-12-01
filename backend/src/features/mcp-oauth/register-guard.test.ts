@@ -1,0 +1,95 @@
+// src/features/mcp-oauth/register-guard.test.ts
+
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { PostgresOAuthAdapter } from './oauth-adapter';
+import { REGISTRATION_LIMITS } from './oauth-config';
+import { checkRegistration, isAllowedRedirectUri, isRegistrationRequest } from './register-guard';
+
+import { oauthRecords } from '@/db/schema/oauth-records.schema';
+import { rateLimiter } from '@/shared/api/rate-limit';
+import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
+
+let testDb: AppTestDb;
+vi.mock('@/db/index', () => ({ get db() { return testDb.db; } }));
+
+beforeAll(async () => { testDb = await createAppTestDb(); }, 60_000);
+afterAll(async () => { await testDb.close(); });
+beforeEach(async () => {
+  await testDb.db.delete(oauthRecords);
+  rateLimiter.clear();
+  process.env.CLIENT_IP_SOURCE = 'header:x-test-ip';
+});
+
+const request = (ip = '203.0.113.7') => new Request('http://localhost:3000/oauth/register', { method: 'POST', headers: { 'x-test-ip': ip } });
+const body = (redirect_uris: unknown) => JSON.stringify({ client_name: 'App', redirect_uris });
+
+describe('redirect addresses', () => {
+  it.each([
+    'https://claude.ai/api/mcp/auth_callback',
+    'https://claude.com/api/mcp/auth_callback',
+    'https://chatgpt.com/connector_platform_oauth_redirect',
+    'http://localhost:33418/callback',
+    'http://127.0.0.1:8080/callback',
+    'http://localhost/callback',
+  ])('allows %s', (uri) => expect(isAllowedRedirectUri(uri)).toBe(true));
+
+  it.each([
+    'https://evil.example/callback',
+    'https://claude.ai.evil.example/cb',
+    'https://evil.example/https://claude.ai/cb',
+    'https://user:pw@claude.ai/cb',
+    'https://claude.ai:8443/cb',
+    'https://claude.ai/cb#frag',
+    'http://claude.ai/cb',
+    'http://localhost:3000/other',
+    'http://localhost.evil.example/callback',
+    'javascript:alert(1)',
+    'myapp://callback',
+    'not a url',
+    '',
+    42,
+    null,
+  ])('refuses %s', (uri) => expect(isAllowedRedirectUri(uri)).toBe(false));
+});
+
+describe('registration checks', () => {
+  it('lets an app with allowed redirect addresses through', async () => {
+    expect(await checkRegistration(request(), body(['https://claude.ai/api/mcp/auth_callback', 'http://localhost:1234/callback']))).toBeNull();
+  });
+
+  it('refuses a redirect address of any other host (invalid_redirect_uri), even among allowed ones', async () => {
+    const refusal = await checkRegistration(request(), body(['https://claude.ai/api/mcp/auth_callback', 'https://evil.example/cb']));
+    expect(refusal).toMatchObject({ status: 400, error: 'invalid_redirect_uri' });
+  });
+
+  it('refuses no redirect addresses, too many, a body that is not JSON, and a body that is too large', async () => {
+    expect(await checkRegistration(request(), body([]))).toMatchObject({ error: 'invalid_redirect_uri' });
+    expect(await checkRegistration(request(), '{}')).toMatchObject({ error: 'invalid_redirect_uri' });
+    const many = Array.from({ length: REGISTRATION_LIMITS.maxRedirectUris + 1 }, () => 'http://localhost/callback');
+    expect(await checkRegistration(request(), body(many))).toMatchObject({ error: 'invalid_redirect_uri' });
+    expect(await checkRegistration(request(), 'not json')).toMatchObject({ error: 'invalid_client_metadata' });
+    expect(await checkRegistration(request(), JSON.stringify({ redirect_uris: ['http://localhost/callback'], pad: 'x'.repeat(REGISTRATION_LIMITS.maxBodyBytes) }))).toMatchObject({ error: 'invalid_client_metadata' });
+  });
+
+  it('limits registrations per client address, and counts another address apart', async () => {
+    const ok = body(['http://localhost/callback']);
+    for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests; i++) expect(await checkRegistration(request('198.51.100.1'), ok)).toBeNull();
+    expect(await checkRegistration(request('198.51.100.1'), ok)).toMatchObject({ status: 429, error: 'temporarily_unavailable' });
+    expect(await checkRegistration(request('198.51.100.2'), ok)).toBeNull();
+  });
+
+  it('stops taking registrations once the total is reached', async () => {
+    const clients = new PostgresOAuthAdapter('Client');
+    await testDb.db.insert(oauthRecords).values(Array.from({ length: REGISTRATION_LIMITS.maxClients }, (_, i) => ({ id: `c${i}`, kind: 'Client', payload: { client_id: `c${i}` } })));
+    expect(await checkRegistration(request(), body(['http://localhost/callback']))).toMatchObject({ status: 503 });
+    await clients.destroy('c0');
+    expect(await checkRegistration(request(), body(['http://localhost/callback']))).toBeNull();
+  });
+
+  it('recognises only a POST to the registration address', () => {
+    expect(isRegistrationRequest(new Request('http://localhost/oauth/register', { method: 'POST' }))).toBe(true);
+    expect(isRegistrationRequest(new Request('http://localhost/oauth/register', { method: 'GET' }))).toBe(false);
+    expect(isRegistrationRequest(new Request('http://localhost/oauth/register/abc', { method: 'POST' }))).toBe(false);
+  });
+});

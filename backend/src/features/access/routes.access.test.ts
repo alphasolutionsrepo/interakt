@@ -315,8 +315,10 @@ describe('every admin API route is gated', () => {
     it('answers a caller without a valid credential exactly as with the area on', async () => {
       const wrong: string[] = [];
       // The MCP route has no credential to check: it is open to any caller when its experience
-      // allows it, and one that doesn't allow it answers 404 (mcp-endpoint.test.ts)
-      for (const r of publicRoutes.filter((route) => !/^v1\/mcp\//.test(route.route))) {
+      // allows it, and one that doesn't allow it answers 404 (mcp-endpoint.test.ts). The admin
+      // MCP address answers 404 to everyone while its switch is off, as its sign-in addresses
+      // do (they can't be told apart from "not there"): features/mcp-oauth/admin-mcp.routes.test.ts
+      for (const r of publicRoutes.filter((route) => !/^v1\/(mcp|admin\/mcp)(\/|$)/.test(route.route))) {
         for (const headers of [{}, { 'X-Access-Token': 'not-the-token' }, { Authorization: 'Bearer not-the-token' }]) {
           accessStub.session = null;
           featureSwitchesStub.off = new Set();

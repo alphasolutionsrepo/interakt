@@ -48,6 +48,8 @@ const RULES: readonly Rule[] = [
   // ── Public API (/api/v1): the widgets and API clients ─────────────────────────
   { pattern: re(`v1/search/${ID}/summarize`), area: 'ai-summaries', experience: true },
   { pattern: re('v1/summarize'), area: 'ai-summaries', experience: true },
+  // The admin MCP address: AI apps signed in as a person (not an experience route; it takes no experience token)
+  { pattern: re('v1/admin/mcp'), area: 'ai-apps-admin' },
   // AI apps (MCP) call a search experience's search and fetch tools: both areas must be on
   { pattern: under('v1/mcp'), area: ['search', 'ai-apps'], experience: true },
   { pattern: under('v1/search'), area: 'search', experience: true },
@@ -63,6 +65,9 @@ const RULES: readonly Rule[] = [
   { pattern: under('search/(index|name)'), area: ['managed-indexes', 'playground'] },
   { pattern: re('ai-service/providers'), area: 'core' }, // the model pickers read it
   { pattern: under('ai-service'), area: 'playground' },
+
+  // ── Connected AI apps (the apps a person signed in to Interakt) ──────────────
+  { pattern: under('ai-app-connections'), area: 'ai-apps-admin' },
 
   // ── Search and AI summaries ──────────────────────────────────────────────────
   { pattern: re('search-experiences/generate-instructions'), area: 'ai-summaries' },

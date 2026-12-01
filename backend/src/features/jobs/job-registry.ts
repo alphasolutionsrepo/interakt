@@ -3,6 +3,7 @@
 import 'server-only';
 
 import { healthCheckWorker } from './handlers/health-check.handler';
+import { oauthCleanupWorker } from './handlers/oauth-cleanup.handler';
 import { refreshInsightsWorker } from './handlers/refresh-insights.handler';
 import { QUEUE } from './job-queues';
 
@@ -90,6 +91,18 @@ export const JOB_TYPES: readonly JobTypeDef[] = [
     // A quick check: no retries (the next run is minutes away), and finished runs
     // are kept for a day only, since one is recorded every 10 minutes
     queueOptions: { expireInSeconds: 120, retryLimit: 0, deleteAfterSeconds: 24 * 60 * 60 },
+  },
+  {
+    queue: QUEUE.OAUTH_CLEANUP,
+    label: 'Clean up AI app sign-in records',
+    description:
+      'Remove expired tokens, codes and sessions of AI apps signed in to Interakt. Expired ones are already refused; this only frees the space. No payload.',
+    payloadExample: {},
+    worker: oauthCleanupWorker,
+    batchSize: 1,
+    // Hourly, on the quarter past so it doesn't line up with the health check
+    defaultSchedule: { cron: '15 * * * *', timezone: 'UTC' },
+    queueOptions: { expireInSeconds: 300, retryLimit: 0, deleteAfterSeconds: 24 * 60 * 60 },
   },
 ];
 

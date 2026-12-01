@@ -153,7 +153,7 @@ export function aiExperienceAccess(experience: {
 // ============================================================================
 
 /** The access token from `X-Access-Token` or `Authorization: Bearer`; '' when there is none. */
-export function readAccessToken(request: NextRequest): string {
+export function readAccessToken(request: Pick<NextRequest, 'headers'>): string {
   const header = request.headers.get('x-access-token');
   if (header?.trim()) return header.trim();
   const authorization = request.headers.get('authorization') ?? '';

@@ -1,0 +1,61 @@
+// src/features/mcp-oauth/admin-overview.ts
+
+/**
+ * What the admin MCP "overview" tool tells a person: the indexes, search experiences, data
+ * sources and chat experiences their role may see, each row cut down the way the experience
+ * editor's pickers cut them (picker-reads.ts): names and kinds, never connection settings, keys,
+ * prompts or document samples. A kind the role may not see is said to be not allowed, never
+ * left out silently.
+ */
+
+import 'server-only';
+
+import { PICKER_READERS } from '@/features/access/permissions';
+import { only, PICKER_FIELDS, type Row } from '@/features/access/picker-reads';
+import { can, type UserAccess } from '@/features/access/user-access';
+import { listAIExperiences } from '@/features/ai-experience/ai-experience.service';
+import { listDataSources } from '@/features/data-source/data-source.service';
+import { listSearchExperiences } from '@/features/search-experience/search-experience.service';
+import { listSearchIndexes } from '@/features/search-index/search-index.service';
+
+/** Most rows of one kind returned; `total` says how many there are */
+export const OVERVIEW_LIMIT = 50;
+
+type Kind = { total: number; items: Row[] } | 'not allowed';
+
+const EXPERIENCE_FIELDS = only(['id', 'name', 'slug', 'description', 'isActive']);
+const DATA_SOURCE_FIELDS = (row: Row): Row => {
+  const { schema: _schema, ...rest } = PICKER_FIELDS.dataSources(row);
+  return rest;
+};
+
+const readsAny = (access: UserAccess, rule: readonly Parameters<typeof can>[1][]) => rule.some((p) => can(access, p));
+
+async function kind<T>(allowed: boolean, read: () => Promise<{ total: number; rows: T[] }>, cut: (row: Row) => Row): Promise<Kind> {
+  if (!allowed) return 'not allowed';
+  const { total, rows } = await read();
+  return { total, items: rows.slice(0, OVERVIEW_LIMIT).map((r) => cut(r as Row)) };
+}
+
+export async function buildOverview(access: UserAccess): Promise<Record<string, unknown>> {
+  const page = { page: 1, pageSize: OVERVIEW_LIMIT, sortBy: 'name', sortOrder: 'asc' } as const;
+  const [searchIndexes, searchExperiences, dataSources, chatExperiences] = await Promise.all([
+    kind(readsAny(access, PICKER_READERS.indexes), async () => {
+      const list = await listSearchIndexes({ ...page });
+      return { total: list.pagination.totalItems, rows: list.items };
+    }, PICKER_FIELDS.indexes),
+    kind(can(access, 'search-experiences:view'), async () => {
+      const list = await listSearchExperiences({ ...page }, access.userId);
+      return { total: list.total, rows: list.items };
+    }, EXPERIENCE_FIELDS),
+    kind(readsAny(access, PICKER_READERS.dataSources), async () => {
+      const list = await listDataSources({ ...page });
+      return { total: list.total, rows: list.items };
+    }, DATA_SOURCE_FIELDS),
+    kind(can(access, 'ai-experiences:view'), async () => {
+      const list = await listAIExperiences({ ...page });
+      return { total: list.pagination.totalItems, rows: list.experiences };
+    }, EXPERIENCE_FIELDS),
+  ]);
+  return { you: { userId: access.userId, role: access.roleName }, searchIndexes, searchExperiences, dataSources, chatExperiences };
+}

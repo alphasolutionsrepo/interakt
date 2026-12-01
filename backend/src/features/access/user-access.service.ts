@@ -21,6 +21,7 @@ import * as roles from './roles.repository';
 import { can, type UserAccess } from './user-access';
 
 import { getUserById } from '@/features/auth/auth.repository';
+import { disconnectAllForUser } from '@/features/mcp-oauth/connections.service';
 import { NotFoundError, ValidationError } from '@/shared/errors/app-error';
 
 async function roleOrFail(roleId: string) {
@@ -89,6 +90,8 @@ export async function writeUserChanges(
     foreignKey: 'That role was just deleted. Choose another role.',
   });
   if (!found) throw new NotFoundError('User not found');
+  // A deactivated user's AI apps are disconnected too (their tokens already stop working: access is read on every call)
+  if (changes.isActive === false) await disconnectAllForUser(targetUserId);
 }
 
 /** Check, then make, role / active changes (activate, deactivate). */

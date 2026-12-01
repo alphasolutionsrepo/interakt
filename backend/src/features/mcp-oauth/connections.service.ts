@@ -1,0 +1,121 @@
+// src/features/mcp-oauth/connections.service.ts
+
+/**
+ * Connected AI apps: the grants people made when they allowed an AI app to use Interakt as
+ * them. A grant is one person's permission for one app; its tokens (access and refresh) all
+ * belong to it, so removing the grant disconnects the app at once. Also what deactivating a user
+ * does: every grant of theirs goes.
+ */
+
+import 'server-only';
+
+import { and, eq, inArray, max, sql } from 'drizzle-orm';
+
+import { PostgresOAuthAdapter } from './oauth-adapter';
+import { ALLOWED_METADATA_CLIENTS, ALLOWED_METADATA_CLIENT_IDS } from './oauth-config';
+
+import { db } from '@/db/index';
+import { oauthRecords } from '@/db/schema/oauth-records.schema';
+import { user } from '@/db/schema/users.schema';
+import { createLogger } from '@/shared/logger/logger';
+
+const logger = createLogger('mcp-oauth');
+
+export type AiAppConnection = {
+  /** The grant's id: what Disconnect takes */
+  id: string;
+  userId: string;
+  userEmail: string | null;
+  userName: string | null;
+  appName: string;
+  verified: boolean;
+  scopes: string[];
+  connectedAt: string | null;
+  /** The last time the app signed in or refreshed its tokens */
+  lastActiveAt: string | null;
+};
+
+type GrantPayload = { jti?: string; accountId?: string; clientId?: string; iat?: number; openid?: { scope?: string }; resources?: Record<string, string> };
+
+const live = sql`(${oauthRecords.expiresAt} is null or ${oauthRecords.expiresAt} > now())`;
+const iso = (seconds?: number) => (seconds ? new Date(seconds * 1000).toISOString() : null);
+
+async function clientNames(clientIds: string[]): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  if (clientIds.length === 0) return names;
+  const rows = await db.select({ id: oauthRecords.id, payload: oauthRecords.payload }).from(oauthRecords).where(and(eq(oauthRecords.kind, 'Client'), inArray(oauthRecords.id, clientIds)));
+  for (const row of rows) if (typeof row.payload.client_name === 'string') names.set(row.id, row.payload.client_name);
+  return names;
+}
+
+/** The grants of one person, or of everyone (userId left out), newest first */
+export async function listConnections(filter: { userId?: string } = {}): Promise<AiAppConnection[]> {
+  const grants = await db
+    .select({ id: oauthRecords.id, payload: oauthRecords.payload, createdAt: oauthRecords.createdAt })
+    .from(oauthRecords)
+    .where(and(eq(oauthRecords.kind, 'Grant'), live, filter.userId ? sql`${oauthRecords.payload}->>'accountId' = ${filter.userId}` : undefined))
+    .orderBy(sql`${oauthRecords.createdAt} desc`);
+  if (grants.length === 0) return [];
+
+  const payloads = grants.map((g) => g.payload as GrantPayload);
+  const [names, people, active] = await Promise.all([
+    clientNames([...new Set(payloads.map((p) => p.clientId).filter((c): c is string => !!c))]),
+    db.select({ id: user.id, email: user.email, firstName: user.firstName, lastName: user.lastName })
+      .from(user).where(inArray(user.id, [...new Set(payloads.map((p) => p.accountId).filter((a): a is string => !!a))])),
+    db.select({ grantId: oauthRecords.grantId, last: max(oauthRecords.createdAt) })
+      .from(oauthRecords)
+      .where(and(inArray(oauthRecords.kind, ['AccessToken', 'RefreshToken']), inArray(oauthRecords.grantId, grants.map((g) => g.id))))
+      .groupBy(oauthRecords.grantId),
+  ]);
+  const peopleById = new Map(people.map((p) => [p.id, p]));
+  const lastById = new Map(active.map((a) => [a.grantId, a.last]));
+
+  return grants.flatMap((grant, i) => {
+    const p = payloads[i];
+    const owner = p.accountId ? peopleById.get(p.accountId) : undefined;
+    if (!p.accountId || !p.clientId || !owner) return []; // the person is gone: nothing to show or act on
+    const scopes = [...new Set([...(p.openid?.scope ?? '').split(' '), ...Object.values(p.resources ?? {}).flatMap((s) => s.split(' '))])].filter((s) => s && s !== 'openid');
+    return [{
+      id: grant.id,
+      userId: p.accountId,
+      userEmail: owner.email,
+      userName: [owner.firstName, owner.lastName].filter(Boolean).join(' ') || null,
+      // An app Interakt knows is named by the allow-list; one that registered itself by the name it gave
+      appName: ALLOWED_METADATA_CLIENTS[p.clientId] ?? names.get(p.clientId) ?? p.clientId,
+      verified: ALLOWED_METADATA_CLIENT_IDS.has(p.clientId),
+      scopes,
+      connectedAt: iso(p.iat) ?? grant.createdAt.toISOString(),
+      lastActiveAt: lastById.get(grant.id)?.toISOString() ?? null,
+    }];
+  });
+}
+
+/** The person a grant belongs to, or null when there is no such grant */
+export async function grantOwner(grantId: string): Promise<string | null> {
+  const [row] = await db.select({ payload: oauthRecords.payload }).from(oauthRecords).where(and(eq(oauthRecords.kind, 'Grant'), eq(oauthRecords.id, grantId))).limit(1);
+  const accountId = (row?.payload as GrantPayload | undefined)?.accountId;
+  return accountId ?? null;
+}
+
+/** Removes a grant and every token and code made under it: the app is disconnected at once */
+export async function disconnect(grantId: string): Promise<void> {
+  await new PostgresOAuthAdapter('Grant').destroy(grantId);
+  await new PostgresOAuthAdapter('Grant').revokeByGrantId(grantId);
+}
+
+/**
+ * Disconnects every app a person connected (they were deactivated); returns how many grants went.
+ * Never throws: deactivation already stops their tokens (access is read on every call), so a
+ * failure here is logged and must not undo or fail the deactivation.
+ */
+export async function disconnectAllForUser(userId: string): Promise<number> {
+  try {
+    const grants = await db.select({ id: oauthRecords.id }).from(oauthRecords).where(and(eq(oauthRecords.kind, 'Grant'), sql`${oauthRecords.payload}->>'accountId' = ${userId}`));
+    for (const { id } of grants) await disconnect(id);
+    if (grants.length) logger.info('Disconnected AI apps of a deactivated user', { userId, grants: grants.length });
+    return grants.length;
+  } catch (error) {
+    logger.error('Could not disconnect the AI apps of a deactivated user', error instanceof Error ? error : new Error(String(error)), { userId });
+    return 0;
+  }
+}

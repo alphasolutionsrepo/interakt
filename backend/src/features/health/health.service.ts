@@ -14,6 +14,8 @@ import * as aiProvidersRepo from '@/features/ai-providers/ai-providers.repositor
 import { ProviderKeyError, withProviderKey } from '@/features/ai-providers/provider-key';
 import { defaultConnectionType, type AIConnectionType } from '@/features/ai-providers/ai-providers.validation';
 import { ollamaHeaders } from '@/features/ai-service/adapters/ollama-headers';
+import { isAreaOn } from '@/features/feature-switches/feature-switches.service';
+import { oauthSetupProblem } from '@/features/mcp-oauth/oauth-keys';
 import { getDefaultSearchEngineProvider } from '@/features/search/providers';
 import { clientAddressSetup, SHARED_LIMIT_FACTOR, type ClientAddressSetup } from '@/shared/api/client-ip';
 import { fetchOnSameServer, RedirectedElsewhereError } from '@/shared/http/same-server-fetch';
@@ -573,6 +575,24 @@ export async function checkClientAddressHealth(): Promise<ServiceHealth> {
   };
 }
 
+/**
+ * Check that sign-in for AI apps can work: the encryption key for its signing keys and AUTH_SECRET
+ * for its cookies are set. Settings only, no network calls. Only asked while "AI apps: admin
+ * access" is on (see checkSystemHealth).
+ */
+export async function checkAiAppSignInHealth(): Promise<ServiceHealth> {
+  const problem = oauthSetupProblem();
+  return {
+    name: 'Sign-in for AI apps',
+    status: problem ? 'unhealthy' : 'healthy',
+    responseTime: 0,
+    configOnly: true,
+    message: problem ? `${problem.message} ${problem.hint}` : 'Signing keys and cookie keys can be made.',
+    ...(problem ? { task: 'Finish setting up sign-in for AI apps' } : {}),
+    lastChecked: new Date(),
+  };
+}
+
 // ============================================================================
 // Main Health Check
 // ============================================================================
@@ -600,6 +620,8 @@ export async function checkSystemHealth(): Promise<SystemHealth> {
     ]);
 
     const services = [dbHealth, esHealth, aiHealth, clientAddresses];
+    // Only for an installation that switched sign-in for AI apps on
+    if (await isAreaOn('ai-apps-admin').catch(() => false)) services.push(await checkAiAppSignInHealth());
 
     // Determine overall status
     const hasUnhealthy = services.some(s => s.status === 'unhealthy');

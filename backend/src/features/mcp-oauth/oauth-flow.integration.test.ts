@@ -1,0 +1,616 @@
+// src/features/mcp-oauth/oauth-flow.integration.test.ts
+
+/**
+ * Sign-in for AI apps end to end, through the real route handlers, the real provider
+ * (oidc-provider), the real Postgres storage (PGlite with the migrations) and the real feature
+ * switches and access checks. Only who is signed in to Interakt (the Auth.js session) is stubbed.
+ * Plays an AI app: discovery, registering, the browser step (login, consent), the token calls,
+ * and the admin MCP address, plus every refusal the sign-in must make.
+ */
+
+import { createHash, randomBytes } from 'node:crypto';
+
+import { eq } from 'drizzle-orm';
+import { NextRequest } from 'next/server';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const ORIGIN = vi.hoisted(() => {
+  process.env.NEXT_PUBLIC_APP_URL = 'http://localhost:3000';
+  process.env.AUTH_SECRET = 'integration-secret-integration-secret';
+  process.env.SECRETS_ENCRYPTION_KEY = 'ef'.repeat(32);
+  process.env.CLIENT_IP_SOURCE = 'header:x-test-ip';
+  return 'http://localhost:3000';
+});
+
+import { disconnectAllForUser, listConnections } from './connections.service';
+import { answerConsent, beginInteraction, showConsent } from './interaction-flow';
+import { OAUTH_PATHS } from './oauth-config';
+
+import * as aasRoute from '@/app/.well-known/oauth-authorization-server/route';
+import * as prmRoute from '@/app/.well-known/oauth-protected-resource/[[...path]]/route';
+import * as oidcRoute from '@/app/.well-known/openid-configuration/route';
+import * as adminMcpRoute from '@/app/api/v1/admin/mcp/route';
+import * as oauthRoute from '@/app/oauth/[...path]/route';
+import * as decisionRoute from '@/app/oauth/interaction/[uid]/decision/route';
+import * as interactionRoute from '@/app/oauth/interaction/[uid]/route';
+import { oauthRecords } from '@/db/schema/oauth-records.schema';
+import { roles } from '@/db/schema/roles.schema';
+import { user } from '@/db/schema/users.schema';
+import { ADMIN_ROLE_ID } from '@/features/access/permissions';
+import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
+import { rateLimiter } from '@/shared/api/rate-limit';
+import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
+
+let testDb: AppTestDb;
+let session: { user: { id: string; email: string } } | null = null;
+vi.mock('@/db/index', () => ({ get db() { return testDb.db; }, get analyticsDB() { return undefined; } }));
+vi.mock('@/features/auth/auth.api.handlers', () => ({ auth: async () => session }));
+
+const MCP = `${ORIGIN}/api/v1/admin/mcp`;
+const REDIRECT = 'http://localhost:33418/callback';
+const VIEWER = '00000000-0000-4000-8000-000000000003';
+
+beforeAll(async () => { testDb = await createAppTestDb(); }, 60_000);
+afterAll(async () => { await testDb.close(); });
+
+let n = 0;
+async function makeUser(roleId: string, isActive = true) {
+  const [row] = await testDb.db.insert(user).values({ email: `ai${++n}@x.test`, roleId, isActive, firstName: 'First' }).returning();
+  return { id: row.id, email: row.email };
+}
+const as = (u: { id: string; email: string } | null) => { session = u ? { user: u } : null; };
+
+beforeEach(async () => {
+  delete (globalThis as { __interaktOAuthProvider?: unknown }).__interaktOAuthProvider;
+  await testDb.db.delete(oauthRecords);
+  rateLimiter.clear();
+  clearFeatureSwitchCache();
+  as(null);
+});
+async function switchOn(on = true) { await setFeatureSwitches({ 'ai-apps-admin': on }); }
+
+// ── a browser and an AI app ──────────────────────────────────────────────────
+
+class Browser {
+  jar = new Map<string, string>();
+  keep(res: Response) {
+    for (const c of res.headers.getSetCookie()) {
+      const [pair, ...attrs] = c.split(';');
+      const i = pair.indexOf('=');
+      const name = pair.slice(0, i).trim();
+      const value = pair.slice(i + 1).trim();
+      const gone = value === '' || attrs.some((a) => /max-age=0/i.test(a) || (/expires=/i.test(a) && Date.parse(a.split('=')[1]) < Date.now()));
+      if (gone) this.jar.delete(name); else this.jar.set(name, value);
+    }
+  }
+  request(url: string, init: RequestInit = {}): Request {
+    const headers = new Headers(init.headers);
+    if (this.jar.size) headers.set('cookie', [...this.jar].map(([k, v]) => `${k}=${v}`).join('; '));
+    headers.set('x-test-ip', '203.0.113.9');
+    return new Request(new URL(url, ORIGIN), { ...init, headers });
+  }
+  async oauth(url: string, init: RequestInit = {}) {
+    const res = await oauthRoute.GET(this.request(url, init));
+    this.keep(res);
+    return res;
+  }
+}
+
+const b64 = (b: Buffer) => b.toString('base64url');
+const pkce = () => { const verifier = b64(randomBytes(32)); return { verifier, challenge: b64(createHash('sha256').update(verifier).digest()) }; };
+
+async function register(redirectUris: string[] = [REDIRECT]) {
+  const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9' },
+    body: JSON.stringify({ client_name: 'Test app', redirect_uris: redirectUris, grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none' }),
+  }));
+  return { res, body: (await res.json()) as { client_id?: string; error?: string } };
+}
+
+type AuthorizeOptions = { clientId: string; scope?: string; resource?: string; challengeMethod?: string; omitChallenge?: boolean };
+function authorizeUrl(o: AuthorizeOptions, challenge: string, state: string) {
+  const q = new URLSearchParams({ response_type: 'code', client_id: o.clientId, redirect_uri: REDIRECT, scope: o.scope ?? 'mcp:admin offline_access', state, resource: o.resource ?? MCP });
+  if (!o.omitChallenge) { q.set('code_challenge', challenge); q.set('code_challenge_method', o.challengeMethod ?? 'S256'); }
+  return `/oauth/authorize?${q}`;
+}
+
+/**
+ * The browser side of one authorization: follows the provider's redirects, runs the sign-in step
+ * as whoever the Auth.js session is, and answers the consent form. Returns where the browser
+ * ends up (the app's redirect address) and what the consent screen showed.
+ */
+async function authorize(browser: Browser, o: AuthorizeOptions & { allow?: boolean }) {
+  const { verifier, challenge } = pkce();
+  const state = b64(randomBytes(6));
+  let res = await browser.oauth(authorizeUrl(o, challenge, state));
+  let consent: Awaited<ReturnType<typeof showConsent>> | null = null;
+  const trail: string[] = [];
+  for (let hops = 0; hops < 8; hops++) {
+    const location = res.headers.get('location');
+    if (!location) {
+      // A different person signed in on this browser: the provider asks (with a page that submits itself) to end the old session first
+      const html = res.status === 200 ? await res.clone().text() : '';
+      const form = html.match(/<form method="post" action="([^"]+)"/);
+      if (!form) break;
+      const fields = new URLSearchParams([...html.matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)].map((m) => [m[1], m[2]] as [string, string]));
+      trail.push('(session ends)');
+      res = await browser.oauth(new URL(form[1]).pathname, { method: 'POST', body: fields, headers: { 'content-type': 'application/x-www-form-urlencoded' } });
+      continue;
+    }
+    trail.push(new URL(location, ORIGIN).pathname);
+    if (location.startsWith(REDIRECT)) return { location: new URL(location), verifier, state, consent, trail };
+    const path = new URL(location, ORIGIN);
+    if (path.pathname.startsWith('/oauth/interaction/')) {
+      const uid = path.pathname.split('/').pop()!;
+      const entry = await interactionRoute.GET(browser.request(path.pathname), { params: Promise.resolve({ uid }) });
+      const to = entry.headers.get('location') ?? '';
+      trail.push(`(entry → ${to.startsWith('http') ? new URL(to).pathname : to.split('?')[0]})`);
+      if (to.startsWith('/login')) return { location: new URL(to, ORIGIN), verifier, state, consent, trail };
+      if (to.startsWith(OAUTH_PATHS.consent(uid))) {
+        const step = await showConsent(browser.request(to), uid, { userId: session!.user.id, email: session!.user.email });
+        if (step.kind !== 'consent') return { location: path, verifier, state, consent: step, trail };
+        consent = step;
+        res = await decisionRoute.POST(
+          browser.request(OAUTH_PATHS.decision(uid), { method: 'POST', body: new URLSearchParams({ csrf: step.view.csrf, action: o.allow === false ? 'deny' : 'allow' }) }),
+          { params: Promise.resolve({ uid }) },
+        );
+      } else {
+        res = await browser.oauth(to);
+      }
+      continue;
+    }
+    res = await browser.oauth(location);
+  }
+  throw new Error(`The authorization did not finish: ${trail.join(' → ')} :: ${res.status} ${(await res.clone().text()).slice(0, 900)}`);
+}
+
+async function token(params: Record<string, string>) {
+  const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-test-ip': '203.0.113.9' }, body: new URLSearchParams(params) }));
+  return { status: res.status, body: (await res.json()) as Record<string, string> };
+}
+
+async function mcp(accessToken: string | null, method: string, params: unknown = {}) {
+  const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18' };
+  if (accessToken) headers.authorization = `Bearer ${accessToken}`;
+  const res = await adminMcpRoute.POST(new NextRequest(MCP, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }));
+  const text = await res.text();
+  const data = text.split('\n').find((l) => l.startsWith('data: '));
+  let json: { result?: { structuredContent?: Record<string, unknown>; tools?: Array<{ name: string }> } } | null = null;
+  try { json = JSON.parse(data ? data.slice(6) : text); } catch { /* not JSON */ }
+  return { status: res.status, www: res.headers.get('www-authenticate'), json, text };
+}
+
+/** Registers an app, signs `person` in and allows it: the tokens of one connection */
+async function connect(person: { id: string; email: string }, browser = new Browser()) {
+  const { body } = await register();
+  as(person);
+  const done = await authorize(browser, { clientId: body.client_id! });
+  const code = done.location.searchParams.get('code')!;
+  const tokens = await token({ grant_type: 'authorization_code', code, redirect_uri: REDIRECT, code_verifier: done.verifier, client_id: body.client_id!, resource: MCP });
+  return { clientId: body.client_id!, browser, done, tokens };
+}
+
+// ── the tests ────────────────────────────────────────────────────────────────
+
+describe('with the switch off (the default)', () => {
+  it('answers 404 on every address: sign-in, registration, token, discovery, consent post and the admin address', async () => {
+    const answers = await Promise.all([
+      oauthRoute.GET(new Request(`${ORIGIN}/oauth/authorize?client_id=x`)),
+      oauthRoute.POST(new Request(`${ORIGIN}/oauth/token`, { method: 'POST' })),
+      oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, { method: 'POST', body: '{}' })),
+      aasRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`)),
+      oidcRoute.GET(new Request(`${ORIGIN}/.well-known/openid-configuration`)),
+      prmRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-protected-resource`), { params: Promise.resolve({}) }),
+      prmRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-protected-resource/api/v1/admin/mcp`), { params: Promise.resolve({ path: ['api', 'v1', 'admin', 'mcp'] }) }),
+      decisionRoute.POST(new Request(`${ORIGIN}/oauth/interaction/x/decision`, { method: 'POST', body: new URLSearchParams({ action: 'allow' }) }), { params: Promise.resolve({ uid: 'x' }) }),
+      adminMcpRoute.POST(new NextRequest(MCP, { method: 'POST', headers: { authorization: 'Bearer anything' }, body: '{}' })),
+    ]);
+    expect(answers.map((r) => r.status)).toEqual(Array(answers.length).fill(404));
+  });
+
+  it('is off for an installation that never touched the switches, and on once an Admin switches it on', async () => {
+    expect((await aasRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`))).status).toBe(404);
+    await switchOn();
+    expect((await aasRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`))).status).toBe(200);
+    await switchOn(false);
+    expect((await aasRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`))).status).toBe(404);
+  });
+
+  it('refuses a registration without storing anything', async () => {
+    await register();
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).toHaveLength(0);
+  });
+});
+
+describe('discovery', () => {
+  beforeEach(switchOn);
+
+  it('publishes the protected resource at both addresses, bound to the exact admin address', async () => {
+    const root = await (await prmRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-protected-resource`), { params: Promise.resolve({}) })).json();
+    const path = await (await prmRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-protected-resource/api/v1/admin/mcp`), { params: Promise.resolve({ path: ['api', 'v1', 'admin', 'mcp'] }) })).json();
+    expect(root).toMatchObject({ resource: MCP, authorization_servers: [ORIGIN], scopes_supported: expect.arrayContaining(['mcp:admin']) });
+    expect(path).toEqual(root);
+    const other = await prmRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-protected-resource/api/v1/mcp/admin`), { params: Promise.resolve({ path: ['api', 'v1', 'mcp', 'admin'] }) });
+    expect(other.status).toBe(404);
+  });
+
+  it('publishes the authorization server: code flow, S256 only, the issuer in the answer, apps by metadata document or registration', async () => {
+    for (const route of [aasRoute, oidcRoute]) {
+      const doc = await (await route.GET(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`))).json();
+      expect(doc).toMatchObject({
+        issuer: ORIGIN,
+        authorization_endpoint: `${ORIGIN}/oauth/authorize`,
+        token_endpoint: `${ORIGIN}/oauth/token`,
+        registration_endpoint: `${ORIGIN}/oauth/register`,
+        response_types_supported: ['code'],
+        code_challenge_methods_supported: ['S256'],
+        authorization_response_iss_parameter_supported: true,
+        client_id_metadata_document_supported: true,
+      });
+      expect(doc.scopes_supported).toEqual(expect.arrayContaining(['mcp:admin', 'offline_access']));
+    }
+  });
+});
+
+describe('registering an app', () => {
+  beforeEach(switchOn);
+
+  it('registers an app that sends people back to an address Interakt allows', async () => {
+    const { res, body } = await register(['https://claude.ai/api/mcp/auth_callback']);
+    expect(res.status).toBe(201);
+    expect(body.client_id).toBeTruthy();
+  });
+
+  it('refuses a redirect address of another site, and stores nothing', async () => {
+    const { res, body } = await register(['https://evil.example/steal']);
+    expect(res.status).toBe(400);
+    expect(body.error).toBe('invalid_redirect_uri');
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).toHaveLength(0);
+  });
+
+  it('refuses a client metadata document that is not on the allow-list, without fetching it', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const res = await new Browser().oauth(authorizeUrl({ clientId: 'https://example.com/client.json' }, 'x'.repeat(43), 's'));
+    expect(res.status).toBe(400);
+    expect(await res.text()).toMatch(/invalid_client/);
+    expect(fetchSpy).not.toHaveBeenCalledWith('https://example.com/client.json', expect.anything());
+    fetchSpy.mockRestore();
+  });
+});
+
+describe('signing in', () => {
+  beforeEach(switchOn);
+
+  it('lets an app get a code and tokens as the person, after they allow it, and the tokens work on the admin address', async () => {
+    const admin = await makeUser(ADMIN_ROLE_ID);
+    const { clientId, done, tokens } = await connect(admin);
+    // The consent screen: the app's name, marked unverified (it registered itself), and what it may do in plain words
+    expect(done.consent).toMatchObject({ kind: 'consent', view: { appName: 'Test app', verified: false } });
+    expect((done.consent as { view: { scopes: Array<{ text: string }> } }).view.scopes.map((s) => s.text)).toEqual(expect.arrayContaining([
+      'See and set up search indexes, experiences and data sources as you, within your role',
+    ]));
+    expect(done.location.searchParams.get('iss')).toBe(ORIGIN);
+    expect(done.location.searchParams.get('state')).toBe(done.state);
+    expect(tokens.status).toBe(200);
+    expect(tokens.body).toMatchObject({ token_type: 'Bearer', scope: expect.stringContaining('mcp:admin'), expires_in: 3600 });
+    expect(tokens.body.refresh_token).toBeTruthy();
+    expect(tokens.body.access_token).not.toMatch(/^eyJ/); // opaque, not a JWT
+
+    const list = await mcp(tokens.body.access_token, 'tools/list');
+    expect(list.json?.result?.tools?.map((t) => t.name)).toEqual(['overview']);
+    const overview = await mcp(tokens.body.access_token, 'tools/call', { name: 'overview', arguments: {} });
+    expect(overview.json?.result?.structuredContent).toMatchObject({ you: { userId: admin.id, role: 'Admin' } });
+    expect(clientId).toBeTruthy();
+  });
+
+  it('needs PKCE with S256: no challenge and the plain method are both refused', async () => {
+    const { body } = await register();
+    as(await makeUser(ADMIN_ROLE_ID));
+    for (const options of [{ omitChallenge: true }, { challengeMethod: 'plain' }]) {
+      const res = await new Browser().oauth(authorizeUrl({ clientId: body.client_id!, ...options }, 'c'.repeat(43), 's'));
+      expect(res.headers.get('location') ?? '').toMatch(/error=invalid_request/);
+    }
+  });
+
+  it('refuses a wrong PKCE verifier at the token call', async () => {
+    const admin = await makeUser(ADMIN_ROLE_ID);
+    const { body } = await register();
+    as(admin);
+    const done = await authorize(new Browser(), { clientId: body.client_id! });
+    const bad = await token({ grant_type: 'authorization_code', code: done.location.searchParams.get('code')!, redirect_uri: REDIRECT, code_verifier: b64(randomBytes(32)), client_id: body.client_id!, resource: MCP });
+    expect(bad).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+  });
+
+  it('refuses a resource that is not the admin address (invalid_target)', async () => {
+    const { body } = await register();
+    as(await makeUser(ADMIN_ROLE_ID));
+    const res = await new Browser().oauth(authorizeUrl({ clientId: body.client_id!, resource: 'https://evil.example/mcp' }, 'c'.repeat(43), 's'));
+    expect(res.headers.get('location') ?? '').toMatch(/error=invalid_target/);
+  });
+
+  it('refuses to reuse a code, and takes back what the first use issued', async () => {
+    const { clientId, done, tokens } = await connect(await makeUser(ADMIN_ROLE_ID));
+    const replay = await token({ grant_type: 'authorization_code', code: done.location.searchParams.get('code')!, redirect_uri: REDIRECT, code_verifier: done.verifier, client_id: clientId, resource: MCP });
+    expect(replay).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+    expect((await mcp(tokens.body.access_token, 'tools/list')).status).toBe(401);
+  });
+
+  it('leaves the person\'s Cancel as access_denied, with no code', async () => {
+    const { body } = await register();
+    as(await makeUser(ADMIN_ROLE_ID));
+    const done = await authorize(new Browser(), { clientId: body.client_id!, allow: false });
+    expect(done.location.searchParams.get('error')).toBe('access_denied');
+    expect(done.location.searchParams.get('code')).toBeNull();
+  });
+
+  it('sends a person who is not signed in to Interakt to the login page with a way back (the page does it; the post route too)', async () => {
+    const res = await decisionRoute.POST(new Request(`${ORIGIN}/oauth/interaction/abc/decision`, { method: 'POST', body: new URLSearchParams({ action: 'allow', csrf: 'x' }) }), { params: Promise.resolve({ uid: 'abc' }) });
+    expect(res.status).toBe(303);
+    expect(res.headers.get('location')).toBe('/login?callbackUrl=%2Foauth%2Finteraction%2Fabc');
+  });
+});
+
+describe('the consent form', () => {
+  beforeEach(switchOn);
+
+  async function atConsent() {
+    const admin = await makeUser(ADMIN_ROLE_ID);
+    const { body } = await register();
+    as(admin);
+    const browser = new Browser();
+    const { verifier, challenge } = pkce();
+    let res = await browser.oauth(authorizeUrl({ clientId: body.client_id! }, challenge, 's'));
+    for (let i = 0; i < 4; i++) {
+      const uid = new URL(res.headers.get('location')!, ORIGIN).pathname.split('/').pop()!;
+      const step = await beginInteraction(browser.request(`/oauth/interaction/${uid}`), uid, { userId: admin.id, email: admin.email });
+      if (step.kind === 'consent') return { browser, uid, admin, step, verifier, clientId: body.client_id! };
+      if (step.kind !== 'redirect') throw new Error('unexpected step');
+      res = await browser.oauth(step.to);
+    }
+    throw new Error('no consent screen');
+  }
+  const post = (c: Awaited<ReturnType<typeof atConsent>>, form: Record<string, string>) =>
+    decisionRoute.POST(c.browser.request(`/oauth/interaction/${c.uid}/decision`, { method: 'POST', body: new URLSearchParams(form) }), { params: Promise.resolve({ uid: c.uid }) });
+
+  it('refuses an Allow without the CSRF token, or with a wrong one, and issues nothing', async () => {
+    const c = await atConsent();
+    for (const form of [{ action: 'allow' }, { action: 'allow', csrf: '' }, { action: 'allow', csrf: 'forged' }, { action: 'allow', csrf: c.step.kind === 'consent' ? c.step.view.csrf.slice(1) : '' }]) {
+      expect((await post(c, form)).status).toBe(403);
+    }
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'))).toHaveLength(0);
+  });
+
+  it('refuses a token made for another person\'s sign-in', async () => {
+    const c = await atConsent();
+    const other = await makeUser(ADMIN_ROLE_ID);
+    as(other);
+    const answer = await answerConsent(c.browser.request(`/oauth/interaction/${c.uid}`), c.uid, { userId: other.id }, { action: 'allow', csrf: c.step.kind === 'consent' ? c.step.view.csrf : '' });
+    expect(answer.kind).toBe('forbidden');
+  });
+
+  it('accepts an Allow with the right token', async () => {
+    const c = await atConsent();
+    const res = await post(c, { action: 'allow', csrf: c.step.kind === 'consent' ? c.step.view.csrf : '' });
+    expect(res.status).toBe(303);
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'))).toHaveLength(1);
+  });
+});
+
+describe('the Interakt session decides every authorization', () => {
+  beforeEach(switchOn);
+
+  it('does not let a sign-in left in the browser from before finish an authorization: a second one still goes through our sign-in step', async () => {
+    const admin = await makeUser(ADMIN_ROLE_ID);
+    const first = await connect(admin);
+    // Same browser, provider session and grant still alive, but now nobody is signed in to Interakt
+    as(null);
+    const again = await authorize(first.browser, { clientId: first.clientId });
+    expect(again.location.searchParams.get('code')).toBeNull();
+    // It went to our sign-in step, which with nobody signed in to Interakt sends the browser to the login page
+    expect(again.trail.some((step) => step.startsWith('/oauth/interaction/'))).toBe(true);
+    expect(again.trail.at(-1)).toBe('(entry → /login)');
+  });
+
+  it('gives the tokens to the person signed in now, not the one whose sign-in the browser still holds', async () => {
+    const a = await makeUser(ADMIN_ROLE_ID);
+    const first = await connect(a);
+    const b = await makeUser(VIEWER);
+    as(b);
+    const second = await authorize(first.browser, { clientId: first.clientId });
+    expect(second.location.searchParams.get('error')).toBeNull();
+    const tokens = await token({ grant_type: 'authorization_code', code: second.location.searchParams.get('code')!, redirect_uri: REDIRECT, code_verifier: second.verifier, client_id: first.clientId, resource: MCP });
+    const overview = await mcp(tokens.body.access_token, 'tools/call', { name: 'overview', arguments: {} });
+    expect(overview.json?.result?.structuredContent).toMatchObject({ you: { userId: b.id } });
+  });
+
+  it('refuses a deactivated person at sign-in (access_denied)', async () => {
+    const gone = await makeUser(ADMIN_ROLE_ID, false);
+    const { body } = await register();
+    as(gone);
+    const done = await authorize(new Browser(), { clientId: body.client_id! });
+    expect(done.location.searchParams.get('error')).toBe('access_denied');
+    expect(done.location.searchParams.get('code')).toBeNull();
+  });
+});
+
+describe('the admin MCP address', () => {
+  beforeEach(switchOn);
+
+  it('answers a call with no token 401 with the challenge, and no error code (RFC 6750)', async () => {
+    const res = await mcp(null, 'tools/list');
+    expect(res.status).toBe(401);
+    expect(res.www).toMatch(/^Bearer /);
+    expect(res.www).toContain('scope="mcp:admin"');
+    expect(res.www).toContain(`resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/api/v1/admin/mcp"`);
+    expect(res.www).not.toContain('error=');
+  });
+
+  it('refuses a token it does not know, with invalid_token', async () => {
+    const res = await mcp('not-a-token', 'tools/list');
+    expect(res.status).toBe(401);
+    expect(res.www).toContain('error="invalid_token"');
+  });
+
+  it('refuses a token made for another resource', async () => {
+    const admin = await makeUser(ADMIN_ROLE_ID);
+    await testDb.db.insert(oauthRecords).values({
+      kind: 'AccessToken', id: 'other-audience-token', expiresAt: new Date(Date.now() + 3600_000),
+      payload: { jti: 'other-audience-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: 'https://evil.example/mcp', scope: 'mcp:admin', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) },
+    });
+    const res = await mcp('other-audience-token', 'tools/list');
+    expect(res.status).toBe(401);
+    expect(res.www).toMatch(/not issued for this resource/);
+  });
+
+  it('refuses a token without the admin scope', async () => {
+    const admin = await makeUser(ADMIN_ROLE_ID);
+    await testDb.db.insert(oauthRecords).values({
+      kind: 'AccessToken', id: 'no-scope-token', expiresAt: new Date(Date.now() + 3600_000),
+      payload: { jti: 'no-scope-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: MCP, scope: 'offline_access', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) },
+    });
+    expect((await mcp('no-scope-token', 'tools/list')).status).toBe(403);
+  });
+
+  it('refuses an expired token', async () => {
+    const admin = await makeUser(ADMIN_ROLE_ID);
+    await testDb.db.insert(oauthRecords).values({
+      kind: 'AccessToken', id: 'expired-token', expiresAt: new Date(Date.now() - 1000),
+      payload: { jti: 'expired-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: MCP, scope: 'mcp:admin', exp: Math.floor(Date.now() / 1000) - 1, iat: Math.floor(Date.now() / 1000) - 3601 },
+    });
+    expect((await mcp('expired-token', 'tools/list')).status).toBe(401);
+  });
+
+  it('follows the person\'s role as it is now: a Viewer\'s tokens show what a Viewer may see, and a role change applies at once', async () => {
+    const viewer = await makeUser(VIEWER);
+    const { tokens } = await connect(viewer);
+    const before = await mcp(tokens.body.access_token, 'tools/call', { name: 'overview', arguments: {} });
+    expect(before.json?.result?.structuredContent).toMatchObject({ you: { role: 'Viewer' }, searchIndexes: expect.anything() });
+    const [bare] = await testDb.db.insert(roles).values({ name: `Bare ${++n}`, permissions: [] }).returning();
+    await testDb.db.update(user).set({ roleId: bare.id }).where(eq(user.id, viewer.id));
+    const after = await mcp(tokens.body.access_token, 'tools/call', { name: 'overview', arguments: {} });
+    expect(after.json?.result?.structuredContent).toMatchObject({ searchIndexes: 'not allowed', searchExperiences: 'not allowed', dataSources: 'not allowed' });
+  });
+
+  it('refuses a deactivated person\'s token at once, and their refresh token', async () => {
+    const person = await makeUser(ADMIN_ROLE_ID);
+    const { clientId, tokens } = await connect(person);
+    await testDb.db.update(user).set({ isActive: false }).where(eq(user.id, person.id));
+    const call = await mcp(tokens.body.access_token, 'tools/list');
+    expect(call.status).toBe(401);
+    expect(call.www).toMatch(/deactivated/);
+    const refreshed = await token({ grant_type: 'refresh_token', refresh_token: tokens.body.refresh_token, client_id: clientId, resource: MCP });
+    expect(refreshed.status).toBe(400);
+  });
+
+  it('limits calls per person', async () => {
+    const { tokens } = await connect(await makeUser(ADMIN_ROLE_ID));
+    const answers: number[] = [];
+    for (let i = 0; i < 125; i++) answers.push((await mcp(tokens.body.access_token, 'tools/list')).status);
+    expect(answers.filter((s) => s === 429).length).toBeGreaterThan(0);
+    expect(answers.slice(0, 100).every((s) => s === 200)).toBe(true);
+  }, 60_000);
+});
+
+describe('refresh tokens', () => {
+  beforeEach(switchOn);
+
+  it('rotate: each refresh gives a new refresh token, and the old one is refused', async () => {
+    const { clientId, tokens } = await connect(await makeUser(ADMIN_ROLE_ID));
+    expect(tokens.body.refresh_token).toBeTruthy(); // given without prompt=consent
+    const next = await token({ grant_type: 'refresh_token', refresh_token: tokens.body.refresh_token, client_id: clientId, resource: MCP });
+    expect(next.status).toBe(200);
+    expect(next.body.refresh_token).toBeTruthy();
+    expect(next.body.refresh_token).not.toBe(tokens.body.refresh_token);
+    expect((await mcp(next.body.access_token, 'tools/list')).status).toBe(200);
+  });
+
+  it('revoke the whole connection when an old refresh token is used again', async () => {
+    const { clientId, tokens } = await connect(await makeUser(ADMIN_ROLE_ID));
+    const next = await token({ grant_type: 'refresh_token', refresh_token: tokens.body.refresh_token, client_id: clientId, resource: MCP });
+    const replay = await token({ grant_type: 'refresh_token', refresh_token: tokens.body.refresh_token, client_id: clientId, resource: MCP });
+    expect(replay).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
+    expect((await mcp(next.body.access_token, 'tools/list')).status).toBe(401);
+    const stillWorks = await token({ grant_type: 'refresh_token', refresh_token: next.body.refresh_token, client_id: clientId, resource: MCP });
+    expect(stillWorks.status).toBe(400);
+  });
+});
+
+describe('disconnecting', () => {
+  beforeEach(switchOn);
+
+  it('stops the app at once: access token and refresh token both', async () => {
+    const person = await makeUser(ADMIN_ROLE_ID);
+    const { clientId, tokens } = await connect(person);
+    const [connection] = await listConnections({ userId: person.id });
+    expect(connection).toMatchObject({ appName: 'Test app', verified: false, userId: person.id });
+    const { disconnect } = await import('./connections.service');
+    await disconnect(connection.id);
+    expect((await mcp(tokens.body.access_token, 'tools/list')).status).toBe(401);
+    expect((await token({ grant_type: 'refresh_token', refresh_token: tokens.body.refresh_token, client_id: clientId, resource: MCP })).status).toBe(400);
+    expect(await listConnections({ userId: person.id })).toEqual([]);
+  });
+
+  it('is what deactivating a user does to all of their apps, and no one else\'s', async () => {
+    const a = await makeUser(ADMIN_ROLE_ID);
+    const b = await makeUser(ADMIN_ROLE_ID);
+    await connect(a);
+    await connect(b);
+    expect(await disconnectAllForUser(a.id)).toBe(1);
+    expect(await listConnections({ userId: a.id })).toEqual([]);
+    expect(await listConnections({ userId: b.id })).toHaveLength(1);
+  });
+});
+
+describe('the sign-in entry address and the consent page', () => {
+  beforeEach(switchOn);
+
+  const entry = (browser: Browser, uid: string) => interactionRoute.GET(browser.request(`/oauth/interaction/${uid}`), { params: Promise.resolve({ uid }) });
+  async function started(person: { id: string; email: string } | null) {
+    const { body } = await register();
+    as(person ?? await makeUser(ADMIN_ROLE_ID));
+    const browser = new Browser();
+    const res = await browser.oauth(authorizeUrl({ clientId: body.client_id! }, pkce().challenge, 's'));
+    const uid = new URL(res.headers.get('location')!, ORIGIN).pathname.split('/').pop()!;
+    return { browser, uid };
+  }
+
+  it('is where the provider sends the browser, and sends one who is not signed in to the login page with a way back', async () => {
+    const { browser, uid } = await started(null);
+    as(null);
+    const res = await entry(browser, uid);
+    expect(res.status).toBe(303);
+    expect(res.headers.get('location')).toBe(`/login?callbackUrl=${encodeURIComponent(`/oauth/interaction/${uid}`)}`);
+  });
+
+  it('finishes the sign-in step with a real redirect, then sends the browser on to the consent screen', async () => {
+    const { browser, uid } = await started(null);
+    const first = await entry(browser, uid); // login prompt: finished, on to the provider
+    expect(first.status).toBe(303);
+    const resumed = await browser.oauth(first.headers.get('location')!);
+    const second = new URL(resumed.headers.get('location')!, ORIGIN).pathname.split('/').pop()!;
+    const consent = await entry(browser, second);
+    expect(consent.headers.get('location')).toBe(`/oauth/interaction/${second}/consent`);
+  });
+
+  it('says a sign-in that has expired or never existed has expired, in a fixed text', async () => {
+    const { browser } = await started(null);
+    const res = await entry(browser, 'no-such-interaction');
+    expect(res.headers.get('location')).toBe('/oauth/interaction/no-such-interaction/consent?problem=expired');
+  });
+
+  it('is 404 with the switch off', async () => {
+    const { browser, uid } = await started(null);
+    await switchOn(false);
+    expect((await entry(browser, uid)).status).toBe(404);
+  });
+
+  it('keeps the consent page from changing anything: a sign-in step still to do goes back to the entry address', async () => {
+    const admin = await makeUser(ADMIN_ROLE_ID);
+    const { browser, uid } = await started(admin);
+    const step = await showConsent(browser.request(OAUTH_PATHS.consent(uid)), uid, { userId: admin.id });
+    expect(step).toEqual({ kind: 'redirect', to: `/oauth/interaction/${uid}` });
+    // still at the login prompt: nothing was finished by looking at the page
+    const again = await entry(browser, uid);
+    expect(again.headers.get('location')).toMatch(/\/oauth\/authorize\//);
+  });
+});

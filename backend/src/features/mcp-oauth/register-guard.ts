@@ -1,0 +1,76 @@
+// src/features/mcp-oauth/register-guard.ts
+
+/**
+ * Limits on apps registering themselves (dynamic client registration), checked before the
+ * provider sees the request: a limit per client address, a cap on how many apps may be
+ * registered in all, and a redirect address list that only holds the AI apps' own callbacks and
+ * the loopback address. Anything else is refused with the OAuth error a registering app expects
+ * (RFC 7591), so an open registration address can't be used to fill the database or to send a
+ * person's sign-in code to a site of someone else's.
+ */
+
+import 'server-only';
+
+import { countRegisteredOAuthClients } from './oauth-adapter';
+import { ALLOWED_REDIRECT_HOSTS, LOOPBACK_HOSTS, OAUTH_PATHS, REGISTRATION_LIMITS } from './oauth-config';
+
+import { clientKey, limitFor } from '@/shared/api/client-ip';
+import { rateLimiter } from '@/shared/api/rate-limit';
+
+export type Refusal = { status: number; error: string; description: string; retryAfter?: number };
+
+/** Whether an app may be sent back to this address after sign-in */
+export function isAllowedRedirectUri(value: unknown): boolean {
+  if (typeof value !== 'string' || value.length > 2048) return false;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.username || url.password || url.hash) return false;
+  if (url.protocol === 'https:') return ALLOWED_REDIRECT_HOSTS.has(url.hostname) && url.port === '';
+  // Claude Code and other desktop apps: the loopback address, on any port, at /callback
+  return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname) && url.pathname === '/callback';
+}
+
+export function isRegistrationRequest(request: Request): boolean {
+  return request.method === 'POST' && new URL(request.url).pathname === OAUTH_PATHS.register;
+}
+
+/** Why a registration is refused, or null when it may go on to the provider. `body` is the request's JSON text. */
+export async function checkRegistration(request: Request, body: string): Promise<Refusal | null> {
+  const key = clientKey(request);
+  const { maxRequests, windowMs } = REGISTRATION_LIMITS.perAddress;
+  const limited = rateLimiter.check(`oauth-register:${key.key}`, limitFor(key, maxRequests), windowMs);
+  if (!limited.allowed) {
+    return { status: 429, error: 'temporarily_unavailable', description: 'Too many registrations from this address. Try again later.', retryAfter: limited.retryAfter };
+  }
+  if (Buffer.byteLength(body) > REGISTRATION_LIMITS.maxBodyBytes) {
+    return { status: 400, error: 'invalid_client_metadata', description: 'The registration is too large.' };
+  }
+  let metadata: { redirect_uris?: unknown };
+  try {
+    metadata = JSON.parse(body) as { redirect_uris?: unknown };
+  } catch {
+    return { status: 400, error: 'invalid_client_metadata', description: 'The registration is not valid JSON.' };
+  }
+  const uris = metadata?.redirect_uris;
+  if (!Array.isArray(uris) || uris.length === 0 || uris.length > REGISTRATION_LIMITS.maxRedirectUris) {
+    return { status: 400, error: 'invalid_redirect_uri', description: `Give between 1 and ${REGISTRATION_LIMITS.maxRedirectUris} redirect addresses.` };
+  }
+  if (!uris.every(isAllowedRedirectUri)) {
+    return { status: 400, error: 'invalid_redirect_uri', description: 'This redirect address is not one of the AI apps Interakt allows.' };
+  }
+  if ((await countRegisteredOAuthClients()) >= REGISTRATION_LIMITS.maxClients) {
+    return { status: 503, error: 'temporarily_unavailable', description: 'This server is not taking new app registrations right now.' };
+  }
+  return null;
+}
+
+export function refusalResponse(refusal: Refusal): Response {
+  return Response.json(
+    { error: refusal.error, error_description: refusal.description },
+    { status: refusal.status, headers: { 'Cache-Control': 'no-store', ...(refusal.retryAfter ? { 'Retry-After': String(refusal.retryAfter) } : {}) } },
+  );
+}

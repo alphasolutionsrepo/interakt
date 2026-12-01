@@ -55,3 +55,37 @@ describe('next.config cache headers for fixed-name public files', () => {
     }
   });
 });
+
+describe('next.config CORS and framing for sign-in for AI apps', () => {
+  const CORS = '/:path((?!oauth(?:/|$)).*)';
+  const allow = async (path: string) => {
+    const rules = (await nextConfig.headers!()) as HeaderRule[];
+    const cors = rules.find((r) => r.headers.some((h) => h.key === 'Access-Control-Allow-Origin'))!;
+    return getPathMatch(cors.source)(path) !== false;
+  };
+
+  it('keeps the CORS rule on every path but /oauth and what is under it', async () => {
+    const rules = (await nextConfig.headers!()) as HeaderRule[];
+    expect(rules.find((r) => r.headers.some((h) => h.key === 'Access-Control-Allow-Origin'))!.source).toBe(CORS);
+    for (const path of ['/', '/api/v1/search', '/.well-known/oauth-authorization-server', '/embed/v1/widgets.js', '/oauthish', '/dashboard']) {
+      expect(await allow(path), path).toBe(true);
+    }
+  });
+
+  it('has no CORS header on /oauth/* (token, registration, the consent page)', async () => {
+    for (const path of ['/oauth', '/oauth/token', '/oauth/register', '/oauth/interaction/abc', '/oauth/interaction/abc/decision']) {
+      expect(await allow(path), path).toBe(false);
+    }
+  });
+
+  it('refuses to be framed on /oauth/*', async () => {
+    const rules = (await nextConfig.headers!()) as HeaderRule[];
+    const frame = rules.find((r) => r.source === '/oauth/:path*')!;
+    expect(frame.headers).toContainEqual({ key: 'X-Frame-Options', value: 'DENY' });
+    expect(frame.headers).toContainEqual({ key: 'Content-Security-Policy', value: "frame-ancestors 'none'" });
+  });
+
+  it('keeps oidc-provider out of the server bundle', () => {
+    expect(nextConfig.serverExternalPackages).toContain('oidc-provider');
+  });
+});

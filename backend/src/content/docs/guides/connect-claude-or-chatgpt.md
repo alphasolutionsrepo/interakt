@@ -1,0 +1,51 @@
+---
+sidebar_position: 12
+---
+
+# Connect Claude or ChatGPT to manage Interakt
+
+An AI app can sign in to Interakt as you and work with your indexes, experiences and data sources through a chat. It acts as you and only within your role: it sees what you may see, and it can never do what your role does not allow.
+
+This is **off by default**. An Admin turns it on under Settings, Features, as **AI apps: admin access**. Until then the sign-in addresses and the admin address answer "not found".
+
+## What the AI app can do
+
+For now one thing, and it only reads: **Overview** lists the search indexes, search experiences, data sources and chat experiences your role may see, with their names and state. It never returns connection settings, keys, prompts or document contents. More tools, for setting things up, come later.
+
+## Before you start
+
+- An Admin has switched on **AI apps: admin access** (Settings, Features).
+- Your Interakt server has `SECRETS_ENCRYPTION_KEY` and `AUTH_SECRET` set. If one is missing, Health shows **Sign-in for AI apps** as unhealthy and says what to set.
+- Interakt is reachable on its public address over HTTPS, and that address is what `NEXT_PUBLIC_APP_URL` says. The AI app is sent to it to sign in.
+- The admin address is `https://your-interakt.example/api/v1/admin/mcp`.
+
+## Connect an AI app
+
+- **Claude Code**: run `claude mcp add --transport http interakt https://your-interakt.example/api/v1/admin/mcp`, then run `/mcp` inside Claude Code and choose to sign in. Your browser opens on Interakt.
+- **Claude (claude.ai and Claude Desktop)**: a connector is added for the whole organization by an organization Owner: Settings, Connectors, Add custom connector, and paste the admin address. Each person then connects it for themselves and signs in to Interakt.
+- **ChatGPT Business**: turn on developer mode, add an MCP server with the admin address, choose OAuth, and sign in when asked. An Admin of the workspace does this for the workspace.
+
+When the app asks you to sign in, Interakt opens in your browser. If you are not signed in to Interakt, you sign in first. You then see the name of the app and what it may do, and choose **Allow** or **Cancel**. An app that registered itself, rather than one Interakt knows, is marked **Not verified**: continue only if you started the connection yourself.
+
+## See and disconnect connected apps
+
+Open your user menu and choose **Connected AI apps**. Each connection shows the app, what it can do, when it was connected and when it was last active. **Disconnect** stops the app at once; it can connect again later.
+
+A person who manages users also sees everyone's connections on the Users page, under **Connected AI apps**, and can disconnect any of them. Deactivating a user disconnects all of their apps.
+
+## How it stays safe
+
+- The app never sees your password. You sign in to Interakt, and the app gets a token that works only for the admin address.
+- Every call is checked against your account at that moment. A deactivated account, a changed role or a disconnected app takes effect on the next call.
+- A token lasts an hour and is renewed in the background. A connection that is not used for 30 days has to be made again.
+- Every call is logged with who made it, which app and which tool.
+
+## Firewalls
+
+Claude connects to Interakt from Anthropic's servers, not from your computer. If a firewall protects your Interakt address, allow Anthropic's published outbound IP address ranges (find them in Anthropic's documentation). Claude Code runs on your own computer and needs no change.
+
+## If something goes wrong
+
+- **The app says the address is not found**: the switch **AI apps: admin access** is off, or the address is wrong.
+- **The app cannot sign in**: check Health for **Sign-in for AI apps**, and that `NEXT_PUBLIC_APP_URL` is the address people use to open Interakt.
+- **You were signed out**: you were deactivated, your role changed, or an Admin disconnected the app. Connect again once that is sorted out.

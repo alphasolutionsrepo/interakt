@@ -1,0 +1,86 @@
+// src/features/mcp-oauth/oauth-config.ts
+
+/**
+ * Sign-in for AI apps: the fixed addresses, scopes, lifetimes and allow-lists of the
+ * authorization server. The one place to change which AI apps may sign in.
+ */
+
+export const OAUTH_AREA = 'ai-apps-admin' as const;
+
+/** The public origin, which is also the issuer: RFC 8414 metadata then sits at the root. */
+export function publicBaseUrl(): string {
+  const raw = process.env.NEXT_PUBLIC_APP_URL ?? process.env.NEXTAUTH_URL ?? process.env.AUTH_URL ?? 'http://localhost:3000';
+  return raw.replace(/\/+$/, '');
+}
+
+/** Not /api/v1/mcp/admin: that would shadow a search experience whose slug is "admin". */
+export const ADMIN_MCP_PATH = '/api/v1/admin/mcp';
+export const ADMIN_SCOPE = 'mcp:admin';
+export const OFFLINE_SCOPE = 'offline_access';
+
+export const adminMcpUrl = (): string => `${publicBaseUrl()}${ADMIN_MCP_PATH}`;
+export const adminPrmUrl = (): string => `${publicBaseUrl()}/.well-known/oauth-protected-resource${ADMIN_MCP_PATH}`;
+
+export const OAUTH_PATHS = {
+  authorize: '/oauth/authorize',
+  token: '/oauth/token',
+  register: '/oauth/register',
+  jwks: '/oauth/jwks',
+  revoke: '/oauth/revoke',
+  /**
+   * Where the provider sends the browser: decides the step and goes on (a redirect). The provider
+   * scopes its interaction cookie to this path, so the consent page and its post sit under it.
+   */
+  interaction: (uid: string) => `/oauth/interaction/${uid}`,
+  consent: (uid: string) => `/oauth/interaction/${uid}/consent`,
+  decision: (uid: string) => `/oauth/interaction/${uid}/decision`,
+} as const;
+
+export const TTL_SECONDS = {
+  accessToken: 60 * 60,
+  authorizationCode: 60,
+  refreshToken: 30 * 24 * 60 * 60,
+  /** A grant outlives its refresh tokens, so an app in regular use stays connected without a new consent */
+  grant: 365 * 24 * 60 * 60,
+  interaction: 10 * 60,
+  session: 10 * 60,
+} as const;
+
+/**
+ * The AI apps allowed to sign in without registering: client id (a client metadata document
+ * URL) -> the name shown for it. Add the claude.ai and ChatGPT ids here once they are confirmed;
+ * nothing else is ever fetched or accepted as a metadata-document client.
+ */
+export const ALLOWED_METADATA_CLIENTS: Readonly<Record<string, string>> = {
+  'https://claude.ai/oauth/claude-code-client-metadata': 'Claude Code',
+};
+export const ALLOWED_METADATA_CLIENT_IDS: ReadonlySet<string> = new Set(Object.keys(ALLOWED_METADATA_CLIENTS));
+
+/**
+ * Where an AI app may send the browser back to after sign-in, for apps that register
+ * themselves (dynamic client registration). Anything else is refused.
+ */
+export const ALLOWED_REDIRECT_HOSTS: ReadonlySet<string> = new Set([
+  'claude.ai',
+  'claude.com',
+  'chatgpt.com',
+]);
+/** Claude Code and other desktop apps listen on the loopback address, on any port */
+export const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
+
+/** Limits on registering new apps: per client address, and in total. */
+export const REGISTRATION_LIMITS = {
+  perAddress: { maxRequests: 10, windowMs: 60 * 60_000 },
+  maxClients: 500,
+  maxRedirectUris: 5,
+  maxBodyBytes: 16 * 1024,
+} as const;
+
+/** Per user, per minute: calls to the admin MCP endpoint */
+export const MCP_RATE_LIMIT = { maxRequests: 120, windowMs: 60_000 } as const;
+
+/** What each scope means, in words for the person asked to allow it */
+export const SCOPE_TEXT: Readonly<Record<string, string>> = {
+  [ADMIN_SCOPE]: 'See and set up search indexes, experiences and data sources as you, within your role',
+  [OFFLINE_SCOPE]: 'Stay signed in until you disconnect it',
+};
