@@ -1325,7 +1325,10 @@ export function formatQuerySearchEventsForAI(
 
   const totalSearches = data.length;
   const zeroResultSearches = data.filter((e) => e.isZeroResult).length;
-  const successfulSearches = totalSearches - zeroResultSearches;
+  // A failed search didn't run, so it found nothing without being a zero-result search
+  const failedSearches = data.filter((e) => !e.success).length;
+  const ranSearches = totalSearches - failedSearches;
+  const successfulSearches = ranSearches - zeroResultSearches;
   const searchesWithFilters = data.filter((e) => e.hasFilters).length;
   const zeroResultsWithFilters = data.filter((e) => e.isZeroResult && e.hasFilters).length;
 
@@ -1358,7 +1361,7 @@ export function formatQuerySearchEventsForAI(
 ================================
 Total Searches: ${totalSearches}
 - Successful (returned results): ${successfulSearches}
-- Zero Results: ${zeroResultSearches} (${((zeroResultSearches / totalSearches) * 100).toFixed(1)}%)
+${failedSearches > 0 ? `- Failed (the search didn't run): ${failedSearches}\n` : ''}- Zero Results: ${zeroResultSearches} (${ranSearches > 0 ? ((zeroResultSearches / ranSearches) * 100).toFixed(1) : '0.0'}% of the searches that ran)
 
 Filter Analysis:
 - Searches with filters: ${searchesWithFilters}

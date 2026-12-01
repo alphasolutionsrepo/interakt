@@ -39,6 +39,20 @@ describe('search lookups in the Ask chat', () => {
     expect(text).toContain('[searched as "apply financial aid"]');
   });
 
+  it("a query's counts don't call a failed search successful, and rate zero results over the searches that ran", () => {
+    const event = (id: string, success: boolean, totalResults: number) => ({
+      ...base, id, query: 'linen shirt', searchedQuery: null, success, totalResults,
+      isZeroResult: success && totalResults === 0, hasFilters: false,
+    });
+    const text = formatQuerySearchEventsForAI([
+      event('1', true, 3), event('2', true, 0), event('3', false, 0), event('4', false, 0),
+    ], 'linen shirt');
+
+    expect(text).toContain('- Successful (returned results): 1\n');
+    expect(text).toContain("- Failed (the search didn't run): 2\n");
+    expect(text).toContain('- Zero Results: 1 (50.0% of the searches that ran)');
+  });
+
   it('a query nothing changed has no "searched as" section', () => {
     const text = formatQuerySearchEventsForAI([
       { ...base, id: '1', query: 'linen shirt', searchedQuery: null, isZeroResult: false, hasFilters: false, totalResults: 3 },
