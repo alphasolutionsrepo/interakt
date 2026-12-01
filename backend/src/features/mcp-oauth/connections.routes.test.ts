@@ -15,6 +15,7 @@ import { deleteExpiredOAuthRecords, PostgresOAuthAdapter } from './oauth-adapter
 
 import * as oneRoute from '@/app/api/ai-app-connections/[grantId]/route';
 import * as listRoute from '@/app/api/ai-app-connections/route';
+import * as passwordRoute from '@/app/api/users/[id]/change-password/route';
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { roles } from '@/db/schema/roles.schema';
 import { user } from '@/db/schema/users.schema';
@@ -24,6 +25,7 @@ import { deleteUser } from '@/features/auth/auth.repository';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import type { LogLine } from '@/shared/test/log-recorder';
+import { hashPassword } from '@/shared/utils/auth-utils';
 
 const logs = vi.hoisted(() => [] as LogLine[]);
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
@@ -263,6 +265,64 @@ describe('disconnecting when the database fails half way', () => {
   });
 });
 
+describe('changing a password (the only write of one: by the person, or by a user manager who holds their role)', () => {
+  const OLD = 'Old-Passw0rd!';
+  const change = (id: string, current = OLD) =>
+    passwordRoute.POST(new NextRequest(`http://localhost/api/users/${id}/change-password`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ currentPassword: current, newPassword: 'New-Passw0rd!x', confirmPassword: 'New-Passw0rd!x' }),
+    }), { params: Promise.resolve({ id }) });
+  const withPassword = async (roleId: string) => {
+    const id = await makeUser(roleId);
+    await testDb.db.update(user).set({ password: await hashPassword(OLD) }).where(eq(user.id, id));
+    return id;
+  };
+
+  it('removes the person\'s connections when they change their own password, and no one else\'s', async () => {
+    const me = await withPassword(VIEWER);
+    const other = await makeUser(VIEWER);
+    const mine = await seedConnection(me);
+    const theirs = await seedConnection(other);
+    as(me);
+    expect((await change(me)).status).toBe(200);
+    expect(await tokensOf(mine)).toBe(0);
+    expect(await tokensOf(theirs)).toBe(2);
+  }, 30_000);
+
+  it('removes them when a user manager changes the password', async () => {
+    const admin = await makeUser(ADMIN_ROLE_ID);
+    const person = await withPassword(VIEWER);
+    const grant = await seedConnection(person);
+    as(admin);
+    expect((await change(person)).status).toBe(200);
+    expect(await tokensOf(grant)).toBe(0);
+  }, 30_000);
+
+  it('keeps them when the change is refused (a wrong current password)', async () => {
+    const me = await withPassword(VIEWER);
+    const grant = await seedConnection(me);
+    as(me);
+    expect((await change(me, 'not-the-password')).status).toBeGreaterThanOrEqual(400);
+    expect(await tokensOf(grant)).toBe(2);
+  }, 30_000);
+
+  it('undoes the new password when the connections can\'t be removed', async () => {
+    const me = await withPassword(VIEWER);
+    const grant = await seedConnection(me);
+    const before = (await testDb.db.select().from(user).where(eq(user.id, me)))[0].password;
+    await testDb.db.execute(sql`create function fail_oauth_delete3() returns trigger as $$ begin raise exception 'database went away'; end $$ language plpgsql`);
+    await testDb.db.execute(sql`create trigger fail_oauth_delete3 before delete on oauth_records for each row execute function fail_oauth_delete3()`);
+    as(me);
+    try {
+      expect((await change(me)).status).toBe(500);
+    } finally {
+      await testDb.db.execute(sql`drop trigger fail_oauth_delete3 on oauth_records`);
+    }
+    expect((await testDb.db.select().from(user).where(eq(user.id, me)))[0].password).toBe(before);
+    expect(await tokensOf(grant)).toBe(2);
+  }, 30_000);
+});
+
 describe('deleting a user', () => {
   it('removes their connections in the same transaction, and no one else\'s', async () => {
     const gone = await makeUser(VIEWER);
@@ -330,6 +390,17 @@ describe('deactivating a user', () => {
     await writeUserChanges(gone, { isActive: false });
     expect(await tokensOf(goneGrant)).toBe(0);
     expect(await tokensOf(staysGrant)).toBe(2);
+  });
+
+  it('also clears connections on reactivation, so a grant saved while the deactivation was in flight (and missed by it) never comes back', async () => {
+    const person = await makeUser(VIEWER);
+    await writeUserChanges(person, { isActive: false });
+    // A grant that got in after the deactivation's cleanup, before it committed
+    const late = await seedConnection(person);
+    expect(await tokensOf(late)).toBe(2);
+    await writeUserChanges(person, { isActive: true });
+    expect(await tokensOf(late)).toBe(0);
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.id, late))).toHaveLength(0);
   });
 
   it('leaves their apps alone when the change is something else', async () => {

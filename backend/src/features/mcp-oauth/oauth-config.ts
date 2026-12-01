@@ -87,6 +87,15 @@ export const OAUTH_MAX_FORM_BYTES = 8 * 1024;
 export const OAUTH_MAX_BODY_BYTES = 64 * 1024;
 
 /**
+ * Address ranges AI services call from, whose registrations are not held to the per-address limit
+ * (everyone using that service shares these addresses). Anthropic's published outbound range, from
+ * https://platform.claude.com/docs/en/api/ip-addresses . ChatGPT has no published range that is
+ * confirmed, so it is not listed. IPv4 CIDR only. Whether a request is from one depends on
+ * CLIENT_IP_SOURCE being right (Health checks it): an address that can't be read is not trusted.
+ */
+export const TRUSTED_AI_APP_RANGES: readonly string[] = ['160.79.104.0/21'];
+
+/**
  * Limits on registering new apps: per client address (counted per server process, as every rate
  * limit in Interakt is), and in total. Registration is open to anyone, so a registered app that
  * nobody allowed within `unusedClientHours` is removed by the cleanup job and no longer counts
@@ -113,8 +122,11 @@ export const REGISTRATION_LIMITS = {
  */
 export const MCP_RATE_LIMIT = { maxRequests: 120, windowMs: 60_000, maxBodyBytes: 100_000 } as const;
 
-/** Said on every consent screen: every app gets a 30-day rotating refresh token and a one-year grant, whatever scope it asks for */
+/** Said on the consent screen of an app that may refresh: a 30-day rotating refresh token and a one-year grant, whatever scope it asks for */
 export const CONNECTION_LIFETIME_TEXT = 'It stays connected until you disconnect it, you stop using it for 30 days, or a year has passed.';
+
+/** Said instead for an app registered without the refresh_token grant: it gets an hour at a time and must sign in again */
+export const CONNECTION_LIFETIME_TEXT_NO_REFRESH = 'It can use Interakt for an hour at a time, and has to ask you again after that.';
 
 /** What each scope means, in words for the person asked to allow it */
 export const SCOPE_TEXT: Readonly<Record<string, string>> = {

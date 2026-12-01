@@ -147,20 +147,25 @@ export async function emailExists(email: string): Promise<boolean> {
 // ============================================================================
 
 /**
- * Update user password
+ * Update user password. The person's AI app connections are removed in the same transaction: a
+ * changed password means the sign-ins made with the old one (and anything holding them) are over.
+ * This is the only place a password is written for an existing user.
  */
 export async function updateUserPassword(
   id: string,
   hashedPassword: string
 ): Promise<void> {
   try {
-    await db
-      .update(user)
-      .set({
-        password: hashedPassword,
-        updatedAt: new Date(),
-      })
-      .where(eq(user.id, id));
+    await db.transaction(async (tx) => {
+      await tx
+        .update(user)
+        .set({
+          password: hashedPassword,
+          updatedAt: new Date(),
+        })
+        .where(eq(user.id, id));
+      await removeConnectionsOf(tx, id);
+    });
 
     logger.info('Updated user password', { userId: id });
   } catch (error) {

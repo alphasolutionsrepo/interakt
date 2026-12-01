@@ -87,10 +87,12 @@ export async function writeUserChanges(
   changes: AccessChanges,
   profile: Parameters<typeof roles.updateUserAccess>[2] = {},
 ): Promise<void> {
-  // A deactivated user's AI apps go in the same transaction as the deactivation: a refused one
-  // (the last Admin) keeps them, a failed removal undoes the deactivation, and none are left to
-  // come back on reactivation. (Their tokens already stop working at once: access is read on every call.)
-  const removeApps = changes.isActive === false ? (tx: DbHandle) => removeConnectionsOf(tx, targetUserId).then(() => undefined) : undefined;
+  // A user's AI apps go in the same transaction as the deactivation: a refused one (the last Admin)
+  // keeps them, a failed removal undoes the deactivation, and none are left to come back on
+  // reactivation. Reactivating clears them again, which covers a grant that was saved while the
+  // deactivation was still in flight (the consent step re-checks after saving, but can't see a
+  // deactivation that has not committed yet). (Their tokens already stop working at once: access is read on every call.)
+  const removeApps = changes.isActive !== undefined ? (tx: DbHandle) => removeConnectionsOf(tx, targetUserId).then(() => undefined) : undefined;
   const found = await conflictOnConstraint(() => roles.updateUserAccess(targetUserId, changes, profile, removeApps), {
     foreignKey: 'That role was just deleted. Choose another role.',
   });

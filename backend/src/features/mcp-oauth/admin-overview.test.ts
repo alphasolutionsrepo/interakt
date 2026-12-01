@@ -6,9 +6,10 @@
  * neither is told "not allowed", and no row carries connection settings.
  */
 
+import { like } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { buildOverview } from './admin-overview';
+import { buildOverview, OVERVIEW_LIMIT } from './admin-overview';
 
 import { dataSources } from '@/db/schema/data-sources.schema';
 import { searchExperiences } from '@/db/schema/search-experience.schema';
@@ -98,5 +99,17 @@ describe('the overview tool', () => {
     expect(out[key]).toBe('turned off');
     const others = (['searchIndexes', 'searchExperiences', 'dataSources', 'chatExperiences'] as const).filter((k) => k !== key);
     for (const k of others) expect(out[k]).not.toBe('turned off');
+  });
+
+  it('caps the rows of a kind at OVERVIEW_LIMIT and says how many there really are', async () => {
+    await testDb.db.insert(dataSources).values(Array.from({ length: OVERVIEW_LIMIT + 7 }, (_, i) => ({
+      name: `Bulk ${String(i).padStart(3, '0')}`, slug: `bulk-${i}`, type: 'search_index_external' as const,
+      config: { provider: 'elasticsearch', connection: { url: 'https://es.bulk.example', authType: 'api_key', indexName: 'p', credentials: { secretRef: 'k' } } } as never,
+    })));
+    const out = await buildOverview(access(ALL_PERMISSIONS, true));
+    const sources = out.dataSources as { total: number; items: unknown[] };
+    expect(sources.items).toHaveLength(OVERVIEW_LIMIT);
+    expect(sources.total).toBe(OVERVIEW_LIMIT + 7 + 1); // and the one every test here starts with
+    await testDb.db.delete(dataSources).where(like(dataSources.slug, 'bulk-%'));
   });
 });

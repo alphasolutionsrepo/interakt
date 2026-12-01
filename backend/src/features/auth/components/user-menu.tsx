@@ -21,7 +21,6 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { useAccess } from '@/shared/access/useAccess'
 import { activityStore } from '@/shared/activity/activity-store'
 import { handleApiResponse } from '@/shared/api/api-error'
 
@@ -29,7 +28,6 @@ import { handleApiResponse } from '@/shared/api/api-error'
 
 export function UserMenu() {
     const { data: session, status } = useSession()
-    const { areaOn } = useAccess()
     const pathname = usePathname()
     const userId = session?.user?.id
     const [passwordOpen, setPasswordOpen] = useState(false)
@@ -105,14 +103,13 @@ export function UserMenu() {
                     <KeyRound className="mr-2 h-4 w-4" />
                     <span>Change password</span>
                 </DropdownMenuItem>
-                {areaOn('ai-apps-admin') && (
-                    <DropdownMenuItem asChild>
-                        <Link href="/account/ai-apps">
-                            <Bot className="mr-2 h-4 w-4" />
-                            <span>Connected AI apps</span>
-                        </Link>
-                    </DropdownMenuItem>
-                )}
+                {/* Always there, switch or not: apps stay connected when "AI apps: admin access" is switched off, and this is where they are removed */}
+                <DropdownMenuItem asChild>
+                    <Link href="/account/ai-apps">
+                        <Bot className="mr-2 h-4 w-4" />
+                        <span>Connected AI apps</span>
+                    </Link>
+                </DropdownMenuItem>
                 <DropdownMenuItem
                     onClick={() => {
                         // The activity list stays in this browser; don't leave it for the next user

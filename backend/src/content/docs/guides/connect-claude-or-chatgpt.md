@@ -33,7 +33,7 @@ This page (`/account/ai-apps`) keeps working even if an Admin later switches **A
 
 Open your user menu and choose **Connected AI apps**. Each connection shows the app, what it can do, when it was connected and when it was last active. **Disconnect** stops the app at once; it can connect again later.
 
-A person who manages users (and only such a person) also sees the connections of the people whose accounts they may manage on the Users page, under **Connected AI apps**, and can disconnect any of them. (As elsewhere, only an Admin manages an Admin.) Deactivating a user disconnects all of their apps in the same step: if the deactivation is refused (for example for the last active Admin) their apps stay connected.
+A person who manages users (and only such a person) also sees the connections of the people whose accounts they may manage on the Users page, under **Connected AI apps**, and can disconnect any of them. (As elsewhere, only an Admin manages an Admin.) Changing a password, deactivating a user or deleting one disconnects all of their apps in the same step: if the deactivation is refused (for example for the last active Admin) their apps stay connected.
 
 ## How it stays safe
 
@@ -46,7 +46,7 @@ A person who manages users (and only such a person) also sees the connections of
 
 ## Firewalls
 
-Claude connects to Interakt from Anthropic's servers, not from your computer. If a firewall protects your Interakt address, allow Anthropic's published outbound IP address ranges (find them in Anthropic's documentation). Claude Code runs on your own computer and needs no change.
+Claude connects to Interakt from Anthropic's servers, not from your computer. If a firewall protects your Interakt address, allow Anthropic's published outbound IP address ranges (find them in Anthropic's documentation). Claude Code runs on your own computer and needs no change. Interakt also limits how many apps one client address may register (10 an hour), except from Anthropic's published range; for that to work, `CLIENT_IP_SOURCE` must be set right (Health checks it).
 
 ## If something goes wrong
 

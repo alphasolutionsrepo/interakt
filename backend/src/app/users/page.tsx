@@ -98,9 +98,10 @@ export default function UsersPage() {
   } = useUsers();
   const { roles, isLoading: rolesLoading, error: rolesError } = useRoles();
   const rolesState = rolesLoading ? 'loading' : rolesError ? 'failed' : 'ready';
-  const { access, isAdmin, isLoading: accessLoading, areaOn, can } = useAccess();
-  // The list of everyone's connected AI apps needs users:manage (the API refuses without it)
-  const showAiApps = areaOn('ai-apps-admin') && can('users:manage');
+  const { access, isAdmin, isLoading: accessLoading, can } = useAccess();
+  // The list of the connected AI apps of the people you manage needs users:manage (the API refuses without it);
+  // it is there with the feature switch off too, because apps stay connected and are removed here
+  const showAiApps = can('users:manage');
   const caller = { isLoading: accessLoading, isAdmin, userId: access?.userId, permissions: access?.permissions ?? [] };
   // Every role, the ones this user can't give locked with the reason (the server checks too)
   const choices = roleChoices(caller, roles);

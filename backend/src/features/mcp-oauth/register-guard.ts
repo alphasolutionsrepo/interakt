@@ -11,11 +11,13 @@
 
 import 'server-only';
 
+import { BlockList, isIP } from 'node:net';
+
 import { countRegisteredOAuthClients } from './oauth-adapter';
-import { ALLOWED_REDIRECT_HOSTS, LOOPBACK_HOSTS, OAUTH_PATHS, REGISTRATION_LIMITS } from './oauth-config';
+import { ALLOWED_REDIRECT_HOSTS, LOOPBACK_HOSTS, OAUTH_PATHS, REGISTRATION_LIMITS, TRUSTED_AI_APP_RANGES } from './oauth-config';
 import { providerRouteKey } from './oauth-paths';
 
-import { clientKey, limitFor } from '@/shared/api/client-ip';
+import { clientIp, clientKey, limitFor } from '@/shared/api/client-ip';
 import { rateLimiter } from '@/shared/api/rate-limit';
 import { readCappedText } from '@/shared/api/read-capped-text';
 
@@ -36,8 +38,19 @@ export function isAllowedRedirectUri(value: unknown): boolean {
   return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname) && url.pathname === '/callback';
 }
 
-/** Whether a (valid) redirect address is on the loopback, as a local tool's is */
-const isLoopbackRedirectUri = (uri: string): boolean => new URL(uri).protocol === 'http:';
+const trustedRanges = new BlockList();
+for (const range of TRUSTED_AI_APP_RANGES) {
+  const [network, bits] = range.split('/');
+  trustedRanges.addSubnet(network, Number(bits), 'ipv4');
+}
+
+/** Whether a client address is inside a published AI-service range (null: not readable, so not) */
+export function isTrustedAiAppAddress(address: string | null): boolean {
+  if (!address) return false;
+  // An IPv4 address that arrived in IPv6 form (::ffff:a.b.c.d) is still that address
+  const v4 = address.startsWith('::ffff:') ? address.slice(7) : address;
+  return isIP(v4) === 4 && trustedRanges.check(v4, 'ipv4');
+}
 
 /**
  * Registration metadata that makes the server fetch an address the app names, or send the browser
@@ -74,12 +87,12 @@ export async function checkRegistration(request: Request, body: string | null): 
   if (!uris.every(isAllowedRedirectUri)) {
     return { status: 400, error: 'invalid_redirect_uri', description: 'This redirect address is not one of the AI apps Interakt allows.' };
   }
-  // Limited per client address only when a redirect address is on the loopback (a local tool, whose
-  // address is the person's own). Registrations that all send people back to claude.ai, claude.com or
-  // chatgpt.com come from those services' shared servers, which register a new app for each fresh
-  // connection for everyone: an address limit would stop real people, so they are bounded by the
-  // total below instead (and a registration nobody allows within an hour stops counting).
-  if (uris.some(isLoopbackRedirectUri)) {
+  // Every registration is limited per client address, except one from an AI service's published
+  // range (TRUSTED_AI_APP_RANGES: claude.ai registers a new app per fresh connection for everyone,
+  // all from those addresses), which is bounded by the total below and the one-hour expiry of an
+  // app nobody allows. Redirect hosts don't matter here: anyone can name claude.ai in a redirect.
+  // An address that can't be read (CLIENT_IP_SOURCE not right) is never trusted.
+  if (!isTrustedAiAppAddress(clientIp(request))) {
     const key = clientKey(request);
     const { maxRequests, windowMs } = REGISTRATION_LIMITS.perAddress;
     const limited = rateLimiter.check(`oauth-register:${key.key}`, limitFor(key, maxRequests), windowMs);

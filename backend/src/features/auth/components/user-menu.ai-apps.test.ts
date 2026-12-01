@@ -1,6 +1,6 @@
 // features/auth/components/user-menu.ai-apps.test.ts
 
-/** The user menu's "Connected AI apps" link: there while the feature switch is on, gone while it is off. */
+/** The user menu's "Connected AI apps" link: there with the feature switch on or off (apps stay connected when it is off). */
 
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -30,14 +30,16 @@ const render = () => renderToStaticMarkup(createElement(UserMenu));
 describe('the user menu', () => {
   beforeEach(() => uiAccess.hold());
 
-  it('links to Connected AI apps while "AI apps: admin access" is on', () => {
+  it('links to Connected AI apps with "AI apps: admin access" on', () => {
     const html = render();
     expect(html).toContain('Connected AI apps');
     expect(html).toContain('href="/account/ai-apps"');
   });
 
-  it('has no such link while it is off', () => {
+  it('is still there while it is off, so connected apps can be removed', () => {
     uiAccess.areasOff('ai-apps-admin');
-    expect(render()).not.toContain('Connected AI apps');
+    const html = render();
+    expect(html).toContain('Connected AI apps');
+    expect(html).toContain('href="/account/ai-apps"');
   });
 });

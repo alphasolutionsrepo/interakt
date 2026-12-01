@@ -156,4 +156,19 @@ describe('PostgresOAuthAdapter', () => {
     await new PostgresOAuthAdapter('Client').upsert('client-1', { client_id: 'client-1' }, 0);
     expect((await testDb.db.select({ id: oauthRecords.id }).from(oauthRecords)).map((r) => r.id).sort()).toEqual(['client-1', 'grant-1']);
   });
+
+  it('removes a grant with no live token once it is past the grace period, and keeps a fresh one and one with a live token', async () => {
+    const grants = new PostgresOAuthAdapter('Grant');
+    for (const id of ['fresh-no-token', 'old-no-token', 'old-live-access', 'old-live-refresh', 'old-lapsed-token']) await grants.upsert(id, { jti: id, accountId: 'u', clientId: 'c' }, 3600);
+    await new PostgresOAuthAdapter('AccessToken').upsert('t-a', { jti: 't-a', grantId: 'old-live-access' }, 3600);
+    await new PostgresOAuthAdapter('RefreshToken').upsert('t-r', { jti: 't-r', grantId: 'old-live-refresh' }, 3600);
+    await new PostgresOAuthAdapter('RefreshToken').upsert('t-l', { jti: 't-l', grantId: 'old-lapsed-token' }, 3600);
+    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(oauthRecords.id, hashOAuthId('t-l')));
+    await testDb.db.update(oauthRecords).set({ createdAt: new Date(Date.now() - 2 * 86_400_000) }).where(and(eq(oauthRecords.kind, 'Grant'), inArray(oauthRecords.id, ['old-no-token', 'old-live-access', 'old-live-refresh', 'old-lapsed-token'])));
+
+    await deleteExpiredOAuthRecords();
+
+    const left = (await testDb.db.select({ id: oauthRecords.id }).from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'))).map((r) => r.id).sort();
+    expect(left).toEqual(['fresh-no-token', 'old-live-access', 'old-live-refresh']);
+  });
 });

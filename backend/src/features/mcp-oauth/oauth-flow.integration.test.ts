@@ -26,7 +26,7 @@ import { listConnections } from './connections.service';
 import { consentCsrfToken } from './consent-csrf';
 import { answerConsent, beginInteraction, isProblem, PROBLEM_TEXT, showConsent } from './interaction-flow';
 import { PostgresOAuthAdapter } from './oauth-adapter';
-import { CONNECTION_LIFETIME_TEXT, OAUTH_MAX_BODY_BYTES, OAUTH_MAX_FORM_BYTES, OAUTH_PATHS, OAUTH_RATE_LIMIT, REGISTRATION_LIMITS } from './oauth-config';
+import { CONNECTION_LIFETIME_TEXT, CONNECTION_LIFETIME_TEXT_NO_REFRESH, OAUTH_MAX_BODY_BYTES, OAUTH_MAX_FORM_BYTES, OAUTH_PATHS, OAUTH_RATE_LIMIT, REGISTRATION_LIMITS } from './oauth-config';
 import { getOAuthProvider } from './oauth-provider';
 
 import * as aasRoute from '@/app/.well-known/oauth-authorization-server/route';
@@ -338,13 +338,13 @@ describe('registering an app', () => {
     expect(client_name).not.toMatch(/[\u0000-\u001f]/);
   });
 
-  it('does not hold registrations from an AI service\'s shared servers to the per-address limit, only those with a loopback address', async () => {
-    const post = (uris: string[]) => oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '198.51.100.60' }, body: JSON.stringify({ client_name: 'App', redirect_uris: uris }),
+  it('limits every registration per address (claude.ai redirects included), except from an AI service\'s published range', async () => {
+    const post = (ip: string) => oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': ip }, body: JSON.stringify({ client_name: 'App', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] }),
     }));
-    for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests + 3; i++) expect((await post(['https://claude.ai/api/mcp/auth_callback'])).status).toBe(201);
-    for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests; i++) expect((await post([REDIRECT])).status).toBe(201);
-    expect((await post([REDIRECT])).status).toBe(429);
+    for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests; i++) expect((await post('198.51.100.60')).status).toBe(201);
+    expect((await post('198.51.100.60')).status).toBe(429);
+    for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests * 3; i++) expect((await post('160.79.104.40')).status).toBe(201);
   });
 
   it('has no RP-initiated logout address (a registered app could name where it sends the browser)', async () => {
@@ -590,6 +590,18 @@ describe('the consent form', () => {
     expect(text).toContain('Use Interakt');
     // Said on every consent screen, whatever scope the app asked for
     expect(text).toContain(CONNECTION_LIFETIME_TEXT);
+  });
+
+  it('states the shorter lifetime, not the 30-day one, for an app registered without the refresh_token grant', async () => {
+    const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9' },
+      body: JSON.stringify({ client_name: 'No refresh', redirect_uris: [REDIRECT], grant_types: ['authorization_code'], response_types: ['code'], token_endpoint_auth_method: 'none' }),
+    }));
+    const client = ((await res.json()) as { client_id: string }).client_id;
+    const c = await atConsent({ browser: new Browser(), clientId: client, admin: await makeUser(ADMIN_ROLE_ID), scope: 'mcp:admin' });
+    const text = await consentPageText(c);
+    expect(text).toContain(CONNECTION_LIFETIME_TEXT_NO_REFRESH);
+    expect(text).not.toContain(CONNECTION_LIFETIME_TEXT);
   });
 
   it('shows what is asked, not an empty list, when an app that was allowed before comes back for a little more', async () => {

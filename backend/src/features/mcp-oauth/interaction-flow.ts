@@ -34,6 +34,8 @@ export type ConsentView = {
   verified: boolean;
   email?: string | null;
   scopes: Array<{ id: string; text: string }>;
+  /** Whether the app may refresh its tokens (decides which lifetime the screen states) */
+  refreshes: boolean;
   csrf: string;
 };
 
@@ -110,6 +112,7 @@ async function consentView(opened: Opened, uid: string, person: Person): Promise
     verified: ALLOWED_METADATA_CLIENT_IDS.has(clientId),
     email: person.email,
     scopes: ids.map((id) => ({ id, text: SCOPE_TEXT[id] ?? id })),
+    refreshes: client?.grantTypeAllowed('refresh_token') ?? false,
     csrf: consentCsrfToken(uid, person.userId),
   };
 }

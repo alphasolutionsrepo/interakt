@@ -14,7 +14,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { auth } from '@/features/auth/auth.api.handlers';
 import { isProblem, PROBLEM_TEXT, problemFor, showConsent, type InteractionStep } from '@/features/mcp-oauth/interaction-flow';
 import { currentRequest } from '@/features/mcp-oauth/interaction-request';
-import { CONNECTION_LIFETIME_TEXT, OAUTH_PATHS } from '@/features/mcp-oauth/oauth-config';
+import { CONNECTION_LIFETIME_TEXT, CONNECTION_LIFETIME_TEXT_NO_REFRESH, OAUTH_PATHS } from '@/features/mcp-oauth/oauth-config';
 import { overBrowserStepLimit, refuseIfAiAppsOff } from '@/features/mcp-oauth/oauth-route';
 
 export const dynamic = 'force-dynamic';
@@ -90,7 +90,7 @@ export default async function ConsentPage({ params, searchParams }: Props) {
             <Button type="submit" name="action" value="deny" variant="outline" className="rounded-xl">Cancel</Button>
             <Button type="submit" name="action" value="allow" className="rounded-xl">Allow</Button>
           </form>
-          <p className="text-xs text-muted-foreground">You can disconnect this app at any time under Connected AI apps. {CONNECTION_LIFETIME_TEXT}</p>
+          <p className="text-xs text-muted-foreground">You can disconnect this app at any time under Connected AI apps. {view.refreshes ? CONNECTION_LIFETIME_TEXT : CONNECTION_LIFETIME_TEXT_NO_REFRESH}</p>
         </CardContent>
       </Card>
     </Shell>

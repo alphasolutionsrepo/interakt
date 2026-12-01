@@ -1,6 +1,6 @@
 // app/users/page.ai-apps-tab.test.ts
 
-/** The Users page's "Connected AI apps" tab: there while the feature switch is on, gone while it is off. */
+/** The Users page's "Connected AI apps" tab: there for a role that may manage users, switch on or off (apps stay connected when it is off). */
 
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -25,25 +25,19 @@ const render = () => renderToStaticMarkup(createElement(UsersPage));
 describe('the Users page', () => {
   beforeEach(() => uiAccess.asAdmin());
 
-  it('has the Connected AI apps tab while "AI apps: admin access" is on', () => {
+  it('has the Connected AI apps tab for a role that manages users', () => {
     expect(render()).toContain('Connected AI apps');
   });
 
-  it('has no such tab for a role without users:manage, even with the switch on (the API would refuse)', () => {
-    uiAccess.hold();
-    const html = render();
-    expect(html).not.toContain('Connected AI apps');
-  });
-
-  it('has the tab for a role holding users:manage', () => {
-    uiAccess.hold('users:manage');
-    expect(render()).toContain('Connected AI apps');
-  });
-
-  it('has no such tab while it is off', () => {
+  it('still has it while "AI apps: admin access" is off, because apps stay connected and are removed here', () => {
     uiAccess.areasOff('ai-apps-admin');
     const html = render();
-    expect(html).not.toContain('Connected AI apps');
+    expect(html).toContain('Connected AI apps');
     expect(html).toContain('Roles');
+  });
+
+  it('has no such tab for a role without users:manage (the API would refuse)', () => {
+    uiAccess.hold();
+    expect(render()).not.toContain('Connected AI apps');
   });
 });
