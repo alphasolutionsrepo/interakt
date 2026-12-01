@@ -15,6 +15,7 @@ import 'server-only';
 
 import { consentCsrfToken, isValidConsentCsrf } from './consent-csrf';
 import { capturingResponse, toNodeRequest } from './node-bridge';
+import { markOAuthClientUsed } from './oauth-adapter';
 import { ALLOWED_METADATA_CLIENT_IDS, ALLOWED_METADATA_CLIENTS, OAUTH_PATHS, SCOPE_TEXT } from './oauth-config';
 import { OAuthSetupError } from './oauth-keys';
 import { getOAuthProvider } from './oauth-provider';
@@ -50,7 +51,7 @@ export function problemFor(error: unknown): Problem {
   logger.error('A sign-in step for an AI app failed', cause);
   return error instanceof OAuthSetupError ? 'setup' : 'failed';
 }
-export const isProblem = (value: unknown): value is Problem => typeof value === 'string' && value in PROBLEM_TEXT;
+export const isProblem = (value: unknown): value is Problem => typeof value === 'string' && Object.hasOwn(PROBLEM_TEXT, value);
 
 export type InteractionStep =
   | { kind: 'redirect'; to: string }
@@ -98,7 +99,10 @@ async function consentView(opened: Opened, uid: string, person: Person): Promise
   const clientId = String(details.params.client_id);
   const client = await provider.Client.find(clientId);
   const missing = details.prompt.details as { missingOIDCScope?: string[]; missingResourceScopes?: Record<string, string[]> };
-  const ids = [...new Set([...(missing.missingOIDCScope ?? []), ...Object.values(missing.missingResourceScopes ?? {}).flat()])].filter((s) => s !== 'openid');
+  const wanted = (ids: string[]) => [...new Set(ids)].filter((s) => s !== 'openid');
+  const missingIds = wanted([...(missing.missingOIDCScope ?? []), ...Object.values(missing.missingResourceScopes ?? {}).flat()]);
+  // An app that comes back and asks only for a little more (an OpenID scope the person never sees) would show an empty list: show what it asks for
+  const ids = missingIds.length ? missingIds : wanted(String(details.params.scope ?? '').split(' '));
   return {
     uid,
     appName: ALLOWED_METADATA_CLIENTS[clientId] ?? (client?.clientName || clientId),
@@ -168,5 +172,7 @@ export async function answerConsent(request: Request, uid: string, person: Perso
   if (missing.missingOIDCClaims) grant.addOIDCClaims(missing.missingOIDCClaims);
   for (const [indicator, scopes] of Object.entries(missing.missingResourceScopes ?? {})) grant.addResourceScope(indicator, scopes.join(' '));
   const grantId = await grant.save();
+  // Kept for a month after this, even if no connection is left (see deleteExpiredOAuthRecords)
+  await markOAuthClientUsed(String(details.params.client_id));
   return finish(opened, { consent: details.grantId ? {} : { grantId } }, true);
 }

@@ -81,6 +81,11 @@ describe('registration checks', () => {
     expect(await checkRegistration(request(), await readRegistrationBody(withBody(big)))).toMatchObject({ status: 400, error: 'invalid_client_metadata' });
   });
 
+  it.each(['sector_identifier_uri', 'jwks_uri', 'jwks', 'request_uris', 'post_logout_redirect_uris', 'initiate_login_uri'])('refuses registration metadata that makes the server fetch or send the browser to an address of the app\'s choosing: %s', async (field) => {
+    const withField = JSON.stringify({ client_name: 'App', redirect_uris: ['http://localhost/callback'], [field]: field === 'jwks' ? { keys: [] } : ['https://evil.example/x'] });
+    expect(await checkRegistration(request(), withField)).toMatchObject({ status: 400, error: 'invalid_client_metadata' });
+  });
+
   it('limits registrations per client address, and counts another address apart', async () => {
     const ok = body(['http://localhost/callback']);
     for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests; i++) expect(await checkRegistration(request('198.51.100.1'), ok)).toBeNull();

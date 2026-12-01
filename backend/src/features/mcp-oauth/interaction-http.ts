@@ -32,14 +32,14 @@ type InteractionContext = { params: Promise<{ uid: string }> };
 /**
  * An interaction route: off with the feature switch, the interaction id from the path, and the
  * signed-in Interakt user (or the login page and back) before the handler runs. A failure in the
- * handler (the provider, a setup problem) goes to the consent page, which explains it.
+ * session lookup or the handler (the provider, a setup problem) goes to the consent page, which explains it.
  */
 export function interactionRoute(handler: (request: Request, uid: string, person: Person) => Promise<Response>) {
   return oauthRoute(async (request: Request, { params }: InteractionContext): Promise<Response> => {
     const { uid } = await params;
-    const person = await interactionUserOrLogin(uid);
-    if (person instanceof Response) return person;
     try {
+      const person = await interactionUserOrLogin(uid);
+      if (person instanceof Response) return person;
       return await handler(request, uid, person);
     } catch (error) {
       // A browser is waiting: send it to the page that explains, not to a bare 500

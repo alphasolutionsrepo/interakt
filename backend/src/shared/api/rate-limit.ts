@@ -137,6 +137,13 @@ export const rateLimiter = {
     return { allowed: true, remaining: maxRequests - 1 };
   },
 
+  /** Whether a key is over its limit, without counting this call (use check to count) */
+  isLimited(identifier: string, maxRequests: number, windowMs: number): { limited: boolean; retryAfter?: number } {
+    const entry = store.get(identifier);
+    if (!entry || Date.now() - entry.windowStart >= windowMs || entry.count < maxRequests) return { limited: false };
+    return { limited: true, retryAfter: Math.ceil((entry.windowStart + windowMs - Date.now()) / 1000) };
+  },
+
   /** Change the most entries held (for testing); no argument restores the default. */
   setMaxEntries(max: number = MAX_ENTRIES): void {
     maxEntries = max;

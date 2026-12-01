@@ -37,6 +37,13 @@ export function isAllowedRedirectUri(value: unknown): boolean {
 }
 
 /** Whether the provider would treat this as a registration (case and a trailing slash don't matter to its router) */
+/**
+ * Registration metadata that makes the server fetch an address the app names, or send the browser
+ * somewhere on its own say (oidc-provider fetches sector_identifier_uri and jwks_uri, and
+ * request_uris when enabled): none of it is needed by the apps allowed here, so it is refused.
+ */
+export const REFUSED_METADATA = ['sector_identifier_uri', 'jwks_uri', 'jwks', 'request_uris', 'post_logout_redirect_uris', 'backchannel_logout_uri', 'frontchannel_logout_uri', 'initiate_login_uri'] as const;
+
 export function isRegistrationRequest(request: Request): boolean {
   return request.method.toUpperCase() === 'POST' && providerRouteKey(new URL(request.url).pathname) === OAUTH_PATHS.register;
 }
@@ -55,12 +62,14 @@ export async function checkRegistration(request: Request, body: string | null): 
   if (body === null) {
     return { status: 400, error: 'invalid_client_metadata', description: 'The registration is too large.' };
   }
-  let metadata: { redirect_uris?: unknown };
+  let metadata: { redirect_uris?: unknown } & Record<string, unknown>;
   try {
-    metadata = JSON.parse(body) as { redirect_uris?: unknown };
+    metadata = JSON.parse(body) as typeof metadata;
   } catch {
     return { status: 400, error: 'invalid_client_metadata', description: 'The registration is not valid JSON.' };
   }
+  const refused = REFUSED_METADATA.find((field) => typeof metadata === 'object' && metadata !== null && field in metadata);
+  if (refused) return { status: 400, error: 'invalid_client_metadata', description: `${refused} is not accepted.` };
   const uris = metadata?.redirect_uris;
   if (!Array.isArray(uris) || uris.length === 0 || uris.length > REGISTRATION_LIMITS.maxRedirectUris) {
     return { status: 400, error: 'invalid_redirect_uri', description: `Give between 1 and ${REGISTRATION_LIMITS.maxRedirectUris} redirect addresses.` };

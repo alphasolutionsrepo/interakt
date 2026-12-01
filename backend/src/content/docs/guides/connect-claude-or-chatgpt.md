@@ -6,7 +6,7 @@ sidebar_position: 12
 
 An AI app can sign in to Interakt as you and work with your indexes, experiences and data sources through a chat. It acts as you and only within your role: it sees what you may see, and it can never do what your role does not allow.
 
-This is **off by default**. An Admin turns it on under Settings, Features, as **AI apps: admin access**. Until then the sign-in addresses and the admin address answer "not found".
+This is **off by default**. An Admin turns it on under Settings, Features, as **AI apps: admin access**. Until then the sign-in addresses and the admin address answer "not found" to everyone, including callers with no token: while it is off the admin address behaves as if it did not exist.
 
 ## What the AI app can do
 
@@ -38,7 +38,7 @@ A person who manages users also sees the connections of the people whose account
 - The app never sees your password. You sign in to Interakt, and the app gets a token that works only for the admin address.
 - Every call is checked against your account at that moment. A deactivated account, a changed role or a disconnected app takes effect on the next call.
 - A token lasts an hour and is renewed in the background. A connection that is not used for 30 days has to be made again, and every connection lasts at most a year before you are asked to allow it again.
-- Every request from a signed-in app is logged with who made it, which app, what kind of request it was and, for a tool call, which tool. One that is refused (too many requests, a wrong method, a body that is too large or not valid) is logged with the reason.
+- Every request is logged. One from a signed-in app is logged with who made it, which app, what kind of request it was (each message of a batch) and, for a tool call, which tool. One that is refused is logged with the reason: at the token check (with a label for the client address, never the address itself), or after sign-in for too many requests, a wrong method, or a body that is too large or not valid.
 - A token only works while its connection exists: disconnecting stops every token at once.
 
 ## Firewalls

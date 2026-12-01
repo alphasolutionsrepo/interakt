@@ -8,7 +8,7 @@
 
 import 'server-only';
 
-import { and, count, eq, gt, inArray, isNull, lt, notExists, or, sql, type SQL } from 'drizzle-orm';
+import { and, count, eq, exists, not, gt, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { Adapter, AdapterPayload } from 'oidc-provider';
 
@@ -83,33 +83,57 @@ export class PostgresOAuthAdapter implements Adapter {
 }
 
 /**
+ * Whether a registered app is in use now: a live grant, access token or refresh token names it, or
+ * its "use" record (made when a person allows it, see markOAuthClientUsed) has not lapsed.
+ */
+const clientInUse = (now: Date) => {
+  const uses = alias(oauthRecords, 'uses');
+  return exists(db.select({ one: sql`1` }).from(uses).where(and(
+    or(isNull(uses.expiresAt), gt(uses.expiresAt, now)),
+    or(
+      and(inArray(uses.kind, ['Grant', 'AccessToken', 'RefreshToken']), sql`${uses.payload}->>'clientId' = ${oauthRecords.id}`),
+      and(eq(uses.kind, CLIENT_USE), eq(uses.id, oauthRecords.id)),
+    ),
+  )));
+};
+
+const CLIENT_USE = 'ClientUse';
+
+/** Called when a person allows an app: it is kept for another `usedClientDays` after this */
+export async function markOAuthClientUsed(clientId: string): Promise<void> {
+  await new PostgresOAuthAdapter(CLIENT_USE).upsert(clientId, { clientId }, REGISTRATION_LIMITS.usedClientDays * 86_400);
+}
+
+/**
  * Removes the records that have expired, and the apps that registered themselves (dynamic client
- * registration) and have not been used for `unusedClientDays`: no live grant, access token or
- * refresh token names them. Registered apps have no expiry of their own, so this is what frees
- * their place under the registration cap. Apps on the allow-list are never stored (the provider
- * reads their metadata document), so none of them is touched. Returns how many records went.
+ * registration, open to anyone) and are not in use: older than `unusedClientHours` with no live
+ * connection and no use within `usedClientDays`. Registered apps have no expiry of their own, so
+ * this is what frees their place under the registration cap. Apps on the allow-list are never
+ * stored (the provider reads their metadata document). Returns how many records went.
  */
 export async function deleteExpiredOAuthRecords(now = new Date()): Promise<number> {
   const expired = await db.delete(oauthRecords).where(lt(oauthRecords.expiresAt, now)).returning({ id: oauthRecords.id });
-  const uses = alias(oauthRecords, 'uses');
-  const cutoff = new Date(now.getTime() - REGISTRATION_LIMITS.unusedClientDays * 86_400_000);
   const unused = await db
     .delete(oauthRecords)
     .where(and(
       eq(oauthRecords.kind, 'Client'),
-      lt(oauthRecords.createdAt, cutoff),
-      notExists(db.select({ one: sql`1` }).from(uses).where(and(
-        inArray(uses.kind, ['Grant', 'AccessToken', 'RefreshToken']),
-        or(isNull(uses.expiresAt), gt(uses.expiresAt, now)),
-        sql`${uses.payload}->>'clientId' = ${oauthRecords.id}`,
-      ))),
+      lt(oauthRecords.createdAt, new Date(now.getTime() - REGISTRATION_LIMITS.unusedClientHours * 3_600_000)),
+      not(clientInUse(now)),
     ))
     .returning({ id: oauthRecords.id });
   return expired.length + unused.length;
 }
 
-/** How many apps have registered themselves (dynamic client registration) and are still stored (see deleteExpiredOAuthRecords) */
-export async function countRegisteredOAuthClients(): Promise<number> {
-  const [row] = await db.select({ total: count() }).from(oauthRecords).where(and(eq(oauthRecords.kind, 'Client'), notExpired()));
+/**
+ * How many registered apps count toward the cap: those registered within `unusedClientHours` (not
+ * yet judged) and those in use. An idle one past that no longer counts, even before the cleanup
+ * removes it, so unauthenticated registrations can not hold the cap.
+ */
+export async function countRegisteredOAuthClients(now = new Date()): Promise<number> {
+  const [row] = await db.select({ total: count() }).from(oauthRecords).where(and(
+    eq(oauthRecords.kind, 'Client'),
+    notExpired(),
+    or(gt(oauthRecords.createdAt, new Date(now.getTime() - REGISTRATION_LIMITS.unusedClientHours * 3_600_000)), clientInUse(now)),
+  ));
   return row?.total ?? 0;
 }

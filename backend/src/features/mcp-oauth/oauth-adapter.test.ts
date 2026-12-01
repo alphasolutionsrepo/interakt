@@ -5,7 +5,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { countRegisteredOAuthClients, deleteExpiredOAuthRecords, PostgresOAuthAdapter } from './oauth-adapter';
+import { countRegisteredOAuthClients, deleteExpiredOAuthRecords, markOAuthClientUsed, PostgresOAuthAdapter } from './oauth-adapter';
 import { REGISTRATION_LIMITS } from './oauth-config';
 
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
@@ -92,21 +92,42 @@ describe('PostgresOAuthAdapter', () => {
     expect(await countRegisteredOAuthClients()).toBe(2);
   });
 
-  it('removes registered apps unused for a month, frees the cap, and keeps an app a live grant or token names', async () => {
+  const day = 86_400_000;
+  const backdate = (ids: string[], ms: number) => testDb.db.update(oauthRecords).set({ createdAt: new Date(Date.now() - ms) }).where(and(eq(oauthRecords.kind, 'Client'), inArray(oauthRecords.id, ids)));
+
+  it('removes registered apps nobody allowed within a day, keeps ones in use, and frees the cap', async () => {
     const clients = new PostgresOAuthAdapter('Client');
-    const old = new Date(Date.now() - (REGISTRATION_LIMITS.unusedClientDays + 1) * 86_400_000);
-    for (const id of ['idle', 'granted', 'tokened', 'ended', 'fresh']) await clients.upsert(id, { client_id: id }, 0);
+    for (const id of ['idle', 'granted', 'tokened', 'ended', 'fresh', 'allowed-before']) await clients.upsert(id, { client_id: id }, 0);
     await new PostgresOAuthAdapter('Grant').upsert('g1', { jti: 'g1', clientId: 'granted' }, 3600);
     await tokens().upsert('t1', { jti: 't1', clientId: 'tokened' }, 3600);
     await new PostgresOAuthAdapter('RefreshToken').upsert('r0', { jti: 'r0', clientId: 'ended' }, 60);
     await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(oauthRecords.id, 'r0'));
-    await testDb.db.update(oauthRecords).set({ createdAt: old }).where(and(eq(oauthRecords.kind, 'Client'), inArray(oauthRecords.id, ['idle', 'granted', 'tokened', 'ended'])));
-    expect(await countRegisteredOAuthClients()).toBe(5);
+    await markOAuthClientUsed('allowed-before');
+    await backdate(['idle', 'granted', 'tokened', 'ended', 'allowed-before'], REGISTRATION_LIMITS.unusedClientHours * 3_600_000 + 60_000);
+
+    // Before the cleanup runs, an idle app past its day no longer counts
+    expect(await countRegisteredOAuthClients()).toBe(4); // fresh, granted, tokened, allowed-before
 
     await deleteExpiredOAuthRecords();
 
     const left = (await testDb.db.select({ id: oauthRecords.id }).from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).map((r) => r.id).sort();
-    expect(left).toEqual(['fresh', 'granted', 'tokened']);
-    expect(await countRegisteredOAuthClients()).toBe(3);
+    expect(left).toEqual(['allowed-before', 'fresh', 'granted', 'tokened']);
+    expect(await countRegisteredOAuthClients()).toBe(4);
+  });
+
+  it('keeps an app a person allowed for the days after its last use, then lets it go', async () => {
+    await new PostgresOAuthAdapter('Client').upsert('once-used', { client_id: 'once-used' }, 0);
+    await markOAuthClientUsed('once-used');
+    await backdate(['once-used'], 40 * day);
+    await deleteExpiredOAuthRecords();
+    expect(await new PostgresOAuthAdapter('Client').find('once-used')).toBeDefined();
+    // The use lapses after usedClientDays
+    await deleteExpiredOAuthRecords(new Date(Date.now() + (REGISTRATION_LIMITS.usedClientDays + 1) * day));
+    expect(await new PostgresOAuthAdapter('Client').find('once-used')).toBeUndefined();
+  });
+
+  it('does not let unauthenticated registrations hold the cap for more than a day', async () => {
+    await testDb.db.insert(oauthRecords).values(Array.from({ length: REGISTRATION_LIMITS.maxClients }, (_, i) => ({ id: `c${i}`, kind: 'Client', payload: { client_id: `c${i}` }, createdAt: new Date(Date.now() - 2 * day) })));
+    expect(await countRegisteredOAuthClients()).toBe(0);
   });
 });

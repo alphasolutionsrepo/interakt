@@ -103,6 +103,19 @@ describe('rateLimiter limits', () => {
   });
 });
 
+describe('rateLimiter.isLimited', () => {
+  beforeEach(() => rateLimiter.clear());
+
+  it('reads a key without counting it, and says limited only once check has used the allowance up', () => {
+    expect(rateLimiter.isLimited('k', 2, 60_000)).toEqual({ limited: false });
+    for (let i = 0; i < 5; i++) rateLimiter.isLimited('k', 2, 60_000); // looking never counts
+    rateLimiter.check('k', 2, 60_000);
+    expect(rateLimiter.isLimited('k', 2, 60_000).limited).toBe(false);
+    rateLimiter.check('k', 2, 60_000);
+    expect(rateLimiter.isLimited('k', 2, 60_000)).toMatchObject({ limited: true, retryAfter: expect.any(Number) });
+  });
+});
+
 describe('withRateLimit', () => {
   beforeEach(() => rateLimiter.clear());
 

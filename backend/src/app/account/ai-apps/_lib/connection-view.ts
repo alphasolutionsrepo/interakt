@@ -7,11 +7,11 @@ import type { AiAppConnection } from './api-client';
 export const connectionKeys = { all: ['ai-app-connections'] as const, scope: (scope: string) => ['ai-app-connections', scope] as const };
 
 const SCOPE_WORDS: Record<string, string> = {
-  'mcp:admin': 'See and set up indexes, experiences and data sources',
+  'mcp:admin': 'Use Interakt\'s admin tools as you, within your role',
   offline_access: 'Stays signed in',
 };
 
-/** "See and set up indexes, experiences and data sources" for a scope id the server stores */
+/** "Use Interakt's admin tools as you, within your role" for a scope id the server stores */
 export const scopeWords = (scope: string): string => SCOPE_WORDS[scope] ?? scope;
 
 /** The person a connection belongs to, for the list of everyone's */

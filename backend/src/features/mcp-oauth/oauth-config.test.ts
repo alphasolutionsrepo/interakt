@@ -13,4 +13,9 @@ describe('what the consent screen promises about staying signed in', () => {
     expect(SCOPE_TEXT[OFFLINE_SCOPE]).toMatch(/30 days/);
     expect(SCOPE_TEXT[OFFLINE_SCOPE]).toMatch(/year/);
   });
+
+  it('describes the admin scope by what it allows in general (the tools grow), not by what exists today', () => {
+    expect(SCOPE_TEXT['mcp:admin']).toBe('Use Interakt\'s admin tools as you, within your role');
+    expect(SCOPE_TEXT['mcp:admin']).not.toMatch(/set up/i);
+  });
 });

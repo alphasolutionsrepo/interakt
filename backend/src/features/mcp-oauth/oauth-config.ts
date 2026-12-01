@@ -78,13 +78,16 @@ export const OAUTH_MAX_BODY_BYTES = 64 * 1024;
 
 /**
  * Limits on registering new apps: per client address (counted per server process, as every rate
- * limit in Interakt is), and in total. A registered app nobody has signed in with for
- * `unusedClientDays` is removed by the cleanup job, which frees its place in the total.
+ * limit in Interakt is), and in total. Registration is open to anyone, so a registered app that
+ * nobody allowed within `unusedClientHours` is removed by the cleanup job and no longer counts
+ * toward the total; one somebody allowed is kept `usedClientDays` after its last use (and as long
+ * as any connection of it lives).
  */
 export const REGISTRATION_LIMITS = {
   perAddress: { maxRequests: 10, windowMs: 60 * 60_000 },
   maxClients: 500,
-  unusedClientDays: 30,
+  unusedClientHours: 24,
+  usedClientDays: 30,
   maxRedirectUris: 5,
   maxNameLength: 100,
   maxBodyBytes: 16 * 1024,
@@ -92,12 +95,13 @@ export const REGISTRATION_LIMITS = {
 
 /**
  * Calls to the admin MCP endpoint, per minute (counted per server process, like every rate limit
- * in Interakt): per client address, before any token is looked up, and per signed-in person.
+ * in Interakt): per signed-in person, and per client address for requests that FAIL the token
+ * check only. AI apps call from shared ranges, so valid traffic is never limited by address.
  */
-export const MCP_RATE_LIMIT = { perAddress: 300, maxRequests: 120, windowMs: 60_000, maxBodyBytes: 100_000 } as const;
+export const MCP_RATE_LIMIT = { failuresPerAddress: 60, maxRequests: 120, windowMs: 60_000, maxBodyBytes: 100_000 } as const;
 
 /** What each scope means, in words for the person asked to allow it */
 export const SCOPE_TEXT: Readonly<Record<string, string>> = {
-  [ADMIN_SCOPE]: 'See and set up search indexes, experiences and data sources as you, within your role',
+  [ADMIN_SCOPE]: 'Use Interakt\'s admin tools as you, within your role',
   [OFFLINE_SCOPE]: 'Stay signed in until you disconnect it, stop using it for 30 days, or a year has passed',
 };

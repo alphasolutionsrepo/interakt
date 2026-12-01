@@ -24,7 +24,7 @@ const ORIGIN = vi.hoisted(() => {
 
 import { disconnectAllForUser, listConnections } from './connections.service';
 import { consentCsrfToken } from './consent-csrf';
-import { answerConsent, beginInteraction, PROBLEM_TEXT, showConsent } from './interaction-flow';
+import { answerConsent, beginInteraction, isProblem, PROBLEM_TEXT, showConsent } from './interaction-flow';
 import { MCP_RATE_LIMIT, OAUTH_MAX_BODY_BYTES, OAUTH_MAX_FORM_BYTES, OAUTH_PATHS, OAUTH_RATE_LIMIT, REGISTRATION_LIMITS } from './oauth-config';
 import { getOAuthProvider } from './oauth-provider';
 
@@ -47,8 +47,10 @@ import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 let testDb: AppTestDb;
 let session: { user: { id: string; email: string } } | null = null;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; }, get analyticsDB() { return undefined; } }));
-vi.mock('@/features/auth/auth.api.handlers', () => ({ auth: async () => session }));
-vi.mock('next/headers', () => ({ headers: async () => new Headers({ host: 'localhost:3000' }) }));
+const stubs = vi.hoisted(() => ({ authFails: false, pageCookie: '' }));
+vi.mock('@/features/auth/auth.api.handlers', () => ({ auth: async () => { if (stubs.authFails) throw new Error('database went away'); return session; } }));
+// The consent page reads the browser's cookies from the request headers
+vi.mock('next/headers', () => ({ headers: async () => new Headers({ host: 'localhost:3000', ...(stubs.pageCookie ? { cookie: stubs.pageCookie } : {}) }) }));
 
 const MCP = `${ORIGIN}/api/v1/admin/mcp`;
 const REDIRECT = 'http://localhost:33418/callback';
@@ -70,6 +72,8 @@ beforeEach(async () => {
   rateLimiter.clear();
   clearFeatureSwitchCache();
   as(null);
+  stubs.authFails = false;
+  stubs.pageCookie = '';
 });
 async function switchOn(on = true) { await setFeatureSwitches({ 'ai-apps-admin': on }); }
 
@@ -111,9 +115,9 @@ async function register(redirectUris: string[] = [REDIRECT]) {
   return { res, body: (await res.json()) as { client_id?: string; error?: string } };
 }
 
-type AuthorizeOptions = { clientId: string; scope?: string; resource?: string; challengeMethod?: string; omitChallenge?: boolean };
+type AuthorizeOptions = { clientId: string; redirectUri?: string; scope?: string; resource?: string; challengeMethod?: string; omitChallenge?: boolean };
 function authorizeUrl(o: AuthorizeOptions, challenge: string, state: string) {
-  const q = new URLSearchParams({ response_type: 'code', client_id: o.clientId, redirect_uri: REDIRECT, scope: o.scope ?? 'mcp:admin offline_access', state, resource: o.resource ?? MCP });
+  const q = new URLSearchParams({ response_type: 'code', client_id: o.clientId, redirect_uri: o.redirectUri ?? REDIRECT, scope: o.scope ?? 'mcp:admin offline_access', state, resource: o.resource ?? MCP });
   if (!o.omitChallenge) { q.set('code_challenge', challenge); q.set('code_challenge_method', o.challengeMethod ?? 'S256'); }
   return `/oauth/authorize?${q}`;
 }
@@ -142,7 +146,7 @@ async function authorize(browser: Browser, o: AuthorizeOptions & { allow?: boole
       continue;
     }
     trail.push(new URL(location, ORIGIN).pathname);
-    if (location.startsWith(REDIRECT)) return { location: new URL(location), verifier, state, consent, trail };
+    if (location.startsWith(o.redirectUri ?? REDIRECT)) return { location: new URL(location), verifier, state, consent, trail };
     const path = new URL(location, ORIGIN);
     if (path.pathname.startsWith('/oauth/interaction/')) {
       const uid = path.pathname.split('/').pop()!;
@@ -397,7 +401,7 @@ describe('signing in', () => {
     // The consent screen: the app's name, marked unverified (it registered itself), and what it may do in plain words
     expect(done.consent).toMatchObject({ kind: 'consent', view: { appName: 'Test app', verified: false } });
     expect((done.consent as { view: { scopes: Array<{ text: string }> } }).view.scopes.map((s) => s.text)).toEqual(expect.arrayContaining([
-      'See and set up search indexes, experiences and data sources as you, within your role',
+      'Use Interakt\'s admin tools as you, within your role',
     ]));
     expect(done.location.searchParams.get('iss')).toBe(ORIGIN);
     expect(done.location.searchParams.get('state')).toBe(done.state);
@@ -463,22 +467,26 @@ describe('signing in', () => {
 describe('the consent form', () => {
   beforeEach(switchOn);
 
-  async function atConsent() {
-    const admin = await makeUser(ADMIN_ROLE_ID);
-    const { body } = await register();
+  async function atConsent(again?: { browser: Browser; clientId: string; admin: { id: string; email: string }; scope: string }) {
+    const admin = again?.admin ?? await makeUser(ADMIN_ROLE_ID);
+    const clientId = again?.clientId ?? (await register()).body.client_id!;
     as(admin);
-    const browser = new Browser();
+    const browser = again?.browser ?? new Browser();
     const { verifier, challenge } = pkce();
-    let res = await browser.oauth(authorizeUrl({ clientId: body.client_id! }, challenge, 's'));
+    let res = await browser.oauth(authorizeUrl({ clientId, scope: again?.scope }, challenge, 's'));
     for (let i = 0; i < 4; i++) {
       const uid = new URL(res.headers.get('location')!, ORIGIN).pathname.split('/').pop()!;
       const step = await beginInteraction(browser.request(`/oauth/interaction/${uid}`), uid, { userId: admin.id, email: admin.email });
-      if (step.kind === 'consent') return { browser, uid, admin, step, verifier, clientId: body.client_id! };
+      if (step.kind === 'consent') return { browser, uid, admin, step, verifier, clientId };
       if (step.kind !== 'redirect') throw new Error('unexpected step');
       res = await browser.oauth(step.to);
     }
     throw new Error('no consent screen');
   }
+  const consentPageText = async (c: { browser: Browser; uid: string }) => {
+    stubs.pageCookie = [...c.browser.jar].map(([k, v]) => `${k}=${v}`).join('; ');
+    return JSON.stringify(await consentPage.default({ params: Promise.resolve({ uid: c.uid }), searchParams: Promise.resolve({}) }));
+  };
   const post = (c: Awaited<ReturnType<typeof atConsent>>, form: Record<string, string>) =>
     decisionRoute.POST(c.browser.request(`/oauth/interaction/${c.uid}/decision`, { method: 'POST', body: new URLSearchParams(form) }), { params: Promise.resolve({ uid: c.uid }) });
 
@@ -517,6 +525,23 @@ describe('the consent form', () => {
     const answer = await answerConsent(c.browser.request(`/oauth/interaction/${c.uid}`), c.uid, { userId: other.id }, { action: 'allow', csrf: consentCsrfToken(c.uid, other.id) });
     expect(answer.kind).toBe('forbidden');
     expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'))).toHaveLength(0);
+  });
+
+  it('shows the consent page of an app that registered itself with the "Not verified" warning, the app name and what it may do', async () => {
+    const c = await atConsent();
+    const text = await consentPageText(c);
+    expect(text).toContain('Not verified');
+    expect(text).toContain('Test app');
+    expect(text).toContain('Use Interakt');
+  });
+
+  it('shows what is asked, not an empty list, when an app that was allowed before comes back for a little more', async () => {
+    const first = await atConsent();
+    await post(first, { action: 'allow', csrf: first.step.kind === 'consent' ? first.step.view.csrf : '' });
+    const again = await atConsent({ browser: first.browser, clientId: first.clientId, admin: first.admin, scope: 'mcp:admin openid' });
+    const view = (again.step as { view: { scopes: Array<{ id: string; text: string }> } }).view;
+    expect(view.scopes.map((x) => x.id)).toEqual(['mcp:admin']);
+    expect(await consentPageText(again)).toContain('Use Interakt');
   });
 
   it('accepts an Allow with the right token', async () => {
@@ -590,12 +615,14 @@ describe('the admin MCP address', () => {
     }
   });
 
-  it('limits calls per client address before the token is looked up, so a caller with no or wrong token is limited too', async () => {
-    const attempt = () => adminMcpRoute.POST(new NextRequest(MCP, { method: 'POST', headers: { authorization: 'Bearer wrong', 'x-test-ip': '198.51.100.77' }, body: '{}' }));
-    const answers: number[] = [];
-    for (let i = 0; i <= MCP_RATE_LIMIT.perAddress; i++) answers.push((await attempt()).status);
-    expect(answers.slice(0, MCP_RATE_LIMIT.perAddress).every((s) => s === 401)).toBe(true);
-    expect(answers.at(-1)).toBe(429);
+  it('limits an address that keeps sending bad tokens, before the token is looked up, but not valid callers from the same address', async () => {
+    const { tokens } = await connect(await makeUser(ADMIN_ROLE_ID));
+    const attempt = (token: string) => adminMcpRoute.POST(new NextRequest(MCP, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'x-test-ip': '198.51.100.77', 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) }));
+    for (let i = 0; i < MCP_RATE_LIMIT.failuresPerAddress; i++) expect((await attempt('wrong')).status).toBe(401);
+    expect((await attempt('wrong')).status).toBe(429);
+    // The address is now blocked for the bad ones; counted only for failures, so it was never used up by valid calls
+    const other = await adminMcpRoute.POST(new NextRequest(MCP, { method: 'POST', headers: { authorization: `Bearer ${tokens.body.access_token}`, 'x-test-ip': '198.51.100.78', 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) }));
+    expect(other.status).toBe(200);
   }, 60_000);
 
   it('refuses a token whose grant is gone (a refresh that raced a disconnect), and a token with no grant at all', async () => {
@@ -892,5 +919,98 @@ describe('asking again for more', () => {
     expect(grants[0].id).toBe(grantBefore.id);
     expect((grants[0].payload as { openid?: { scope?: string } }).openid?.scope).toContain('openid');
     expect(await listConnections({ userId: person.id })).toHaveLength(1);
+  });
+});
+
+describe('an app on the allow-list (client metadata document), such as Claude Code', () => {
+  beforeEach(switchOn);
+  afterEach(() => vi.restoreAllMocks());
+
+  const CIMD = 'https://claude.ai/oauth/claude-code-client-metadata';
+  // What the allow-listed URL serves: its own address as client_id, loopback callbacks, no secret
+  const document = (over: Record<string, unknown> = {}) => ({
+    client_id: CIMD, client_name: 'Claude Code', redirect_uris: ['http://localhost/callback', 'http://127.0.0.1/callback'],
+    grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'], token_endpoint_auth_method: 'none', ...over,
+  });
+  function serve(doc: unknown) {
+    const real = globalThis.fetch;
+    return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => (String(input) === CIMD ? Response.json(doc as object) : real(input, init)));
+  }
+
+  it('signs in through the real routes with a loopback callback on a random port: consent (verified), token, and the overview works', async () => {
+    const fetched = serve(document());
+    const redirectUri = `http://localhost:${20000 + Math.floor(Math.random() * 30000)}/callback`;
+    const person = await makeUser(ADMIN_ROLE_ID);
+    as(person);
+    const done = await authorize(new Browser(), { clientId: CIMD, redirectUri });
+    expect(done.consent).toMatchObject({ kind: 'consent', view: { appName: 'Claude Code', verified: true } });
+    expect(done.location.href.startsWith(redirectUri)).toBe(true);
+    const tokens = await token({ grant_type: 'authorization_code', code: done.location.searchParams.get('code')!, redirect_uri: redirectUri, code_verifier: done.verifier, client_id: CIMD, resource: MCP });
+    expect(tokens.status).toBe(200);
+    const overview = await mcp(tokens.body.access_token, 'tools/call', { name: 'overview', arguments: {} });
+    expect(overview.json?.result?.structuredContent).toMatchObject({ you: { userId: person.id } });
+    expect(fetched).toHaveBeenCalledWith(CIMD, expect.anything());
+    // Listed as verified, by the allow-list's name
+    expect(await listConnections({ userId: person.id })).toMatchObject([{ appName: 'Claude Code', verified: true }]);
+  });
+
+  it('refuses a metadata document whose client_id is not its own address', async () => {
+    serve(document({ client_id: 'https://claude.ai/oauth/another-client' }));
+    as(await makeUser(ADMIN_ROLE_ID));
+    const res = await new Browser().oauth(authorizeUrl({ clientId: CIMD, redirectUri: 'http://localhost:40000/callback' }, pkce().challenge, 's'));
+    expect(res.status).toBe(400);
+    expect(await res.text()).toMatch(/invalid_client/);
+  });
+});
+
+describe('the sign-in entry address, further failures and look-alike inputs', () => {
+  beforeEach(switchOn);
+  afterEach(() => vi.restoreAllMocks());
+
+  const entry = (browser: Browser, uid: string) => interactionRoute.GET(browser.request(`/oauth/interaction/${uid}`), { params: Promise.resolve({ uid }) });
+  async function started() {
+    const { body } = await register();
+    as(await makeUser(ADMIN_ROLE_ID));
+    const browser = new Browser();
+    const res = await browser.oauth(authorizeUrl({ clientId: body.client_id! }, pkce().challenge, 's'));
+    return { browser, uid: new URL(res.headers.get('location')!, ORIGIN).pathname.split('/').pop()! };
+  }
+
+  it('does not let the interaction cookie of one sign-in act on the address of another: expired, and the other is untouched', async () => {
+    const a = await started();
+    const b = await started();
+    const res = await entry(a.browser, b.uid);
+    expect(res.headers.get('location')).toBe(`/oauth/interaction/${b.uid}/consent?problem=expired`);
+    const interactions = await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Interaction'));
+    expect(interactions).toHaveLength(2);
+    expect(interactions.every((r) => !(r.payload as { result?: unknown }).result)).toBe(true);
+  });
+
+  it('sends a failed session lookup to the consent page\'s explanation, like other interaction failures, not a bare 500', async () => {
+    const { browser, uid } = await started();
+    stubs.authFails = true;
+    const res = await entry(browser, uid);
+    expect(res.status).toBe(303);
+    expect(res.headers.get('location')).toBe(`/oauth/interaction/${uid}/consent?problem=failed`);
+  });
+
+  it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty'])('treats ?problem=%s as no problem (only the page\'s own problems are shown)', async (word) => {
+    expect(isProblem(word)).toBe(false);
+    const { browser, uid } = await started();
+    stubs.pageCookie = [...browser.jar].map(([k, v]) => `${k}=${v}`).join('; ');
+    // No problem shown: the page goes on to the sign-in step (a redirect), instead of rendering an error with no text
+    await expect(consentPage.default({ params: Promise.resolve({ uid }), searchParams: Promise.resolve({ problem: word }) })).rejects.toMatchObject({ digest: expect.stringMatching(/^NEXT_REDIRECT/) });
+  });
+
+  it('refuses a registration naming a sector identifier address without fetching it', async () => {
+    const fetched = vi.spyOn(globalThis, 'fetch');
+    const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9' },
+      body: JSON.stringify({ client_name: 'App', redirect_uris: [REDIRECT], sector_identifier_uri: 'https://internal.example/sector.json' }),
+    }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: 'invalid_client_metadata' });
+    expect(fetched).not.toHaveBeenCalled();
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).toHaveLength(0);
   });
 });

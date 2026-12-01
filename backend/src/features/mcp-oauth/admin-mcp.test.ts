@@ -19,7 +19,8 @@ const logs = vi.hoisted(() => [] as LogLine[]);
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
 const authenticate = vi.hoisted(() => vi.fn());
 vi.mock('./admin-mcp-auth', () => ({ authenticateAdminMcp: authenticate }));
-vi.mock('./admin-overview', () => ({ buildOverview: async () => ({ you: 'someone' }) }));
+const overview = vi.hoisted(() => vi.fn());
+vi.mock('./admin-overview', () => ({ buildOverview: overview }));
 
 const access = { userId: 'u1', roleId: ADMIN_ROLE_ID, roleName: 'Admin', isAdmin: true, permissions: new Set(ALL_PERMISSIONS) };
 const signedIn = { token: 't', clientId: 'app-1', scopes: ['mcp:admin'], extra: { userId: 'u1', access } };
@@ -28,6 +29,7 @@ beforeEach(() => {
   logs.length = 0;
   rateLimiter.clear();
   authenticate.mockReset().mockResolvedValue(signedIn);
+  overview.mockReset().mockResolvedValue({ you: 'someone' });
   process.env.CLIENT_IP_SOURCE = 'header:x-test-ip';
 });
 
@@ -72,16 +74,46 @@ describe('a request refused after sign-in is logged with why', () => {
 });
 
 describe('before anything is read', () => {
-  it('limits calls per client address before the token is looked up: the check is not even asked once over the limit', async () => {
-    for (let i = 0; i < MCP_RATE_LIMIT.perAddress; i++) await call(rpc('tools/list'), { ip: '198.51.100.9' });
-    expect(authenticate).toHaveBeenCalledTimes(MCP_RATE_LIMIT.perAddress);
+  it('limits an address that keeps failing the token check, before the token is looked up again, and counts another address apart', async () => {
+    authenticate.mockResolvedValue(new Response(null, { status: 401 }));
+    for (let i = 0; i < MCP_RATE_LIMIT.failuresPerAddress; i++) expect((await call(rpc('tools/list'), { ip: '198.51.100.9' })).status).toBe(401);
+    expect(authenticate).toHaveBeenCalledTimes(MCP_RATE_LIMIT.failuresPerAddress);
     const over = await call(rpc('tools/list'), { ip: '198.51.100.9' });
     expect(over.status).toBe(429);
     expect(over.headers.get('retry-after')).toBeTruthy();
-    expect(authenticate).toHaveBeenCalledTimes(MCP_RATE_LIMIT.perAddress);
-    // Another address is counted apart (and another person, so the per-person limit is not what answers)
-    authenticate.mockResolvedValue({ ...signedIn, extra: { ...signedIn.extra, userId: 'u2' } });
-    expect((await call(rpc('tools/list'), { ip: '198.51.100.10' })).status).toBe(200);
+    expect(authenticate).toHaveBeenCalledTimes(MCP_RATE_LIMIT.failuresPerAddress); // not asked again
+    expect((await call(rpc('tools/list'), { ip: '198.51.100.10' })).status).toBe(401);
+  });
+
+  it('never limits valid signed-in traffic by address: many people behind one address all get through', async () => {
+    for (let i = 0; i < MCP_RATE_LIMIT.failuresPerAddress * 3; i++) {
+      authenticate.mockResolvedValueOnce({ ...signedIn, extra: { ...signedIn.extra, userId: `person-${i}` } });
+      expect((await call(rpc('tools/list'), { ip: '198.51.100.30' })).status).toBe(200);
+    }
+    // and a person who signs in correctly is not held back by another's failures from the same address
+    authenticate.mockResolvedValueOnce(new Response(null, { status: 401 }));
+    await call(rpc('tools/list'), { ip: '198.51.100.30' });
+    expect((await call(rpc('tools/list'), { ip: '198.51.100.30' })).status).toBe(200);
+  });
+
+  it('logs a request refused at the token check, with the reason and a label for the address (never the address)', async () => {
+    authenticate.mockResolvedValue(new Response(null, { status: 401 }));
+    await call(rpc('tools/list'), { ip: '198.51.100.40' });
+    const [line] = logs.filter((l) => l.message === 'Admin MCP request refused');
+    expect(line.context).toMatchObject({ reason: 'token', status: 401 });
+    expect(JSON.stringify(line.context)).not.toContain('198.51.100.40');
+  });
+
+  it('answers a failing overview as an MCP tool error with a general message, and logs the cause with the person and app', async () => {
+    overview.mockRejectedValue(new Error('relation "secret_table" does not exist'));
+    const res = await call(rpc('tools/call', { name: 'overview', arguments: {} }));
+    expect(res.status).toBe(200);
+    const text = await res.text();
+    expect(text).toContain('Could not read the overview');
+    expect(text).toContain('isError');
+    expect(text).not.toContain('secret_table');
+    const line = logs.find((l) => l.message === 'Admin MCP: the overview failed');
+    expect(line?.context).toMatchObject({ userId: 'u1', clientId: 'app-1', tool: 'overview' });
   });
 
   it('answers 405 to anything but a POST, for a signed-in caller', async () => {

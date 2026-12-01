@@ -26,7 +26,7 @@ const logger = createLogger('admin-mcp');
 
 const answer = (data: Record<string, unknown>) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: data });
 
-export function createAdminMcpServer(access: UserAccess): McpServer {
+export function createAdminMcpServer(access: UserAccess, clientId: string): McpServer {
   const server = new McpServer({ name: 'interakt-admin', version: '1.0.0' });
   server.registerTool(
     'overview',
@@ -35,7 +35,15 @@ export function createAdminMcpServer(access: UserAccess): McpServer {
       description: 'The search indexes, search experiences, data sources and chat experiences you may see in Interakt, with their names and state.',
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
-    async () => answer(await buildOverview(access)),
+    async () => {
+      try {
+        return answer(await buildOverview(access));
+      } catch (error) {
+        // The person is told only that it failed; the cause stays in the log
+        logger.error('Admin MCP: the overview failed', error instanceof Error ? error : new Error(String(error)), { userId: access.userId, clientId, tool: 'overview' });
+        return { isError: true, content: [{ type: 'text' as const, text: 'Could not read the overview. Try again shortly.' }] };
+      }
+    },
   );
   return server;
 }
@@ -57,16 +65,28 @@ function logRequest(body: unknown, userId: string, clientId: string): void {
   }
 }
 
+/**
+ * Limits by client address, built for AI apps that call from a range shared by many people:
+ * valid traffic is only ever limited per person (below). The address is limited for requests that
+ * FAIL the token check (no token, an unknown or expired one), and that limit is read BEFORE the
+ * token is looked up (so a flood of bad tokens stops costing a database read) but only counted
+ * AFTER a failure, so people who sign in correctly from the same address never use it up.
+ */
+const failureKey = (request: Request) => `admin-mcp-failures:${clientKey(request).key}`;
+
 export async function handleAdminMcp(request: Request): Promise<Response> {
-  // Before any token is looked up: a caller with no token (or a wrong one) is limited too
   const client = clientKey(request);
-  const byAddress = rateLimiter.check(`admin-mcp-address:${client.key}`, limitFor(client, MCP_RATE_LIMIT.perAddress), MCP_RATE_LIMIT.windowMs);
-  if (!byAddress.allowed) {
-    logger.warn('Admin MCP requests over the per-address limit', { client: clientLabel(client), retryAfter: byAddress.retryAfter });
-    return tooManyRequests(byAddress.retryAfter);
+  const blocked = rateLimiter.isLimited(failureKey(request), limitFor(client, MCP_RATE_LIMIT.failuresPerAddress), MCP_RATE_LIMIT.windowMs);
+  if (blocked.limited) {
+    logger.warn('Admin MCP requests refused: too many failed token checks from this address', { client: clientLabel(client), retryAfter: blocked.retryAfter });
+    return tooManyRequests(blocked.retryAfter);
   }
   const auth = await authenticateAdminMcp(request);
-  if (auth instanceof Response) return auth;
+  if (auth instanceof Response) {
+    rateLimiter.check(failureKey(request), limitFor(client, MCP_RATE_LIMIT.failuresPerAddress), MCP_RATE_LIMIT.windowMs);
+    logger.info('Admin MCP request refused', { reason: 'token', status: auth.status, client: clientLabel(client) });
+    return auth;
+  }
   const who = { userId: auth.extra.userId, clientId: auth.clientId, httpMethod: request.method };
   const limit = rateLimiter.check(`admin-mcp:${auth.extra.userId}`, MCP_RATE_LIMIT.maxRequests, MCP_RATE_LIMIT.windowMs);
   if (!limit.allowed) {
@@ -93,7 +113,7 @@ export async function handleAdminMcp(request: Request): Promise<Response> {
   }
   logRequest(body, auth.extra.userId, auth.clientId);
 
-  const response = await createMcpHandler(() => createAdminMcpServer(auth.extra.access)).fetch(request, { authInfo: auth, parsedBody: body });
+  const response = await createMcpHandler(() => createAdminMcpServer(auth.extra.access, auth.clientId)).fetch(request, { authInfo: auth, parsedBody: body });
   response.headers.set('Cache-Control', 'no-store');
   return response;
 }
