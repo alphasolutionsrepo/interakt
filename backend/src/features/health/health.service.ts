@@ -18,6 +18,7 @@ import { getDefaultSearchEngineProvider } from '@/features/search/providers';
 import { clientAddressSetup, SHARED_LIMIT_FACTOR, type ClientAddressSetup } from '@/shared/api/client-ip';
 import { fetchOnSameServer, RedirectedElsewhereError } from '@/shared/http/same-server-fetch';
 import { createLogger } from '@/shared/logger/logger';
+import { describeBuild, getBuildInfo } from '@/shared/setup/build-info';
 
 const logger = createLogger('health-service');
 
@@ -491,12 +492,17 @@ export async function checkSystemUptime(): Promise<ServiceHealth> {
     if (hours > 0) message += `${hours}h `;
     message += `${minutes}m`;
 
+    const build = getBuildInfo();
     return {
       name: 'Application',
       status: 'healthy',
       responseTime,
-      message: `Uptime: ${message.trim()}`,
+      // Which build is running comes first: it's what people look for after a deploy
+      message: `Version ${describeBuild(build)} · uptime ${message.trim()}`,
       details: {
+        version: build.version,
+        commit: build.commit ?? 'unknown',
+        built: build.builtAt ?? 'unknown',
         uptimeSeconds: Math.round(uptimeSeconds),
         nodeVersion: process.version,
         platform: process.platform,

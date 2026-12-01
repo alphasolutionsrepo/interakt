@@ -56,7 +56,7 @@ Cross-cutting infrastructure and admin.
   - **Search settings** — global search behaviour: timeouts, hybrid-search weights.
   - **Cache management** — see what's cached, clear when you need to.
 - **Background jobs** — run long-running work on demand or on a recurring schedule (e.g. refreshing AI insights), and review every run.
-- **Health monitoring** — service status page.
+- **Health monitoring** — service status page. Its **Application** check shows which version is running: the app version, the commit it was built from and when (for example *0.1.1 · b8ac759 · built 2026-12-01 14:02 UTC*).
 - **User management** — create, edit, deactivate users; assign roles.
 - **Initial setup** — the first-boot wizard. Comes back here to tear down or re-run the demo.
 
