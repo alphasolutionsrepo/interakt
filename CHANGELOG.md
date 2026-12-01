@@ -83,6 +83,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- The search widget served at `/embed/v1/widgets.js` is built with the widget libraries' latest versions (DOMPurify 3.5, marked 18.3).
 - The search box on the Tools, Data Sources, MCP Connections and Secrets lists finds a name whatever its capitals ("fashion" finds "Fashion Catalog"), and on those lists and Search Indexes a `%` or `_` typed in it matches itself, as on the experiences lists.
 - A deploy or restart no longer loses analytics events that were still waiting to be saved: on a stop signal (SIGTERM or SIGINT) the server now stops the background jobs engine, saves queued analytics, shuts down telemetry and closes its search connections, within 25 seconds, and a second signal stops it at once. The Docker image and `npm run start` (now `node scripts/start.js`, on every platform) set `NEXT_MANUAL_SIG_HANDLE=true` for this; a custom start command needs it too.
 - Knowledge-base keyword search and the AI summary's passage picker keep words whole in any alphabet that puts spaces between words, such as "smørrebrød" or "Prüfungsgebühr", and the picker ranks passages by the length of the words they match. Main database migration `0045` stores knowledge chunks composed (NFC) (`npm run db:migrate`).
