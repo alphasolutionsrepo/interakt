@@ -196,7 +196,9 @@ export async function buildSearchConditions(
   } else if (sourceFilter !== 'all') {
     conditions.push(eq(searchEvents.source, sourceFilter));
   }
-  return { searchEvents, conditions };
+  // The same conditions for the time before the range, to ask whether storing began before it
+  const beforeRange = [lt(searchEvents.timestamp, range.from), ...conditions.slice(2)];
+  return { searchEvents, conditions, beforeRange };
 }
 
 /**
@@ -485,15 +487,19 @@ async function countStoredSearches(db: AnalyticsDb, searchEvents: Schema['search
  * stored searches count from the stored rows, and Search tool calls that ended before the first
  * stored live search in the range are added. The call that produced the first stored search
  * isn't one of them: the search is recorded inside its tool call, so that call ends after the
- * row's timestamp, and a call that ended before it can't have produced a stored row. A range
- * with no stored live search counts every Search tool call. Test chats' stored searches don't
+ * row's timestamp, and a call that ended before it can't have produced a stored row. When
+ * storing began before the range (a counted stored live search exists earlier), only stored
+ * searches count: a call without a stored row then is one that stored nothing, as later ones
+ * would be. A range with no stored live search counts every Search tool call. Test chats' stored searches don't
  * count here, so testing an assistant doesn't hide its visitors' searches.
  */
 export async function withToolCallSearches(range: DateRange, experienceId: string, stored: SearchCounts): Promise<SearchCounts> {
   const { analyticsDB } = await import('@/db/index');
   if (!analyticsDB) return stored;
   const { otelSpans } = await import('@/db/analytics-schema');
-  return applyToolCallRule(analyticsDB, otelSpans, range, experienceId, stored);
+  // Only needed when something is stored in the range (the overview has built these already)
+  const { searchEvents, beforeRange } = stored.total > 0 ? await buildSearchConditions(range, experienceId) : { searchEvents: undefined, beforeRange: [] };
+  return applyToolCallRule(analyticsDB, otelSpans, range, experienceId, stored, searchEvents && { searchEvents, beforeRange });
 }
 
 /**
@@ -501,7 +507,8 @@ export async function withToolCallSearches(range: DateRange, experienceId: strin
  * once passes them: concurrent dynamic imports of a module that tests mock can load the real one.
  * The calls counted start in the range, and end before the first stored live search in the range
  * when there is one (the search is recorded before its own call ends, so the call that produced
- * it is left out). Counts add up; the average time is weighted by each part's count. It is
+ * it is left out), and only when storing didn't begin before the range (`before`: the stored-search
+ * conditions for the time before it). Counts add up; the average time is weighted by each part's count. It is
  * counted from tool calls ("fromToolCalls") only when nothing in the range is stored.
  */
 async function applyToolCallRule(
@@ -510,7 +517,16 @@ async function applyToolCallRule(
   range: DateRange,
   experienceId: string,
   stored: SearchCounts,
+  before?: { searchEvents: Schema['searchEvents']; beforeRange: SQL[] },
 ): Promise<SearchCounts> {
+  if (stored.total > 0 && before) {
+    const [earlier] = await db
+      .select({ one: sql<number>`1` })
+      .from(before.searchEvents)
+      .where(and(...before.beforeRange, countedSearch(before.searchEvents)))
+      .limit(1);
+    if (earlier) return stored;
+  }
   const [calls] = await db
     .select({
       total: count(),
@@ -560,9 +576,9 @@ export async function experiencesSearchCounts(
   for (const experienceId of experienceIds) {
     prepared.push({ experienceId, ...(await buildSearchConditions(range, experienceId)) });
   }
-  const counted = await Promise.all(prepared.map(async ({ experienceId, searchEvents, conditions }) => {
+  const counted = await Promise.all(prepared.map(async ({ experienceId, searchEvents, conditions, beforeRange }) => {
     const stored = await countStoredSearches(analyticsDB, searchEvents, conditions);
-    return [experienceId, toolCalls ? await applyToolCallRule(analyticsDB, otelSpans, range, experienceId, stored) : stored] as const;
+    return [experienceId, toolCalls ? await applyToolCallRule(analyticsDB, otelSpans, range, experienceId, stored, { searchEvents, beforeRange }) : stored] as const;
   }));
   return new Map(counted);
 }

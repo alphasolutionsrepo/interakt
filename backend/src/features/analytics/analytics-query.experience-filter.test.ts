@@ -342,8 +342,9 @@ describe('searches counted from tool calls (experiences without stored searches)
     await testDb.db.insert(searchEvents).values(searchEvent(experience, [], 10, 'ai_tool', 'api', 'search'));
 
     expect(await getOverviewMetrics('24h', experience)).toMatchObject({ totalSearches: 3, searchesFromToolCalls: false });
+    // the comparison counts the same 3 searches: 1 of 3 found nothing (stored only: 0)
     const row = (await getExperienceSummaries('24h')).find((s) => s.id === experience);
-    expect(row?.volume).toBe(3);
+    expect(row?.zeroResultRate).toBeCloseTo(1 / 3);
   });
 
   it('counts only stored searches when the range starts after storing began', async () => {
@@ -372,6 +373,26 @@ describe('searches counted from tool calls (experiences without stored searches)
     await testDb.db.insert(searchEvents).values(searchEvent(experience, [], 10, 'ai_tool', 'api', 'search'));
 
     expect(await getOverviewMetrics('24h', experience)).toMatchObject({ totalSearches: 1, searchesFromToolCalls: false });
+  });
+
+  it('counts stored searches only when storing began before the period: a failed call without a stored row counts for none of it', async () => {
+    const experience = id();
+    const day = 24 * 60;
+    const search = { executor: 'data_source', operation: 'search' };
+    // Stored since 40 days ago; the period is days 10 to 2 ago. A Search call 9 days ago stored nothing
+    // (it failed before searching), and ends before the period's first stored search, 8 days ago.
+    await testDb.db.insert(otelSpans).values(toolTurn(experience, 0, 'api', search, 9 * day));
+    await testDb.db.insert(searchEvents).values([
+      searchEvent(experience, [], 40 * day, 'ai_tool', 'api', 'search'),
+      { ...searchEvent(experience, [], 8 * day, 'ai_tool', 'api', 'search'), totalResults: 0, resultsReturned: 0, isZeroResult: true },
+      searchEvent(experience, [], 5 * day, 'ai_tool', 'api', 'search'),
+    ]);
+    const range = { from: new Date(Date.now() - 10 * day * 60_000), to: new Date(Date.now() - 2 * day * 60_000) };
+
+    expect(await getOverviewMetrics('custom', experience, range)).toMatchObject({ totalSearches: 2, searchesFromToolCalls: false });
+    // the comparison agrees: 1 of 2 stored searches found nothing (with the call: 2 of 3)
+    const row = (await getExperienceSummaries('custom', range)).find((s) => s.id === experience);
+    expect(row?.zeroResultRate).toBe(0.5);
   });
 
   it('merges counts: zero results and the average time cover the calls before storing and the stored searches', async () => {
