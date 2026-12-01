@@ -23,6 +23,13 @@ describe('the oauth-cleanup job', () => {
     expect(getJobType(QUEUE.OAUTH_CLEANUP)).toMatchObject({ worker: oauthCleanupWorker, defaultSchedule: { cron: '15 * * * *' } });
   });
 
+  it('runs one at a time, is not retried (the next hourly run does the work), expires after 5 minutes and keeps finished runs for a day', () => {
+    expect(getJobType(QUEUE.OAUTH_CLEANUP)).toMatchObject({
+      batchSize: 1,
+      queueOptions: { retryLimit: 0, expireInSeconds: 300, deleteAfterSeconds: 24 * 60 * 60 },
+    });
+  });
+
   it('removes the records that expired and keeps live ones and the signing keys', async () => {
     await testDb.db.insert(oauthRecords).values([
       { kind: 'AccessToken', id: 'old', payload: {}, expiresAt: new Date(Date.now() - 60_000) },

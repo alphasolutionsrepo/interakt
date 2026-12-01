@@ -2,15 +2,17 @@
 
 /**
  * The wrapper for every address of sign-in for AI apps outside /api (the /oauth routes and the
- * /.well-known documents). With the "AI apps: admin access" switch off they answer 404, as if
+ * /.well-known documents). The browser-facing steps are limited per client address (the
+ * server-to-server endpoints are not: see isBrowserStep). With the "AI apps: admin access" switch off they answer 404, as if
  * they were not there; a setup problem (a missing key) answers 503 without saying which (Health and the log do), and nothing
  * is cached either way.
  */
 
 import 'server-only';
 
-import { OAUTH_AREA, OAUTH_RATE_LIMIT } from './oauth-config';
+import { OAUTH_AREA, OAUTH_PATHS, OAUTH_RATE_LIMIT } from './oauth-config';
 import { OAuthSetupError } from './oauth-keys';
+import { isBrowserStep } from './oauth-paths';
 
 import { isAreaOn } from '@/features/feature-switches/feature-switches.service';
 import { clientKey, clientLabel, limitFor } from '@/shared/api/client-ip';
@@ -39,13 +41,21 @@ export function setupProblemResponse(error: OAuthSetupError): Response {
   return Response.json({ error: 'server_error', error_description: 'Sign-in for AI apps is not set up on this server. Ask an Admin to check Health.' }, { status: 503, headers: noStore });
 }
 
-/** The answer for a client address over the limit, or null */
-function refuseIfOverAddressLimit(request: Request): Response | null {
+/**
+ * Counts a browser-facing step (authorize, interaction, consent page and decision) against its
+ * client address, which is the person's own; true when it is over the limit. The server-to-server
+ * endpoints are not counted (see isBrowserStep).
+ */
+export function overBrowserStepLimit(request: Request): { retryAfter: number } | null {
   const client = clientKey(request);
   const { allowed, retryAfter } = rateLimiter.check(`oauth-address:${client.key}`, limitFor(client, OAUTH_RATE_LIMIT.perAddress), OAUTH_RATE_LIMIT.windowMs);
   if (allowed) return null;
-  logger.warn('Sign-in for AI apps: requests over the per-address limit', { client: clientLabel(client), retryAfter });
-  return Response.json({ error: 'temporarily_unavailable', error_description: 'Too many requests. Try again later.' }, { status: 429, headers: { ...noStore, 'Retry-After': String(retryAfter ?? 60) } });
+  logger.warn('Sign-in for AI apps: browser steps over the per-address limit', { client: clientLabel(client), retryAfter });
+  return { retryAfter: retryAfter ?? 60 };
+}
+
+function tooManyResponse({ retryAfter }: { retryAfter: number }): Response {
+  return Response.json({ error: 'temporarily_unavailable', error_description: 'Too many requests. Try again later.' }, { status: 429, headers: { ...noStore, 'Retry-After': String(retryAfter) } });
 }
 
 /** Any other failure, as the JSON error an OAuth client reads (never the framework's bare 500) */
@@ -56,10 +66,19 @@ function serverErrorResponse(error: unknown): Response {
 
 export function oauthRoute<A extends [Request, ...unknown[]]>(handler: (...args: A) => Promise<Response>): (...args: A) => Promise<Response> {
   return async (...args: A) => {
-    const tooMany = refuseIfOverAddressLimit(args[0]);
-    if (tooMany) return tooMany;
+    // Off first: with the switch off every address is 404 to everyone, however many requests it has made
     const off = await refuseIfAiAppsOff();
     if (off) return off;
+    if (isBrowserStep(new URL(args[0].url).pathname)) {
+      const over = overBrowserStepLimit(args[0]);
+      if (over) {
+        // A person's browser on the interaction steps is sent to the page that explains; the authorize request gets the OAuth error
+        const uid = /^\/oauth\/interaction\/([^/]+)/.exec(new URL(args[0].url).pathname)?.[1];
+        return uid
+          ? new Response(null, { status: 303, headers: { Location: `${OAUTH_PATHS.consent(uid)}?problem=busy`, ...noStore } })
+          : tooManyResponse(over);
+      }
+    }
     try {
       return await handler(...args);
     } catch (error) {

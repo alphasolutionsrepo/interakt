@@ -25,7 +25,7 @@ const ORIGIN = vi.hoisted(() => {
 import { disconnectAllForUser, listConnections } from './connections.service';
 import { consentCsrfToken } from './consent-csrf';
 import { answerConsent, beginInteraction, isProblem, PROBLEM_TEXT, showConsent } from './interaction-flow';
-import { MCP_RATE_LIMIT, OAUTH_MAX_BODY_BYTES, OAUTH_MAX_FORM_BYTES, OAUTH_PATHS, OAUTH_RATE_LIMIT, REGISTRATION_LIMITS } from './oauth-config';
+import { CONNECTION_LIFETIME_TEXT, OAUTH_MAX_BODY_BYTES, OAUTH_MAX_FORM_BYTES, OAUTH_PATHS, OAUTH_RATE_LIMIT, REGISTRATION_LIMITS } from './oauth-config';
 import { getOAuthProvider } from './oauth-provider';
 
 import * as aasRoute from '@/app/.well-known/oauth-authorization-server/route';
@@ -47,10 +47,10 @@ import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 let testDb: AppTestDb;
 let session: { user: { id: string; email: string } } | null = null;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; }, get analyticsDB() { return undefined; } }));
-const stubs = vi.hoisted(() => ({ authFails: false, pageCookie: '' }));
+const stubs = vi.hoisted(() => ({ authFails: false, pageCookie: '', pageIp: '' }));
 vi.mock('@/features/auth/auth.api.handlers', () => ({ auth: async () => { if (stubs.authFails) throw new Error('database went away'); return session; } }));
 // The consent page reads the browser's cookies from the request headers
-vi.mock('next/headers', () => ({ headers: async () => new Headers({ host: 'localhost:3000', ...(stubs.pageCookie ? { cookie: stubs.pageCookie } : {}) }) }));
+vi.mock('next/headers', () => ({ headers: async () => new Headers({ host: 'localhost:3000', ...(stubs.pageCookie ? { cookie: stubs.pageCookie } : {}), ...(stubs.pageIp ? { 'x-test-ip': stubs.pageIp } : {}) }) }));
 
 const MCP = `${ORIGIN}/api/v1/admin/mcp`;
 const REDIRECT = 'http://localhost:33418/callback';
@@ -74,6 +74,7 @@ beforeEach(async () => {
   as(null);
   stubs.authFails = false;
   stubs.pageCookie = '';
+  stubs.pageIp = '';
 });
 async function switchOn(on = true) { await setFeatureSwitches({ 'ai-apps-admin': on }); }
 
@@ -344,14 +345,51 @@ describe('registering an app', () => {
     }
   });
 
-  it('limits every /oauth request per client address, and counts another address apart', async () => {
-    const get = (ip: string) => oauthRoute.GET(new Request(`${ORIGIN}/oauth/jwks`, { headers: { 'x-test-ip': ip } }));
-    for (let i = 0; i < OAUTH_RATE_LIMIT.perAddress; i++) expect((await get('198.51.100.20')).status).toBe(200);
-    const over = await get('198.51.100.20');
+  const authorizeStep = (ip: string) => oauthRoute.GET(new Request(`${ORIGIN}/oauth/authorize?client_id=none`, { headers: { 'x-test-ip': ip } }));
+
+  it('limits the browser steps per client address, and counts another address apart', async () => {
+    for (let i = 0; i < OAUTH_RATE_LIMIT.perAddress; i++) expect((await authorizeStep('198.51.100.20')).status).not.toBe(429);
+    const over = await authorizeStep('198.51.100.20');
     expect(over.status).toBe(429);
     expect(over.headers.get('retry-after')).toBeTruthy();
     expect(await over.json()).toMatchObject({ error: 'temporarily_unavailable' });
-    expect((await get('198.51.100.21')).status).toBe(200);
+    expect((await authorizeStep('198.51.100.21')).status).not.toBe(429);
+    // The interaction steps share the count and send the browser to the page that explains
+    const entry = await interactionRoute.GET(new Request(`${ORIGIN}/oauth/interaction/abc`, { headers: { 'x-test-ip': '198.51.100.20' } }), { params: Promise.resolve({ uid: 'abc' }) });
+    expect(entry.status).toBe(303);
+    expect(entry.headers.get('location')).toBe('/oauth/interaction/abc/consent?problem=busy');
+  }, 60_000);
+
+  it('counts the consent page with the other browser steps', async () => {
+    const { body } = await register();
+    as(await makeUser(ADMIN_ROLE_ID));
+    for (let i = 0; i < OAUTH_RATE_LIMIT.perAddress; i++) await authorizeStep('198.51.100.22');
+    stubs.pageIp = '198.51.100.22';
+    const text = JSON.stringify(await consentPage.default({ params: Promise.resolve({ uid: 'x' }), searchParams: Promise.resolve({}) }));
+    expect(text).toContain(PROBLEM_TEXT.busy);
+    expect(body.client_id).toBeTruthy();
+  }, 60_000);
+
+  it('never limits the server-to-server endpoints by address: token, jwks and both discovery documents are shared by every person using an AI app', async () => {
+    const ip = { 'x-test-ip': '198.51.100.23' };
+    const over = OAUTH_RATE_LIMIT.perAddress + 20;
+    for (let i = 0; i < over; i++) {
+      const answers = [
+        (await oauthRoute.GET(new Request(`${ORIGIN}/oauth/jwks`, { headers: ip }))).status,
+        (await oauthRoute.POST(new Request(`${ORIGIN}/oauth/token`, { method: 'POST', headers: { ...ip, 'content-type': 'application/x-www-form-urlencoded' }, body: 'grant_type=authorization_code' }))).status,
+      ];
+      if (answers.includes(429)) throw new Error(`limited after ${i} rounds: ${answers}`);
+    }
+    for (let i = 0; i < 40; i++) {
+      expect((await aasRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`, { headers: ip }))).status).toBe(200);
+    }
+    expect((await prmRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-protected-resource`, { headers: ip }), { params: Promise.resolve({}) })).status).toBe(200);
+  }, 120_000);
+
+  it('answers 404 to everyone while the switch is off, even from an address that used up its steps (off is checked first)', async () => {
+    for (let i = 0; i < OAUTH_RATE_LIMIT.perAddress + 1; i++) await authorizeStep('198.51.100.24');
+    await switchOn(false);
+    expect((await authorizeStep('198.51.100.24')).status).toBe(404);
   }, 60_000);
 
   it('answers any other failure as a JSON server_error (500), not a framework error, and logs it', async () => {
@@ -533,15 +571,26 @@ describe('the consent form', () => {
     expect(text).toContain('Not verified');
     expect(text).toContain('Test app');
     expect(text).toContain('Use Interakt');
+    // Said on every consent screen, whatever scope the app asked for
+    expect(text).toContain(CONNECTION_LIFETIME_TEXT);
   });
 
   it('shows what is asked, not an empty list, when an app that was allowed before comes back for a little more', async () => {
     const first = await atConsent();
-    await post(first, { action: 'allow', csrf: first.step.kind === 'consent' ? first.step.view.csrf : '' });
+    const allowed = await post(first, { action: 'allow', csrf: first.step.kind === 'consent' ? first.step.view.csrf : '' });
+    await first.browser.oauth(allowed.headers.get('location')!); // the provider finishes the first authorization and remembers the grant
     const again = await atConsent({ browser: first.browser, clientId: first.clientId, admin: first.admin, scope: 'mcp:admin openid' });
     const view = (again.step as { view: { scopes: Array<{ id: string; text: string }> } }).view;
     expect(view.scopes.map((x) => x.id)).toEqual(['mcp:admin']);
     expect(await consentPageText(again)).toContain('Use Interakt');
+
+    // Allowing on the returning app's screen (the grant it already has) adds to that grant
+    const [grantBefore] = await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'));
+    const res = await post(again, { action: 'allow', csrf: again.step.kind === 'consent' ? again.step.view.csrf : '' });
+    expect(res.status).toBe(303);
+    const grants = await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'));
+    expect(grants.map((g) => g.id)).toEqual([grantBefore.id]);
+    expect((grants[0].payload as { openid?: { scope?: string } }).openid?.scope).toContain('openid');
   });
 
   it('accepts an Allow with the right token', async () => {
@@ -615,14 +664,25 @@ describe('the admin MCP address', () => {
     }
   });
 
-  it('limits an address that keeps sending bad tokens, before the token is looked up, but not valid callers from the same address', async () => {
+  it('refuses a token that is not shaped like ours without a database read, and looks up one that is', async () => {
+    const provider = await getOAuthProvider();
+    const find = vi.spyOn(provider.AccessToken, 'find');
+    for (const bad of ['wrong', 'x'.repeat(42), 'x'.repeat(44), `${'x'.repeat(42)}!`, 'a b'.padEnd(43, 'c')]) {
+      const res = await mcp(bad, 'tools/list');
+      expect(res.status).toBe(401);
+      expect(res.www).toContain('error="invalid_token"');
+    }
+    expect(find).not.toHaveBeenCalled();
+    expect((await mcp('x'.repeat(43), 'tools/list')).status).toBe(401);
+    expect(find).toHaveBeenCalledTimes(1);
+    find.mockRestore();
+  });
+
+  it('never blocks by address: many bad tokens from one address are all answered 401, and a valid caller from it still gets in', async () => {
     const { tokens } = await connect(await makeUser(ADMIN_ROLE_ID));
     const attempt = (token: string) => adminMcpRoute.POST(new NextRequest(MCP, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'x-test-ip': '198.51.100.77', 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) }));
-    for (let i = 0; i < MCP_RATE_LIMIT.failuresPerAddress; i++) expect((await attempt('wrong')).status).toBe(401);
-    expect((await attempt('wrong')).status).toBe(429);
-    // The address is now blocked for the bad ones; counted only for failures, so it was never used up by valid calls
-    const other = await adminMcpRoute.POST(new NextRequest(MCP, { method: 'POST', headers: { authorization: `Bearer ${tokens.body.access_token}`, 'x-test-ip': '198.51.100.78', 'content-type': 'application/json', accept: 'application/json, text/event-stream' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) }));
-    expect(other.status).toBe(200);
+    for (let i = 0; i < 150; i++) expect((await attempt('wrong')).status).toBe(401);
+    expect((await attempt(tokens.body.access_token)).status).toBe(200);
   }, 60_000);
 
   it('refuses a token whose grant is gone (a refresh that raced a disconnect), and a token with no grant at all', async () => {
@@ -656,10 +716,10 @@ describe('the admin MCP address', () => {
     const admin = await makeUser(ADMIN_ROLE_ID);
     await seedGrant(admin.id, 'grant-other-audience-token');
     await testDb.db.insert(oauthRecords).values({
-      kind: 'AccessToken', id: 'other-audience-token', grantId: 'grant-other-audience-token', expiresAt: new Date(Date.now() + 3600_000),
-      payload: { jti: 'other-audience-token', grantId: 'grant-other-audience-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: 'https://evil.example/mcp', scope: 'mcp:admin', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) },
+      kind: 'AccessToken', id: 'other-audience-token_______________________', grantId: 'grant-other-audience-token', expiresAt: new Date(Date.now() + 3600_000),
+      payload: { jti: 'other-audience-token_______________________', grantId: 'grant-other-audience-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: 'https://evil.example/mcp', scope: 'mcp:admin', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) },
     });
-    const res = await mcp('other-audience-token', 'tools/list');
+    const res = await mcp('other-audience-token_______________________', 'tools/list');
     expect(res.status).toBe(401);
     expect(res.www).toMatch(/not issued for this resource/);
   });
@@ -668,19 +728,19 @@ describe('the admin MCP address', () => {
     const admin = await makeUser(ADMIN_ROLE_ID);
     await seedGrant(admin.id, 'grant-no-scope-token');
     await testDb.db.insert(oauthRecords).values({
-      kind: 'AccessToken', id: 'no-scope-token', grantId: 'grant-no-scope-token', expiresAt: new Date(Date.now() + 3600_000),
-      payload: { jti: 'no-scope-token', grantId: 'grant-no-scope-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: MCP, scope: 'offline_access', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) },
+      kind: 'AccessToken', id: 'no-scope-token_____________________________', grantId: 'grant-no-scope-token', expiresAt: new Date(Date.now() + 3600_000),
+      payload: { jti: 'no-scope-token_____________________________', grantId: 'grant-no-scope-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: MCP, scope: 'offline_access', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) },
     });
-    expect((await mcp('no-scope-token', 'tools/list')).status).toBe(403);
+    expect((await mcp('no-scope-token_____________________________', 'tools/list')).status).toBe(403);
   });
 
   it('refuses an expired token', async () => {
     const admin = await makeUser(ADMIN_ROLE_ID);
     await testDb.db.insert(oauthRecords).values({
-      kind: 'AccessToken', id: 'expired-token', expiresAt: new Date(Date.now() - 1000),
-      payload: { jti: 'expired-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: MCP, scope: 'mcp:admin', exp: Math.floor(Date.now() / 1000) - 1, iat: Math.floor(Date.now() / 1000) - 3601 },
+      kind: 'AccessToken', id: 'expired-token______________________________', expiresAt: new Date(Date.now() - 1000),
+      payload: { jti: 'expired-token______________________________', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: MCP, scope: 'mcp:admin', exp: Math.floor(Date.now() / 1000) - 1, iat: Math.floor(Date.now() / 1000) - 3601 },
     });
-    expect((await mcp('expired-token', 'tools/list')).status).toBe(401);
+    expect((await mcp('expired-token______________________________', 'tools/list')).status).toBe(401);
   });
 
   it('follows the person\'s role as it is now: a Viewer\'s tokens show what a Viewer may see, and a role change applies at once', async () => {

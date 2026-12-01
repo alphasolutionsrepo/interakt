@@ -17,7 +17,7 @@ import { buildOverview } from './admin-overview';
 import { MCP_RATE_LIMIT } from './oauth-config';
 
 import type { UserAccess } from '@/features/access/user-access';
-import { clientKey, clientLabel, limitFor } from '@/shared/api/client-ip';
+import { clientKey, clientLabel } from '@/shared/api/client-ip';
 import { rateLimiter } from '@/shared/api/rate-limit';
 import { readCappedText } from '@/shared/api/read-capped-text';
 import { createLogger } from '@/shared/logger/logger';
@@ -66,33 +66,22 @@ function logRequest(body: unknown, userId: string, clientId: string): void {
 }
 
 /**
- * Limits by client address, built for AI apps that call from a range shared by many people:
- * valid traffic is only ever limited per person (below). The address is limited for requests that
- * FAIL the token check (no token, an unknown or expired one), and that limit is read BEFORE the
- * token is looked up (so a flood of bad tokens stops costing a database read) but only counted
- * AFTER a failure, so people who sign in correctly from the same address never use it up.
+ * Who is limited and how: a signed-in person, per JSON-RPC message (below), and nobody by address.
+ * AI apps call from ranges shared by many people, so an address says nothing about one person, and
+ * no limit by address can be told apart from an app's own traffic. A token that is not shaped like
+ * ours is refused without a database read (admin-mcp-auth.ts); a failed token check is logged with
+ * the reason and a label for the address, and never blocks anyone. Wider flood protection for
+ * callers who are not signed in belongs at the edge or in a central cache (a roadmap item).
  */
-const failureKey = (request: Request) => `admin-mcp-failures:${clientKey(request).key}`;
-
 export async function handleAdminMcp(request: Request): Promise<Response> {
-  const client = clientKey(request);
-  const blocked = rateLimiter.isLimited(failureKey(request), limitFor(client, MCP_RATE_LIMIT.failuresPerAddress), MCP_RATE_LIMIT.windowMs);
-  if (blocked.limited) {
-    logger.warn('Admin MCP requests refused: too many failed token checks from this address', { client: clientLabel(client), retryAfter: blocked.retryAfter });
-    return tooManyRequests(blocked.retryAfter);
-  }
   const auth = await authenticateAdminMcp(request);
   if (auth instanceof Response) {
-    rateLimiter.check(failureKey(request), limitFor(client, MCP_RATE_LIMIT.failuresPerAddress), MCP_RATE_LIMIT.windowMs);
-    logger.info('Admin MCP request refused', { reason: 'token', status: auth.status, client: clientLabel(client) });
+    // A server-side failure (the database) is not a verdict on the caller: it is logged as one
+    if (auth.status >= 500) logger.error('Admin MCP: the token check failed on the server', undefined, { status: auth.status });
+    else logger.info('Admin MCP request refused', { reason: 'token', status: auth.status, client: clientLabel(clientKey(request)) });
     return auth;
   }
   const who = { userId: auth.extra.userId, clientId: auth.clientId, httpMethod: request.method };
-  const limit = rateLimiter.check(`admin-mcp:${auth.extra.userId}`, MCP_RATE_LIMIT.maxRequests, MCP_RATE_LIMIT.windowMs);
-  if (!limit.allowed) {
-    logger.info('Admin MCP request refused', { ...who, reason: 'rate-limited' });
-    return tooManyRequests(limit.retryAfter);
-  }
   if (request.method !== 'POST') {
     logger.info('Admin MCP request refused', { ...who, reason: 'method-not-allowed' });
     return new Response(null, { status: 405, headers: { Allow: 'POST' } });
@@ -110,6 +99,17 @@ export async function handleAdminMcp(request: Request): Promise<Response> {
   } catch {
     logger.info('Admin MCP request refused', { ...who, reason: 'not-json' });
     return jsonRpcError(400, -32700, 'Parse error');
+  }
+  // Counted per message: a batch of N is N calls, so batching is no way round the limit
+  const messages = Array.isArray(body) ? Math.max(body.length, 1) : 1;
+  let allowed = messages <= MCP_RATE_LIMIT.maxRequests;
+  let retryAfter: number | undefined;
+  for (let i = 0; allowed && i < messages; i++) {
+    ({ allowed, retryAfter } = rateLimiter.check(`admin-mcp:${auth.extra.userId}`, MCP_RATE_LIMIT.maxRequests, MCP_RATE_LIMIT.windowMs));
+  }
+  if (!allowed) {
+    logger.info('Admin MCP request refused', { ...who, reason: 'rate-limited', messages });
+    return tooManyRequests(retryAfter);
   }
   logRequest(body, auth.extra.userId, auth.clientId);
 

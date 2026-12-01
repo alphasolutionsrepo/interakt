@@ -14,7 +14,7 @@ import type Provider from 'oidc-provider';
 import type { Configuration, interactionPolicy, KoaContextWithOIDC } from 'oidc-provider';
 
 import { PostgresOAuthAdapter } from './oauth-adapter';
-import { ADMIN_MCP_PATH, ADMIN_SCOPE, ALLOWED_METADATA_CLIENT_IDS, OAUTH_PATHS, OFFLINE_SCOPE, publicBaseUrl, TTL_SECONDS } from './oauth-config';
+import { ADMIN_MCP_PATH, ADMIN_SCOPE, ALLOWED_METADATA_CLIENT_IDS, OAUTH_PATHS, OFFLINE_SCOPE, OPAQUE_TOKEN_BITS, publicBaseUrl, TTL_SECONDS } from './oauth-config';
 import { cookieKeys, loadSigningKeys } from './oauth-keys';
 
 import { resolveAccess } from '@/features/access/access.service';
@@ -117,6 +117,8 @@ export function oauthConfiguration(jwks: Configuration['jwks'], keys: string[], 
     // AI apps don't send it, so every client allowed the refresh_token grant gets a refresh token
     issueRefreshToken: async (_ctx, client) => client.grantTypeAllowed('refresh_token'),
     rotateRefreshToken: true,
+    // The admin endpoint's token shape check follows the same number (oauth-config.ts)
+    formats: { bitsOfOpaqueRandomness: OPAQUE_TOKEN_BITS },
     expiresWithSession: async () => false,
     ttl: {
       AccessToken: TTL_SECONDS.accessToken,

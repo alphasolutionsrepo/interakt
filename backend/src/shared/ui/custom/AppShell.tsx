@@ -4,6 +4,7 @@ import Image from 'next/image'
 import { usePathname } from 'next/navigation'
 
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
+import { isOAuthPagePath } from '@/features/mcp-oauth/oauth-paths'
 import { PageAccessGate } from "@/shared/access/PageAccessGate"
 import { ActivityMenu } from "@/shared/ui/custom/ActivityMenu"
 import { AppSidebar } from "@/shared/ui/custom/appSidebar"
@@ -22,7 +23,7 @@ export function AppShell({ children }: AppShellProps) {
 
   // Check if current route is a public route (no sidebar needed)
   // (the sign-in and consent pages of AI apps signing in are too: a plain page, no menu or access gate)
-  const isPublicRoute = PUBLIC_ROUTES.includes(pathname) || pathname.startsWith('/oauth/')
+  const isPublicRoute = PUBLIC_ROUTES.includes(pathname) || isOAuthPagePath(pathname)
 
   // Show public layout without sidebar for public routes
   if (isPublicRoute) {

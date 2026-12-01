@@ -68,7 +68,17 @@ export const ALLOWED_REDIRECT_HOSTS: ReadonlySet<string> = new Set([
 /** Claude Code and other desktop apps listen on the loopback address, on any port */
 export const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 
-/** Requests to the /oauth endpoints and the discovery documents, per client address and minute (counted per server process): well above what real sign-ins need */
+/** Browser-facing sign-in steps (authorize, interaction, consent), per client address and minute (counted per server process): well above what real sign-ins need */
+/**
+ * Random bits in each opaque token (oidc-provider formats.bitsOfOpaqueRandomness). Set here, not
+ * left to the library default, because the admin endpoint refuses any token that isn't this long
+ * before reading the database (OPAQUE_TOKEN_PATTERN): both follow this one number.
+ */
+export const OPAQUE_TOKEN_BITS = 256;
+
+/** An opaque token as the provider makes them: nanoid over the URL-safe alphabet, 6 bits a character */
+export const OPAQUE_TOKEN_PATTERN = new RegExp(`^[A-Za-z0-9_-]{${Math.ceil(OPAQUE_TOKEN_BITS / 6)}}$`);
+
 export const OAUTH_RATE_LIMIT = { perAddress: 600, windowMs: 60_000 } as const;
 /** The most the consent form's post may hold (it has two short fields) */
 export const OAUTH_MAX_FORM_BYTES = 8 * 1024;
@@ -81,12 +91,14 @@ export const OAUTH_MAX_BODY_BYTES = 64 * 1024;
  * limit in Interakt is), and in total. Registration is open to anyone, so a registered app that
  * nobody allowed within `unusedClientHours` is removed by the cleanup job and no longer counts
  * toward the total; one somebody allowed is kept `usedClientDays` after its last use (and as long
- * as any connection of it lives).
+ * as any connection of it lives). Someone with many addresses can still hold the total for up to an
+ * hour; apps on the allow-list (client metadata documents) are never stored here, so they are never
+ * affected by the total.
  */
 export const REGISTRATION_LIMITS = {
   perAddress: { maxRequests: 10, windowMs: 60 * 60_000 },
   maxClients: 500,
-  unusedClientHours: 24,
+  unusedClientHours: 1,
   usedClientDays: 30,
   maxRedirectUris: 5,
   maxNameLength: 100,
@@ -94,11 +106,15 @@ export const REGISTRATION_LIMITS = {
 } as const;
 
 /**
- * Calls to the admin MCP endpoint, per minute (counted per server process, like every rate limit
- * in Interakt): per signed-in person, and per client address for requests that FAIL the token
- * check only. AI apps call from shared ranges, so valid traffic is never limited by address.
+ * Calls to the admin MCP endpoint per signed-in person per minute, counted per JSON-RPC message
+ * (a batch of N counts N) and per server process, like every rate limit in Interakt. Never by
+ * address: AI apps call from ranges shared by many people. Wider flood protection for
+ * unauthenticated callers belongs at the edge or in a central cache (a roadmap item).
  */
-export const MCP_RATE_LIMIT = { failuresPerAddress: 60, maxRequests: 120, windowMs: 60_000, maxBodyBytes: 100_000 } as const;
+export const MCP_RATE_LIMIT = { maxRequests: 120, windowMs: 60_000, maxBodyBytes: 100_000 } as const;
+
+/** Said on every consent screen: every app gets a 30-day rotating refresh token and a one-year grant, whatever scope it asks for */
+export const CONNECTION_LIFETIME_TEXT = 'It stays connected until you disconnect it, you stop using it for 30 days, or a year has passed.';
 
 /** What each scope means, in words for the person asked to allow it */
 export const SCOPE_TEXT: Readonly<Record<string, string>> = {

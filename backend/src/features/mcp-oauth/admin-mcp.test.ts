@@ -66,7 +66,7 @@ describe('a request refused after sign-in is logged with why', () => {
     await handleAdminMcp(new Request('http://localhost:3000/api/v1/admin/mcp', { method: 'GET', headers: { 'x-test-ip': '203.0.113.5' } }));
     await call('not json');
     await call(JSON.stringify({ pad: 'x'.repeat(MCP_RATE_LIMIT.maxBodyBytes) }));
-    for (let i = 0; i < MCP_RATE_LIMIT.maxRequests - 3; i++) await call(rpc('tools/list'));
+    for (let i = 0; i < MCP_RATE_LIMIT.maxRequests; i++) await call(rpc('tools/list'));
     await call(rpc('tools/list'));
     expect(refusals().map((c) => c.reason)).toEqual(['method-not-allowed', 'not-json', 'too-large', 'rate-limited']);
     expect(refusals()[0]).toMatchObject({ userId: 'u1', clientId: 'app-1', httpMethod: 'GET' });
@@ -74,26 +74,33 @@ describe('a request refused after sign-in is logged with why', () => {
 });
 
 describe('before anything is read', () => {
-  it('limits an address that keeps failing the token check, before the token is looked up again, and counts another address apart', async () => {
+  it('never blocks by address: bad tokens from one address are each answered (and logged), and valid people from the same address all get through', async () => {
     authenticate.mockResolvedValue(new Response(null, { status: 401 }));
-    for (let i = 0; i < MCP_RATE_LIMIT.failuresPerAddress; i++) expect((await call(rpc('tools/list'), { ip: '198.51.100.9' })).status).toBe(401);
-    expect(authenticate).toHaveBeenCalledTimes(MCP_RATE_LIMIT.failuresPerAddress);
-    const over = await call(rpc('tools/list'), { ip: '198.51.100.9' });
-    expect(over.status).toBe(429);
-    expect(over.headers.get('retry-after')).toBeTruthy();
-    expect(authenticate).toHaveBeenCalledTimes(MCP_RATE_LIMIT.failuresPerAddress); // not asked again
-    expect((await call(rpc('tools/list'), { ip: '198.51.100.10' })).status).toBe(401);
+    for (let i = 0; i < 300; i++) expect((await call(rpc('tools/list'), { ip: '198.51.100.9' })).status).toBe(401);
+    for (let i = 0; i < 300; i++) {
+      authenticate.mockResolvedValueOnce({ ...signedIn, extra: { ...signedIn.extra, userId: `person-${i}` } });
+      expect((await call(rpc('tools/list'), { ip: '198.51.100.9' })).status).toBe(200);
+    }
   });
 
-  it('never limits valid signed-in traffic by address: many people behind one address all get through', async () => {
-    for (let i = 0; i < MCP_RATE_LIMIT.failuresPerAddress * 3; i++) {
-      authenticate.mockResolvedValueOnce({ ...signedIn, extra: { ...signedIn.extra, userId: `person-${i}` } });
-      expect((await call(rpc('tools/list'), { ip: '198.51.100.30' })).status).toBe(200);
-    }
-    // and a person who signs in correctly is not held back by another's failures from the same address
-    authenticate.mockResolvedValueOnce(new Response(null, { status: 401 }));
-    await call(rpc('tools/list'), { ip: '198.51.100.30' });
-    expect((await call(rpc('tools/list'), { ip: '198.51.100.30' })).status).toBe(200);
+  it('counts a batch as one call per message: a batch of N uses N of the person\'s allowance, and one over the limit is 429', async () => {
+    const batch = (n: number) => Array.from({ length: n }, (_, i) => rpc('tools/list', {}, i + 1));
+    expect((await call(batch(MCP_RATE_LIMIT.maxRequests - 1))).status).not.toBe(429);
+    expect((await call(rpc('tools/list'))).status).toBe(200); // the 120th message
+    const over = await call(batch(5));
+    expect(over.status).toBe(429);
+    expect(over.headers.get('retry-after')).toBeTruthy();
+    expect(logs.find((l) => l.message === 'Admin MCP request refused' && l.context.reason === 'rate-limited')?.context).toMatchObject({ messages: 5 });
+    // A batch bigger than the whole allowance is refused outright
+    rateLimiter.clear();
+    expect((await call(batch(MCP_RATE_LIMIT.maxRequests + 1))).status).toBe(429);
+  });
+
+  it('does not count a server-side failure of the token check against anyone, and logs it as an error', async () => {
+    authenticate.mockResolvedValue(Response.json({ error: 'server_error' }, { status: 500 }));
+    for (let i = 0; i < 5; i++) expect((await call(rpc('tools/list'))).status).toBe(500);
+    expect(logs.filter((l) => l.level === 'error' && l.message.includes('token check failed on the server'))).toHaveLength(5);
+    expect(logs.filter((l) => l.message === 'Admin MCP request refused')).toHaveLength(0);
   });
 
   it('logs a request refused at the token check, with the reason and a label for the address (never the address)', async () => {

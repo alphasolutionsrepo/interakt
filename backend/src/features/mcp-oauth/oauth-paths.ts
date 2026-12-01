@@ -17,3 +17,17 @@ export function isAiAppSignInPath(pathname: string): boolean {
 export function providerRouteKey(pathname: string): string {
   return pathname.replace(/[A-Z]/g, (c) => c.toLowerCase()).replace(/(.)\/$/, '$1');
 }
+
+/**
+ * The steps a person's own browser takes (the authorize request and its resume, and the
+ * interaction routes), which come from that person's address. The server-to-server endpoints
+ * (token, jwks, metadata, revocation) do not: Claude and ChatGPT call those from ranges shared by
+ * everyone, so no limit by address can tell one person from another there.
+ */
+export function isBrowserStep(pathname: string): boolean {
+  const key = providerRouteKey(pathname);
+  return key === '/oauth/authorize' || key.startsWith('/oauth/authorize/') || key.startsWith('/oauth/interaction/');
+}
+
+/** Whether a path is an AI app sign-in address (for the plain page shell): the pages and routes under /oauth */
+export const isOAuthPagePath = (pathname: string): boolean => pathname.startsWith('/oauth/');

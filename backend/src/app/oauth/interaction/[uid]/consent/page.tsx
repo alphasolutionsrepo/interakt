@@ -14,8 +14,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { auth } from '@/features/auth/auth.api.handlers';
 import { isProblem, PROBLEM_TEXT, problemFor, showConsent, type InteractionStep } from '@/features/mcp-oauth/interaction-flow';
 import { currentRequest } from '@/features/mcp-oauth/interaction-request';
-import { OAUTH_PATHS } from '@/features/mcp-oauth/oauth-config';
-import { refuseIfAiAppsOff } from '@/features/mcp-oauth/oauth-route';
+import { CONNECTION_LIFETIME_TEXT, OAUTH_PATHS } from '@/features/mcp-oauth/oauth-config';
+import { overBrowserStepLimit, refuseIfAiAppsOff } from '@/features/mcp-oauth/oauth-route';
 
 export const dynamic = 'force-dynamic';
 export const metadata = { title: 'Allow access', robots: { index: false } };
@@ -39,7 +39,9 @@ export default async function ConsentPage({ params, searchParams }: Props) {
     step = { kind: 'error', problem };
   } else {
     try {
-      step = await showConsent(await currentRequest(OAUTH_PATHS.consent(uid)), uid, { userId, email: session.user?.email });
+      const request = await currentRequest(OAUTH_PATHS.consent(uid));
+      // The page is a browser step like the others: counted against the person's own address
+      step = overBrowserStepLimit(request) ? { kind: 'error', problem: 'busy' } : await showConsent(request, uid, { userId, email: session.user?.email });
     } catch (error) {
       step = { kind: 'error', problem: problemFor(error) };
     }
@@ -88,7 +90,7 @@ export default async function ConsentPage({ params, searchParams }: Props) {
             <Button type="submit" name="action" value="deny" variant="outline" className="rounded-xl">Cancel</Button>
             <Button type="submit" name="action" value="allow" className="rounded-xl">Allow</Button>
           </form>
-          <p className="text-xs text-muted-foreground">You can disconnect this app at any time under Connected AI apps.</p>
+          <p className="text-xs text-muted-foreground">You can disconnect this app at any time under Connected AI apps. {CONNECTION_LIFETIME_TEXT}</p>
         </CardContent>
       </Card>
     </Shell>

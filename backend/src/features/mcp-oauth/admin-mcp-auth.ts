@@ -9,9 +9,9 @@
 
 import 'server-only';
 
-import { OAuthError, OAuthErrorCode, requireBearerAuth, type AuthInfo } from '@modelcontextprotocol/server';
+import { bearerAuthChallengeResponse, OAuthError, OAuthErrorCode, requireBearerAuth, type AuthInfo } from '@modelcontextprotocol/server';
 
-import { ADMIN_SCOPE, adminMcpUrl, adminPrmUrl } from './oauth-config';
+import { ADMIN_SCOPE, adminMcpUrl, adminPrmUrl, OPAQUE_TOKEN_PATTERN } from './oauth-config';
 import { getOAuthProvider } from './oauth-provider';
 
 import { resolveAccess } from '@/features/access/access.service';
@@ -76,9 +76,14 @@ function noTokenChallenge(): Response {
   });
 }
 
+
 /** The caller, or the 401 / 403 response to send */
 export async function authenticateAdminMcp(request: Request): Promise<AdminAuthInfo | Response> {
-  if (!readAccessToken(request)) return noTokenChallenge();
+  const presented = readAccessToken(request);
+  if (!presented) return noTokenChallenge();
+  if (!OPAQUE_TOKEN_PATTERN.test(presented)) {
+    return bearerAuthChallengeResponse(invalid('Unknown or expired token'), { requiredScopes: [ADMIN_SCOPE], resourceMetadataUrl: adminPrmUrl() });
+  }
   // A setup problem (a missing key) is raised here, where the route answers it as one: the bearer check below turns every failure into a 500
   await getOAuthProvider();
   const result = await bearer(request);

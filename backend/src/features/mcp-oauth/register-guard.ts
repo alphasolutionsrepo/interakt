@@ -36,14 +36,14 @@ export function isAllowedRedirectUri(value: unknown): boolean {
   return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname) && url.pathname === '/callback';
 }
 
-/** Whether the provider would treat this as a registration (case and a trailing slash don't matter to its router) */
 /**
  * Registration metadata that makes the server fetch an address the app names, or send the browser
  * somewhere on its own say (oidc-provider fetches sector_identifier_uri and jwks_uri, and
  * request_uris when enabled): none of it is needed by the apps allowed here, so it is refused.
  */
-export const REFUSED_METADATA = ['sector_identifier_uri', 'jwks_uri', 'jwks', 'request_uris', 'post_logout_redirect_uris', 'backchannel_logout_uri', 'frontchannel_logout_uri', 'initiate_login_uri'] as const;
+const REFUSED_METADATA = ['sector_identifier_uri', 'jwks_uri', 'jwks', 'request_uris', 'post_logout_redirect_uris', 'backchannel_logout_uri', 'frontchannel_logout_uri', 'initiate_login_uri'] as const;
 
+/** Whether the provider would treat this as a registration (case and a trailing slash don't matter to its router) */
 export function isRegistrationRequest(request: Request): boolean {
   return request.method.toUpperCase() === 'POST' && providerRouteKey(new URL(request.url).pathname) === OAUTH_PATHS.register;
 }

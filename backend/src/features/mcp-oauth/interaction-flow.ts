@@ -37,11 +37,12 @@ export type ConsentView = {
   csrf: string;
 };
 
-export type Problem = 'expired' | 'unsupported' | 'failed' | 'setup';
+export type Problem = 'expired' | 'unsupported' | 'failed' | 'setup' | 'busy';
 /** What a person is told when a sign-in can't go on (a fixed list: nothing from a request is shown) */
 export const PROBLEM_TEXT: Record<Problem, string> = {
   expired: 'This sign-in has expired or was already used. Go back to the app and start again.',
   unsupported: 'This sign-in step is not supported. Go back to the app and start again.',
+  busy: 'Too many sign-in attempts from this address. Wait a minute, then go back to the app and start again.',
   setup: 'Sign-in for AI apps is not set up on this server yet. Tell an Admin: Health shows what is missing.',
   failed: 'Something went wrong on our side while signing in. Go back to the app and start again; if it keeps happening, tell an Admin.',
 };

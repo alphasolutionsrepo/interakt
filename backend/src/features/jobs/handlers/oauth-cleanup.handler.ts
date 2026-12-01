@@ -2,7 +2,7 @@
 
 /**
  * Worker for the `oauth-cleanup` queue: removes the expired sign-in records of AI apps (access
- * tokens, codes, sessions, interactions) and the apps that registered themselves and were never allowed within a day, or went unused for a month. Readers already treat an expired record as absent;
+ * tokens, codes, sessions, interactions) and the apps that registered themselves and were never allowed within an hour, or went unused for a month. Readers already treat an expired record as absent;
  * this keeps the table small. Runs whether or not the feature switch is on, so records made
  * before it was switched off still go.
  */
