@@ -63,6 +63,17 @@ describe('register() and shutdown handlers', () => {
     expect(signals().sort()).toEqual(['SIGINT', 'SIGTERM']);
   });
 
+  it('adds no fallback when a second register() finds the shutdown handler already installed', async () => {
+    vi.stubEnv('NEXT_MANUAL_SIG_HANDLE', 'true');
+    const once = vi.spyOn(process, 'once').mockImplementation(() => process);
+    const { register } = await import('./instrumentation');
+    await register();
+    await register();
+    expect(signals().sort()).toEqual(['SIGINT', 'SIGTERM']);
+    expect(once).not.toHaveBeenCalled();
+    once.mockRestore();
+  });
+
   it('leaves signals to Next.js when it is not set, but still asks the jobs engine to stop gracefully', async () => {
     vi.stubEnv('NEXT_MANUAL_SIG_HANDLE', '');
     const once = vi.spyOn(process, 'once').mockImplementation(() => process);

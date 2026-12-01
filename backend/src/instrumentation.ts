@@ -21,7 +21,9 @@ export async function register() {
     // would otherwise wait for the hard kill. The steps load their modules when a signal comes.
     const { installShutdownHandlers } = await import('@/shared/setup/graceful-shutdown');
     const { shutdownSteps } = await import('@/shared/setup/shutdown-steps');
-    if (!installShutdownHandlers(shutdownSteps)) {
+    const installed = installShutdownHandlers(shutdownSteps);
+    // Only when Next.js owns the signal: a second register() finds the handler already installed
+    if (!installed && !process.env.NEXT_MANUAL_SIG_HANDLE) {
       // Without it (`npm run dev`, a custom start command) Next.js owns the signal and exits at
       // once; as before, the jobs engine is still asked to stop gracefully meanwhile
       const stopJobsOnSignal = async () => (await import('@/features/jobs')).stopJobs(10_000);
