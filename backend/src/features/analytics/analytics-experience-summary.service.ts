@@ -9,9 +9,9 @@
 
 import 'server-only';
 
-import { sql, count, eq, gte, inArray, lte, and, isNotNull, type SQL } from 'drizzle-orm';
+import { sql, eq, gte, inArray, lte, and, isNotNull } from 'drizzle-orm';
 import { createLogger } from '@/shared/logger/logger';
-import { abandonedTurn, buildSearchConditions, countedSearch, getDateRange, notTestTraffic, searchToolCall, toolCallFoundNothing, toolCallRan, type DateRange, type TimeRange } from './analytics-query.service';
+import { abandonedTurn, experienceSearchCounts, getDateRange, notTestTraffic, storedSearchCounts, type DateRange, type SearchCounts, type TimeRange } from './analytics-query.service';
 import { LIVE_SOURCES } from './analytics.types';
 
 const logger = createLogger('analytics-experience-summary');
@@ -77,36 +77,11 @@ export async function getExperienceSummaries(
       )
       .groupBy(otelSpans.experienceId, otelSpans.experienceType);
 
-    // AI experience zero-result rates from tool execution steps (tool.execute spans
-    // carry no experienceId; their pipeline.v2.action.tool_execution parents do)
-    const toolRows = await analyticsDB
-      .select({
-        experienceId: otelSpans.experienceId,
-        totalSearches: sql<number>`COUNT(*)::int`,
-        ranSearches: sql<number>`COUNT(CASE WHEN ${toolCallRan(otelSpans)} THEN 1 END)::int`,
-        zeroResults: sql<number>`COUNT(CASE WHEN ${toolCallFoundNothing(otelSpans)} THEN 1 END)::int`,
-      })
-      .from(otelSpans)
-      .where(
-        and(
-          eq(otelSpans.operationName, 'pipeline.v2.action.tool_execution'),
-          gte(otelSpans.startTime, range.from),
-          lte(otelSpans.startTime, range.to),
-          isNotNull(otelSpans.experienceId),
-          notTestTraffic(otelSpans),
-          searchToolCall(otelSpans),
-        )
-      )
-      .groupBy(otelSpans.experienceId);
-
-    const zeroResultMap = new Map<string, { ran: number; zero: number }>();
-    for (const row of toolRows) {
-      if (row.experienceId) {
-        zeroResultMap.set(row.experienceId, {
-          ran: row.ranSearches,
-          zero: row.zeroResults,
-        });
-      }
+    // AI experiences' searches, counted by the overview's own rule so the table and the
+    // drill-down agree: stored searches, or Search tool calls when none is stored
+    const aiSearchCounts = new Map<string, SearchCounts>();
+    for (const { experienceId } of turnRows) {
+      if (experienceId) aiSearchCounts.set(experienceId, await experienceSearchCounts(range, experienceId));
     }
 
     // ── Search experiences: query searchEvents table ───────────────────
@@ -132,31 +107,13 @@ export async function getExperienceSummaries(
         .filter((id): id is string => id != null && !aiExperienceIds.includes(id)),
     );
 
-    // Count each one with the overview's own matching rules so the table and the
-    // drill-down always agree. Conditions are built one at a time (each may look up the
-    // experience's indexes in the main DB, cached), then the counts run in parallel.
-    const searchConditions: Array<{ experienceId: string; conditions: SQL[] }> = [];
+    // Count each one with the overview's own matching rules so the table and the drill-down
+    // always agree. One at a time: each may look up the experience's indexes in the main DB.
+    const searchRows: Array<SearchCounts & { experienceId: string }> = [];
     for (const experienceId of candidateSearchIds) {
-      const { conditions } = await buildSearchConditions(range, experienceId);
-      searchConditions.push({ experienceId, conditions });
+      const counts = await storedSearchCounts(range, experienceId);
+      if (counts.total > 0) searchRows.push({ experienceId, ...counts });
     }
-    const searchRows = (
-      await Promise.all(
-        searchConditions.map(async ({ experienceId, conditions }) => {
-          const [row] = await analyticsDB
-            .select({
-              totalSearches: count(),
-              ranSearches: sql<number>`COUNT(CASE WHEN ${searchEvents.success} THEN 1 END)::int`,
-              zeroResults: sql<number>`COUNT(CASE WHEN ${searchEvents.isZeroResult} = true THEN 1 END)::int`,
-              avgDurationMs: sql<number>`COALESCE(AVG(${searchEvents.durationMs}), 0)::int`,
-            })
-            .from(searchEvents)
-            // As in the overview, lookups aren't counted as searches
-            .where(and(...conditions, countedSearch(searchEvents)));
-          return { experienceId, ...row, totalSearches: Number(row?.totalSearches ?? 0), ranSearches: Number(row?.ranSearches ?? 0) };
-        }),
-      )
-    ).filter((r) => r.totalSearches > 0);
 
     // Collect all experience IDs for name lookup
     const searchExperienceIds = searchRows
@@ -173,7 +130,7 @@ export async function getExperienceSummaries(
       if (!row.experienceId) continue;
 
       const nameInfo = experienceNames.get(row.experienceId);
-      const zeroInfo = zeroResultMap.get(row.experienceId);
+      const searches = aiSearchCounts.get(row.experienceId);
 
       summaries.push({
         id: row.experienceId,
@@ -182,7 +139,7 @@ export async function getExperienceSummaries(
         volume: row.totalConversations,
         deleted: !nameInfo,
         successRate: row.totalTurns > 0 ? row.successCount / row.totalTurns : null,
-        zeroResultRate: zeroInfo && zeroInfo.ran > 0 ? zeroInfo.zero / zeroInfo.ran : 0,
+        zeroResultRate: searches && searches.ran > 0 ? searches.zeroResults / searches.ran : 0,
         avgLatencyMs: row.avgDurationMs,
       });
     }
@@ -199,16 +156,12 @@ export async function getExperienceSummaries(
         id: row.experienceId,
         name: nameInfo?.name || row.experienceId.slice(0, 8),
         type: 'search',
-        volume: row.totalSearches,
+        volume: row.total,
         deleted: !nameInfo,
         // Of the searches that ran: a failed search found nothing because it didn't run
-        successRate: row.ranSearches > 0
-          ? (row.ranSearches - row.zeroResults) / row.ranSearches
-          : 0,
-        zeroResultRate: row.ranSearches > 0
-          ? row.zeroResults / row.ranSearches
-          : 0,
-        avgLatencyMs: row.avgDurationMs,
+        successRate: row.ran > 0 ? (row.ran - row.zeroResults) / row.ran : 0,
+        zeroResultRate: row.ran > 0 ? row.zeroResults / row.ran : 0,
+        avgLatencyMs: Math.round(row.avgDurationMs),
       });
     }
 

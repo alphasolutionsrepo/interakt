@@ -388,6 +388,43 @@ describe('searches counted from tool calls (experiences without stored searches)
 
 });
 
+describe("experience comparison: an assistant's searches by the overview's rule", () => {
+  const search = { executor: 'data_source', operation: 'search' };
+  async function agree(experience: string) {
+    const overview = await getOverviewMetrics('24h', experience);
+    const row = (await getExperienceSummaries('24h')).find((s) => s.id === experience);
+    expect(row?.zeroResultRate).toBe(overview.zeroResultRate);
+    return overview;
+  }
+
+  it('rates zero results from stored searches when the period has any, as the overview does', async () => {
+    const experience = id();
+    // The tool calls found nothing every time; the stored searches say 1 of 2 did
+    await testDb.db.insert(otelSpans).values([...toolTurn(experience, 0, 'api', search), ...toolTurn(experience, 0, 'api', search)]);
+    await testDb.db.insert(searchEvents).values([
+      { ...searchEvent(experience, [], 10, 'ai_tool', 'api', 'search'), totalResults: 0, resultsReturned: 0, isZeroResult: true },
+      searchEvent(experience, [], 10, 'ai_tool', 'api', 'search'),
+    ]);
+
+    expect(await agree(experience)).toMatchObject({ zeroResultRate: 0.5, searchesFromToolCalls: false });
+  });
+
+  it('rates zero results from Search tool calls when no search is stored, as the overview does', async () => {
+    const experience = id();
+    await testDb.db.insert(otelSpans).values([...toolTurn(experience, 0, 'api', search), ...toolTurn(experience, 3, 'api', search)]);
+
+    expect(await agree(experience)).toMatchObject({ zeroResultRate: 0.5, searchesFromToolCalls: true });
+  });
+
+  it("rates zero results from Search tool calls when only test chats' searches are stored, as the overview does", async () => {
+    const experience = id();
+    await testDb.db.insert(otelSpans).values([...toolTurn(experience, 0, 'api', search), ...toolTurn(experience, 0, 'api', search)]);
+    await testDb.db.insert(searchEvents).values(searchEvent(experience, [], 10, 'ai_tool', 'admin_test', 'search'));
+
+    expect(await agree(experience)).toMatchObject({ zeroResultRate: 1, searchesFromToolCalls: true });
+  });
+});
+
 describe('experience comparison: an AI experience tested only', () => {
   it("isn't listed as a search experience for its tool searches", async () => {
     const [tested, searched] = [id(), id()];

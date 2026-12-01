@@ -303,10 +303,7 @@ export async function getOverviewMetrics(
     const counted = countedSearch(searchEvents);
     const searchMetrics = await analyticsDB
       .select({
-        total: count(sql`CASE WHEN ${counted} THEN 1 END`),
-        ran: count(sql`CASE WHEN ${searchEvents.success} AND ${counted} THEN 1 END`),
-        zeroResults: count(sql`CASE WHEN ${searchEvents.isZeroResult} = true AND ${counted} THEN 1 END`),
-        avgDuration: sql<number | null>`AVG(CASE WHEN ${counted} THEN ${searchEvents.durationMs} END)`,
+        ...storedSearchColumns(searchEvents, counted),
         userSearches: count(sql`CASE WHEN ${searchEvents.triggerType} = 'user' AND ${counted} THEN 1 END`),
         aiToolSearches: count(sql`CASE WHEN ${searchEvents.triggerType} = 'ai_tool' AND ${counted} THEN 1 END`),
         lookups: count(sql`CASE WHEN NOT ${counted} THEN 1 END`),
@@ -359,46 +356,9 @@ export async function getOverviewMetrics(
 
     const metrics = searchMetrics[0];
     const uniqueQueries = uniqueQueriesResult[0]?.uniqueQueries ?? 0;
-    let totalSearches = Number(metrics?.total ?? 0);
-    let ranSearches = Number(metrics?.ran ?? 0);
-    let zeroResults = Number(metrics?.zeroResults ?? 0);
-    let avgSearchDurationMs = Number(metrics?.avgDuration ?? 0);
-    let searchesFromToolCalls = false;
-
-    // An experience whose searches weren't stored (file-store searches weren't, before) has its
-    // searches counted from its Search tool calls instead, by the same rule as stored searches.
-    // Only when the range has no stored live search: once searches are stored, every call is,
-    // so counting both would count a search twice. Test chats' stored searches don't count
-    // here, so testing an assistant doesn't hide its visitors' searches.
-    if (experienceId && totalSearches === 0) {
-      const { otelSpans } = await import('@/db/analytics-schema');
-      const toolSpanRows = await analyticsDB
-        .select({
-          total: count(),
-          ran: sql<number>`COUNT(CASE WHEN ${toolCallRan(otelSpans)} THEN 1 END)::int`,
-          zeroResults: sql<number>`COUNT(CASE WHEN ${toolCallFoundNothing(otelSpans)} THEN 1 END)::int`,
-          avgDuration: sql<number>`COALESCE(AVG((${otelSpans.attributes}->>'alpha.v2.action_step.duration_ms')::int), 0)`,
-        })
-        .from(otelSpans)
-        .where(and(
-          eq(otelSpans.experienceId, experienceId),
-          eq(otelSpans.operationName, 'pipeline.v2.action.tool_execution'),
-          gte(otelSpans.startTime, range.from),
-          lte(otelSpans.startTime, range.to),
-          notTestTraffic(otelSpans),
-          searchToolCall(otelSpans),
-        ));
-      const otelSearch = toolSpanRows[0];
-      const fromCalls = Number(otelSearch?.total ?? 0);
-      if (fromCalls > 0) {
-        // No stored search counted, so the tool calls are the experience's searches
-        avgSearchDurationMs = Number(otelSearch.avgDuration);
-        totalSearches = fromCalls;
-        ranSearches = Number(otelSearch.ran);
-        zeroResults = Number(otelSearch.zeroResults);
-        searchesFromToolCalls = true;
-      }
-    }
+    const stored = toSearchCounts(metrics);
+    const searches = experienceId ? await withToolCallSearches(range, experienceId, stored) : stored;
+    const { total: totalSearches, ran: ranSearches, zeroResults, avgDurationMs: avgSearchDurationMs, fromToolCalls: searchesFromToolCalls } = searches;
 
     return {
       totalSearches,
@@ -467,6 +427,86 @@ export function toolCallRan(otelSpans: typeof import('@/db/analytics-schema').ot
 /** Tool calls that ran and found nothing: the zero-result count, over the calls that ran. */
 export function toolCallFoundNothing(otelSpans: typeof import('@/db/analytics-schema').otelSpans): SQL {
   return sql`(${toolCallRan(otelSpans)} AND (${otelSpans.attributes}->>'alpha.v2.step.result_count')::int = 0)`;
+}
+
+/** An experience's searches as every report counts them. */
+export interface SearchCounts {
+  total: number;
+  /** Searches that ran: a failed search found nothing because it didn't run */
+  ran: number;
+  zeroResults: number;
+  avgDurationMs: number;
+  /** Counted from the experience's Search tool calls, as it had no stored search in the range */
+  fromToolCalls: boolean;
+}
+
+/** The stored-search counts the overview and the experience comparison both select. */
+export function storedSearchColumns(searchEvents: typeof import('@/db/analytics-schema').searchEvents, counted: SQL) {
+  return {
+    total: count(sql`CASE WHEN ${counted} THEN 1 END`),
+    ran: count(sql`CASE WHEN ${searchEvents.success} AND ${counted} THEN 1 END`),
+    zeroResults: count(sql`CASE WHEN ${searchEvents.isZeroResult} = true AND ${counted} THEN 1 END`),
+    avgDuration: sql<number | null>`AVG(CASE WHEN ${counted} THEN ${searchEvents.durationMs} END)`,
+  };
+}
+
+function toSearchCounts(row: { total?: unknown; ran?: unknown; zeroResults?: unknown; avgDuration?: unknown } | undefined): SearchCounts {
+  return {
+    total: Number(row?.total ?? 0),
+    ran: Number(row?.ran ?? 0),
+    zeroResults: Number(row?.zeroResults ?? 0),
+    avgDurationMs: Number(row?.avgDuration ?? 0),
+    fromToolCalls: false,
+  };
+}
+
+/** An experience's stored live searches in the range (lookups aren't searches). */
+export async function storedSearchCounts(range: DateRange, experienceId: string): Promise<SearchCounts> {
+  const { analyticsDB } = await import('@/db/index');
+  if (!analyticsDB) return toSearchCounts(undefined);
+  const { searchEvents, conditions } = await buildSearchConditions(range, experienceId);
+  const [row] = await analyticsDB
+    .select(storedSearchColumns(searchEvents, countedSearch(searchEvents)))
+    .from(searchEvents)
+    .where(and(...conditions));
+  return toSearchCounts(row);
+}
+
+/**
+ * The one rule for an experience's searches. An experience whose searches weren't stored
+ * (file-store searches weren't, before) has them counted from its Search tool calls instead, by
+ * the same rule as stored searches. Only when the range has no stored live search: once searches
+ * are stored, every call is, so counting both would count a search twice. Test chats' stored
+ * searches don't count here, so testing an assistant doesn't hide its visitors' searches.
+ */
+export async function withToolCallSearches(range: DateRange, experienceId: string, stored: SearchCounts): Promise<SearchCounts> {
+  if (stored.total > 0) return stored;
+  const { analyticsDB } = await import('@/db/index');
+  if (!analyticsDB) return stored;
+  const { otelSpans } = await import('@/db/analytics-schema');
+  const [calls] = await analyticsDB
+    .select({
+      total: count(),
+      ran: sql<number>`COUNT(CASE WHEN ${toolCallRan(otelSpans)} THEN 1 END)::int`,
+      zeroResults: sql<number>`COUNT(CASE WHEN ${toolCallFoundNothing(otelSpans)} THEN 1 END)::int`,
+      avgDuration: sql<number>`COALESCE(AVG((${otelSpans.attributes}->>'alpha.v2.action_step.duration_ms')::int), 0)`,
+    })
+    .from(otelSpans)
+    .where(and(
+      eq(otelSpans.experienceId, experienceId),
+      eq(otelSpans.operationName, 'pipeline.v2.action.tool_execution'),
+      gte(otelSpans.startTime, range.from),
+      lte(otelSpans.startTime, range.to),
+      notTestTraffic(otelSpans),
+      searchToolCall(otelSpans),
+    ));
+  const fromCalls = toSearchCounts(calls);
+  return fromCalls.total > 0 ? { ...fromCalls, fromToolCalls: true } : stored;
+}
+
+/** An experience's searches: stored ones, or its Search tool calls when none is stored. */
+export async function experienceSearchCounts(range: DateRange, experienceId: string): Promise<SearchCounts> {
+  return withToolCallSearches(range, experienceId, await storedSearchCounts(range, experienceId));
 }
 
 function getEmptyOverviewMetrics(): OverviewMetrics {
