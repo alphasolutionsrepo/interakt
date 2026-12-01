@@ -1,5 +1,7 @@
 // src/shared/utils/like-pattern.ts
 
+import { ilike, type AnyColumn } from 'drizzle-orm';
+
 /**
  * Escape special SQL LIKE pattern characters in user input.
  *
@@ -9,4 +11,12 @@
  */
 export function escapeLikePattern(input: string): string {
   return input.replace(/[\\%_]/g, '\\$&');
+}
+
+/**
+ * The admin list search: the column contains the typed text, whatever its capitals. A % or _
+ * typed in the box matches itself, not any text.
+ */
+export function containsAnyCase(column: AnyColumn, text: string) {
+  return ilike(column, `%${escapeLikePattern(text)}%`);
 }

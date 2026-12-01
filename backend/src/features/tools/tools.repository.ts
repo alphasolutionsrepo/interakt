@@ -1,8 +1,9 @@
 // src/features/tools/tools.repository.ts
 
-import { eq, desc, asc, like, and, sql, count, getTableColumns } from 'drizzle-orm';
+import { eq, desc, asc, and, sql, count, getTableColumns } from 'drizzle-orm';
 import { tools, aiExperienceTools, aiExperiences } from '@/db/schema';
 import { db } from '@/db/index';
+import { containsAnyCase } from '@/shared/utils/like-pattern';
 import { createLogger } from '@/shared/logger/logger';
 import type { ListToolsQuery } from './tools.types';
 
@@ -52,7 +53,7 @@ export async function listTools(query: ListToolsQuery) {
       conditions.push(eq(tools.dataSourceId, query.dataSourceId));
     }
     if (query.search) {
-      conditions.push(like(tools.name, `%${query.search}%`));
+      conditions.push(containsAnyCase(tools.name, query.search));
     }
 
     const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
