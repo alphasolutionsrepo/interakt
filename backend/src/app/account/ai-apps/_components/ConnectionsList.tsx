@@ -91,6 +91,7 @@ export function ConnectionsList({ scope }: { scope: ConnectionScope }) {
         title="Disconnect this app?"
         description={asking ? confirmText(asking, asking.userId === access?.userId, ownerLabel(asking)) : ''}
         confirmText="Disconnect"
+        loadingText="Disconnecting..."
         isLoading={disconnect.isPending}
       />
     </>

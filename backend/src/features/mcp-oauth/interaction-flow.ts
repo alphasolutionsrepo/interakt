@@ -13,10 +13,11 @@
 
 import 'server-only';
 
+import { displayAppName } from './app-name';
 import { consentCsrfToken, isValidConsentCsrf } from './consent-csrf';
 import { capturingResponse, toNodeRequest } from './node-bridge';
-import { markOAuthClientUsed } from './oauth-adapter';
-import { ALLOWED_METADATA_CLIENT_IDS, ALLOWED_METADATA_CLIENTS, NEUTRAL_APP_NAME, OAUTH_PATHS, SCOPE_TEXT } from './oauth-config';
+import { isVerifiedClient, markOAuthClientUsed } from './oauth-adapter';
+import { ALLOWED_METADATA_CLIENT_IDS, ALLOWED_METADATA_CLIENTS, OAUTH_PATHS, SCOPE_TEXT } from './oauth-config';
 import { OAuthSetupError } from './oauth-keys';
 import { getOAuthProvider } from './oauth-provider';
 
@@ -118,10 +119,12 @@ async function consentView(opened: Opened, uid: string, person: Person): Promise
   const missingIds = wanted([...(missing.missingOIDCScope ?? []), ...Object.values(missing.missingResourceScopes ?? {}).flat()]);
   // An app that comes back and asks only for a little more (an OpenID scope the person never sees) would show an empty list: show what it asks for
   const ids = missingIds.length ? missingIds : wanted(String(details.params.scope ?? '').split(' '));
+  // On the allow-list, or marked verified by the registration guard (Claude's own registration)
+  const verified = ALLOWED_METADATA_CLIENT_IDS.has(clientId) || (await isVerifiedClient(clientId));
   return {
     uid,
-    appName: ALLOWED_METADATA_CLIENTS[clientId] ?? (client?.clientName || NEUTRAL_APP_NAME),
-    verified: ALLOWED_METADATA_CLIENT_IDS.has(clientId),
+    appName: ALLOWED_METADATA_CLIENTS[clientId] ?? displayAppName(client?.clientName, verified),
+    verified,
     destination: ALLOWED_METADATA_CLIENT_IDS.has(clientId) ? null : destinationOf(String(details.params.redirect_uri ?? '')),
     email: person.email,
     scopes: ids.map((id) => ({ id, text: SCOPE_TEXT[id] ?? id })),

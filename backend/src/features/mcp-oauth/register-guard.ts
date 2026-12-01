@@ -13,8 +13,9 @@ import 'server-only';
 
 import { BlockList, isIP } from 'node:net';
 
+import { cleanAppName } from './app-name';
 import { countRegisteredOAuthClients } from './oauth-adapter';
-import { ALLOWED_REDIRECT_URLS, CHATGPT_CONNECTOR_CALLBACK, LOOPBACK_HOSTS, OAUTH_PATHS, REGISTRATION_LIMITS, RESERVED_APP_NAMES, TRUSTED_AI_APP_RANGES } from './oauth-config';
+import { ALLOWED_REDIRECT_URLS, CHATGPT_CONNECTOR_CALLBACK, LOOPBACK_HOSTS, OAUTH_PATHS, REGISTRATION_LIMITS, TRUSTED_AI_APP_RANGES } from './oauth-config';
 import { providerRouteKey } from './oauth-paths';
 
 import { clientIp, clientKey, limitFor } from '@/shared/api/client-ip';
@@ -94,9 +95,6 @@ export async function checkRegistration(request: Request, body: string | null): 
   } catch {
     return { status: 400, error: 'invalid_client_metadata', description: 'The registration is not valid JSON.' };
   }
-  if (typeof metadata === 'object' && metadata !== null && typeof metadata.client_name === 'string' && imitatesKnownApp(metadata.client_name)) {
-    return { status: 400, error: 'invalid_client_metadata', description: 'This app name is not accepted.' };
-  }
   const unstorable = findUnstorableString(metadata);
   if (unstorable) return { status: 400, error: 'invalid_client_metadata', description: 'The registration holds a character that can not be stored (a NUL, or half of a surrogate pair).' };
   const refused = REFUSED_METADATA.find((field) => typeof metadata === 'object' && metadata !== null && field in metadata);
@@ -112,49 +110,41 @@ export async function checkRegistration(request: Request, body: string | null): 
   // range (TRUSTED_AI_APP_RANGES: claude.ai registers a new app per fresh connection for everyone,
   // all from those addresses), which is bounded by the total below and the one-hour expiry of an
   // app nobody allows. Redirect hosts don't matter here: anyone can name claude.ai in a redirect.
-  // An address that can't be read (CLIENT_IP_SOURCE not right) is never trusted. Only registrations
-  // that are accepted count against the address: one refused at the total (below) uses none of it.
+  // An address that can't be read (CLIENT_IP_SOURCE not right) is never trusted. The unit is taken
+  // up front and in one step (nothing awaited between the check and the count, so a burst of
+  // registrations can't all pass), and given back if the registration is refused at the total.
   const key = clientKey(request);
   const { maxRequests, windowMs } = REGISTRATION_LIMITS.perAddress;
-  const limited = isTrustedAiAppAddress(clientIp(request)) ? null : rateLimiter.peek(`oauth-register:${key.key}`, limitFor(key, maxRequests), windowMs);
-  if (limited && limited.remaining < 1) {
-    return { status: 429, error: 'temporarily_unavailable', description: 'Too many registrations from this address. Try again later.', retryAfter: limited.retryAfter };
+  const unit = `oauth-register:${key.key}`;
+  const limited = !isTrustedAiAppAddress(clientIp(request));
+  if (limited) {
+    const taken = rateLimiter.check(unit, limitFor(key, maxRequests), windowMs);
+    if (!taken.allowed) {
+      return { status: 429, error: 'temporarily_unavailable', description: 'Too many registrations from this address. Try again later.', retryAfter: taken.retryAfter };
+    }
   }
   // The cap is approximate: registrations that arrive at the same moment are each counted before any is stored
   if ((await countRegisteredOAuthClients()) >= REGISTRATION_LIMITS.maxClients) {
+    if (limited) rateLimiter.refund(unit);
     return { status: 503, error: 'temporarily_unavailable', description: 'This server is not taking new app registrations right now.' };
   }
-  if (limited) rateLimiter.check(`oauth-register:${key.key}`, limitFor(key, maxRequests), windowMs);
   return null;
 }
 
-const LOOK_ALIKES: Readonly<Record<string, string>> = {
-  '0': 'o', '3': 'e', '4': 'a', '5': 's', '7': 't', '@': 'a', '$': 's', '|': 'l', '!': 'i',
-  // Cyrillic and Greek letters that look like Latin ones
-  'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'х': 'x', 'і': 'i', 'ѕ': 's', 'ј': 'j', 'ԁ': 'd', 'ο': 'o', 'α': 'a', 'ε': 'e', 'ι': 'i', 'ν': 'v', 'ρ': 'p', 'τ': 't',
-};
-
 /**
- * Whether a name imitates an app people trust (RESERVED_APP_NAMES): case, accents, spaces and
- * punctuation are ignored, common look-alike characters are read as the letter they resemble
- * (a 1 as either an l or an i), so "Cl4ude", "Chat GPT", "Open-AI" and "Сlaude" (Cyrillic С) all match.
- * Deliberately simple: it stops the obvious borrowing of a name, and the consent screen shows
- * where the app really sends the person.
+ * Whether this registration is Claude's own: from an address in an AI service's published range
+ * and with redirect addresses that are all claude.ai or claude.com callbacks. The route marks such
+ * an app verified once the provider has made it (markVerifiedClient); nothing in the request can
+ * say so itself. ChatGPT has no published range, so it is never verified this way.
  */
-export function imitatesKnownApp(name: string): boolean {
-  const folded = name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
-  const reads = (one: string) => Array.from(folded, (c) => (c === '1' ? one : (LOOK_ALIKES[c] ?? c))).join('').replace(/[^a-z]/g, '');
-  return [reads('l'), reads('i')].some((letters) => RESERVED_APP_NAMES.some((reserved) => letters.includes(reserved)));
-}
-
-/** The name an app gives itself is shown on the consent screen: bounded, trimmed, and without control or direction-changing characters */
-export function cleanAppName(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
-   
-  const cleaned = value.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim();
-  // Cut by characters, never through a surrogate pair
-  const cut = Array.from(cleaned).slice(0, REGISTRATION_LIMITS.maxNameLength).join('').trim();
-  return cut || undefined;
+export function isGenuineClaudeRegistration(request: Request, body: string): boolean {
+  if (!isTrustedAiAppAddress(clientIp(request))) return false;
+  try {
+    const uris = (JSON.parse(body) as { redirect_uris?: unknown }).redirect_uris;
+    return Array.isArray(uris) && uris.length > 0 && uris.every((u) => typeof u === 'string' && /^https:\/\/claude\.(ai|com)\/api\/mcp\/auth_callback$/.test(u));
+  } catch {
+    return false;
+  }
 }
 
 /** The registration text to pass on to the provider: as sent, with the app's name cleaned (checkRegistration has accepted it) */

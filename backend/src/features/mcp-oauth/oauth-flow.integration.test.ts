@@ -33,6 +33,7 @@ import { getOAuthProvider } from './oauth-provider';
 import * as aasRoute from '@/app/.well-known/oauth-authorization-server/route';
 import * as prmRoute from '@/app/.well-known/oauth-protected-resource/[[...path]]/route';
 import * as oidcRoute from '@/app/.well-known/openid-configuration/route';
+import * as passwordRoute from '@/app/api/users/[id]/change-password/route';
 import * as adminMcpRoute from '@/app/api/v1/admin/mcp/route';
 import * as oauthRoute from '@/app/oauth/[...path]/route';
 import * as consentPage from '@/app/oauth/interaction/[uid]/consent/page';
@@ -46,6 +47,7 @@ import { writeUserChanges } from '@/features/access/user-access.service';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
 import { rateLimiter } from '@/shared/api/rate-limit';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
+import { hashPassword } from '@/shared/utils/auth-utils';
 
 let testDb: AppTestDb;
 let session: { user: { id: string; email: string } } | null = null;
@@ -579,6 +581,23 @@ describe('the consent form', () => {
     expect(answer.kind).toBe('forbidden');
   });
 
+  it('refuses to show the consent step to a different Interakt user than the one the provider signed in (login_required)', async () => {
+    const c = await atConsent();
+    const other = await makeUser(ADMIN_ROLE_ID);
+    as(other);
+    const step = await beginInteraction(c.browser.request(`/oauth/interaction/${c.uid}`), c.uid, { userId: other.id, email: other.email });
+    expect(step.kind).toBe('redirect');
+    expect((await c.browser.oauth((step as { to: string }).to)).headers.get('location')).toContain('error=login_required');
+  });
+
+  it('refuses to show the consent step to a person deactivated since the sign-in (access_denied)', async () => {
+    const c = await atConsent();
+    await testDb.db.update(user).set({ isActive: false }).where(eq(user.id, c.admin.id));
+    const step = await beginInteraction(c.browser.request(`/oauth/interaction/${c.uid}`), c.uid, { userId: c.admin.id, email: c.admin.email });
+    expect(step.kind).toBe('redirect');
+    expect((await c.browser.oauth((step as { to: string }).to)).headers.get('location')).toContain('error=access_denied');
+  });
+
   it('refuses an Allow from a person deactivated between sign-in and consent: access_denied, no grant', async () => {
     const c = await atConsent();
     await testDb.db.update(user).set({ isActive: false }).where(eq(user.id, c.admin.id));
@@ -626,14 +645,66 @@ describe('the consent form', () => {
     expect(await consentPageText(c)).toContain('chatgpt.com/connector/oauth/abc123');
   });
 
-  it('refuses to register an app under a trusted app\'s name, with a callback to an attacker\'s own connector, and stores nothing', async () => {
+  /** Registers as an AI service would, from an address, and returns what the consent screen shows for it */
+  async function registeredAs(name: string | undefined, uris: string[], ip: string) {
     const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
-      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9' },
-      body: JSON.stringify({ client_name: 'ChatGPT', redirect_uris: ['https://chatgpt.com/connector/oauth/attacker'] }),
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': ip },
+      body: JSON.stringify({ ...(name ? { client_name: name } : {}), redirect_uris: uris, ...(name === 'Claude' ? { interakt_verified: true } : {}) }),
     }));
-    expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ error: 'invalid_client_metadata' });
-    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).toHaveLength(0);
+    return { res, client: ((await res.clone().json()) as { client_id?: string }).client_id };
+  }
+  const viewFor = async (client: string, redirectUri: string) => {
+    const c = await atConsent({ browser: new Browser(), clientId: client, admin: await makeUser(ADMIN_ROLE_ID), scope: 'mcp:admin', redirectUri });
+    return { view: (c.step as { view: { appName: string; verified: boolean; destination: string | null } }).view, text: await consentPageText(c) };
+  };
+  const CLAUDE = 'https://claude.ai/api/mcp/auth_callback';
+
+  it('accepts a claude.ai registration from Anthropic\'s range and shows it as verified, by the name it gave', async () => {
+    const { res, client } = await registeredAs('Claude', [CLAUDE], '160.79.104.9');
+    expect(res.status).toBe(201);
+    const { view, text } = await viewFor(client!, CLAUDE);
+    expect(view).toMatchObject({ appName: 'Claude', verified: true });
+    expect(text).not.toContain('Not verified');
+    // and in the connections list, once connected
+  });
+
+  it('accepts the same registration from any other address but shows it as an app that calls itself that, not verified, with where it signs in', async () => {
+    const { res, client } = await registeredAs('Claude', [CLAUDE], '198.51.100.9');
+    expect(res.status).toBe(201);
+    const { view, text } = await viewFor(client!, CLAUDE);
+    expect(view).toMatchObject({ appName: 'An app that calls itself \u201cClaude\u201d (not verified)', verified: false, destination: 'claude.ai/api/mcp/auth_callback' });
+    expect(text).toContain('Not verified');
+    expect(text).toContain('Signs in to:');
+    expect(text).toContain('Only continue if you started this from your own AI app just now.');
+  });
+
+  it('accepts a ChatGPT-named connector registration and shows it as not verified, with its destination (ChatGPT has no range to verify against)', async () => {
+    const callback = 'https://chatgpt.com/connector/oauth/theirs123';
+    const { res, client } = await registeredAs('ChatGPT', [callback], '160.79.104.9');
+    expect(res.status).toBe(201);
+    const { view, text } = await viewFor(client!, callback);
+    expect(view).toMatchObject({ appName: 'An app that calls itself \u201cChatGPT\u201d (not verified)', verified: false, destination: 'chatgpt.com/connector/oauth/theirs123' });
+    expect(text).toContain('chatgpt.com/connector/oauth/theirs123');
+  });
+
+  it('does not let an app mark itself verified: a verified marker in its own metadata changes nothing', async () => {
+    // "Claude" from an ordinary address, saying in its metadata that it is verified
+    const { res, client } = await registeredAs('Claude', [CLAUDE], '198.51.100.10');
+    expect(res.status).toBe(201);
+    expect((await viewFor(client!, CLAUDE)).view.verified).toBe(false);
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'VerifiedClient'))).toHaveLength(0);
+  });
+
+  it('names the apps in the connections list by the same rule: a claim for an imitation, the name itself for Claude\'s own registration', async () => {
+    const person = await makeUser(ADMIN_ROLE_ID);
+    const claimed = (await registeredAs('ChatGPT', ['https://chatgpt.com/connector/oauth/zzz'], '198.51.100.11')).client!;
+    const genuine = (await registeredAs('Claude', [CLAUDE], '160.79.104.9')).client!;
+    for (const [i, clientId] of [claimed, genuine].entries()) {
+      await new PostgresOAuthAdapter('Grant').upsert(`g-${i}`, { jti: `g-${i}`, accountId: person.id, clientId, iat: Math.floor(Date.now() / 1000) }, 3600);
+      await new PostgresOAuthAdapter('AccessToken').upsert(`t-${i}`.padEnd(43, '_'), { jti: `t-${i}`.padEnd(43, '_'), grantId: `g-${i}` }, 3600);
+    }
+    const byName = Object.fromEntries((await listConnections({ userId: person.id })).map((c) => [c.appName, c.verified]));
+    expect(byName).toEqual({ 'An app that calls itself \u201cChatGPT\u201d (not verified)': false, Claude: true });
   });
 
   it('states the shorter lifetime, not the 30-day one, for an app registered without the refresh_token grant', async () => {
@@ -1027,6 +1098,22 @@ describe('refresh tokens', () => {
 
 describe('disconnecting', () => {
   beforeEach(switchOn);
+
+  it('stops the app\'s tokens, access and refresh, when the person changes their password through the real route', async () => {
+    const person = await makeUser(ADMIN_ROLE_ID);
+    await testDb.db.update(user).set({ password: await hashPassword('Old-Passw0rd!') }).where(eq(user.id, person.id));
+    const { clientId, tokens } = await connect(person);
+    expect((await mcp(tokens.body.access_token, 'tools/list')).status).toBe(200);
+    as(person);
+    const changed = await passwordRoute.POST(new NextRequest(`${ORIGIN}/api/users/${person.id}/change-password`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ currentPassword: 'Old-Passw0rd!', newPassword: 'New-Passw0rd!x', confirmPassword: 'New-Passw0rd!x' }),
+    }), { params: Promise.resolve({ id: person.id }) });
+    expect(changed.status).toBe(200);
+    expect((await mcp(tokens.body.access_token, 'tools/list')).status).toBe(401);
+    expect((await token({ grant_type: 'refresh_token', refresh_token: tokens.body.refresh_token, client_id: clientId, resource: MCP })).status).toBe(400);
+    expect(await listConnections({ userId: person.id })).toEqual([]);
+  }, 30_000);
 
   it('stops the app at once: access token and refresh token both', async () => {
     const person = await makeUser(ADMIN_ROLE_ID);

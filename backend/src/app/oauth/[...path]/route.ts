@@ -8,9 +8,10 @@
  */
 
 import { runNodeHandler } from '@/features/mcp-oauth/node-bridge';
+import { markVerifiedClient } from '@/features/mcp-oauth/oauth-adapter';
 import { getOAuthProvider } from '@/features/mcp-oauth/oauth-provider';
 import { oauthRoute } from '@/features/mcp-oauth/oauth-route';
-import { checkRegistration, isRegistrationRequest, normalizeRegistration, readRegistrationBody, refusalResponse } from '@/features/mcp-oauth/register-guard';
+import { checkRegistration, isGenuineClaudeRegistration, isRegistrationRequest, normalizeRegistration, readRegistrationBody, refusalResponse } from '@/features/mcp-oauth/register-guard';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -21,7 +22,13 @@ async function handle(request: Request): Promise<Response> {
     const refusal = await checkRegistration(request, body);
     if (refusal) return refusalResponse(refusal); // a body over the cap (null) is refused here
     const provider = await getOAuthProvider();
-    return runNodeHandler(provider.callback(), new Request(request.url, { method: request.method, headers: request.headers, body: normalizeRegistration(body ?? '') }));
+    const answer = await runNodeHandler(provider.callback(), new Request(request.url, { method: request.method, headers: request.headers, body: normalizeRegistration(body ?? '') }));
+    // Claude's own registration is marked verified here, from what this guard checked: the app can't say so
+    if (answer.status === 201 && isGenuineClaudeRegistration(request, body ?? '')) {
+      const { client_id } = JSON.parse(await answer.clone().text()) as { client_id?: string };
+      if (client_id) await markVerifiedClient(client_id);
+    }
+    return answer;
   }
   const provider = await getOAuthProvider();
   return runNodeHandler(provider.callback(), request);

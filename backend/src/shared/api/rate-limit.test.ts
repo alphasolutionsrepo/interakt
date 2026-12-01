@@ -117,6 +117,23 @@ describe('rateLimiter.peek', () => {
   });
 });
 
+describe('rateLimiter.refund', () => {
+  beforeEach(() => rateLimiter.clear());
+
+  it('gives back one unit, never going below none, and ignores a key it does not hold', () => {
+    rateLimiter.check('r', 2, 60_000);
+    rateLimiter.check('r', 2, 60_000);
+    expect(rateLimiter.check('r', 2, 60_000).allowed).toBe(false);
+    rateLimiter.refund('r');
+    expect(rateLimiter.peek('r', 2, 60_000).remaining).toBe(1);
+    rateLimiter.refund('r');
+    rateLimiter.refund('r');
+    rateLimiter.refund('r');
+    expect(rateLimiter.peek('r', 2, 60_000).remaining).toBe(2);
+    expect(() => rateLimiter.refund('never-seen')).not.toThrow();
+  });
+});
+
 describe('rateLimiter.peek after the window', () => {
   afterEach(() => vi.useRealTimers());
 

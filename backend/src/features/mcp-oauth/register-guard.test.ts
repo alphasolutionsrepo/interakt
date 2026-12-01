@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { PostgresOAuthAdapter } from './oauth-adapter';
 import { REGISTRATION_LIMITS } from './oauth-config';
-import { checkRegistration, cleanAppName, isAllowedRedirectUri, isRegistrationRequest, imitatesKnownApp, isTrustedAiAppAddress, normalizeRegistration, readRegistrationBody } from './register-guard';
+import { checkRegistration, isAllowedRedirectUri, isGenuineClaudeRegistration, isRegistrationRequest, isTrustedAiAppAddress, normalizeRegistration, readRegistrationBody } from './register-guard';
 
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { SHARED_LIMIT_FACTOR } from '@/shared/api/client-ip';
@@ -162,24 +162,6 @@ describe('registration checks', () => {
   });
 });
 
-describe('names that borrow a trusted app\'s name', () => {
-  it.each(['Claude', 'claude', 'CLAUDE', 'Claude Code', 'My Claude helper', 'Cl4ude', 'C1aude', 'Cl@ude', 'Chat GPT', 'chat-gpt', 'Chat_GPT!', 'ChatGPT', 'ch@tgpt', 'Open AI', 'Open-AI', 'Op3nA1', 'openai.com', 'Anthropic', 'Anthr0pic', 'Interakt', 'Interakt Admin', 'Inter4kt', 'Сlaude', 'сhаtgрt', 'Cláudé', 'ＣＬＡＵＤＥ', 'c l a u d e'])('refuses %s', (name) => {
-    expect(imitatesKnownApp(name)).toBe(true);
-  });
-
-  it.each(['Cursor', 'My App', 'Chat helper', 'Open source notes', 'Clause', 'Claudia', 'Interact', 'Anthem', 'GPT tools', 'Open', 'Notes for Teams'])('lets %s through (not a look-alike)', (name) => {
-    expect(imitatesKnownApp(name)).toBe(false);
-  });
-
-  it('refuses such a name at registration (400 invalid_client_metadata), and accepts an ordinary one or none', async () => {
-    const named = (client_name: unknown) => JSON.stringify({ client_name, redirect_uris: ['http://localhost/callback'] });
-    expect(await checkRegistration(request(), named('Claude'))).toMatchObject({ status: 400, error: 'invalid_client_metadata' });
-    expect(await checkRegistration(request(), named('Ch@t GPT'))).toMatchObject({ status: 400, error: 'invalid_client_metadata' });
-    expect(await checkRegistration(request(), named('My notes app'))).toBeNull();
-    expect(await checkRegistration(request(), JSON.stringify({ redirect_uris: ['http://localhost/callback'] }))).toBeNull();
-  });
-});
-
 describe('the registration cap and the per-address allowance', () => {
   it('does not use up the address\'s allowance on registrations refused at the total', async () => {
     await testDb.db.insert(oauthRecords).values(Array.from({ length: REGISTRATION_LIMITS.maxClients }, (_, i) => ({ id: `cap${i}`, kind: 'Client', payload: { client_id: `cap${i}` } })));
@@ -210,30 +192,43 @@ describe('strings a registration can not store', () => {
   });
 });
 
-describe('the name an app gives itself', () => {
-  it('is cut by characters, never through a surrogate pair', () => {
-    const name = cleanAppName(`${'a'.repeat(REGISTRATION_LIMITS.maxNameLength - 1)}😀😀😀`)!;
-    expect(Array.from(name)).toHaveLength(REGISTRATION_LIMITS.maxNameLength);
-    expect(name.endsWith('😀')).toBe(true);
-    expect(name.isWellFormed()).toBe(true);
-  });
-
-  it.each(['\u061c', '\u200e', '\u200f', '\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069'])('has the direction-changing character U+%s removed', (mark) => {
-    const cleaned = cleanAppName(`Safe${mark}App`)!;
-    expect(cleaned).not.toContain(mark);
-    expect(cleaned.replace(/\s/g, '')).toBe('SafeApp');
-  });
-
-  it('is trimmed, stripped of control characters and line breaks, and cut to the limit', () => {
-    expect(cleanAppName('  My\u0000 app\n\u202e')).toBe('My app');
-    expect(cleanAppName('x'.repeat(REGISTRATION_LIMITS.maxNameLength + 50))).toHaveLength(REGISTRATION_LIMITS.maxNameLength);
-    expect(cleanAppName('   \n ')).toBeUndefined();
-    expect(cleanAppName(42)).toBeUndefined();
-  });
-
-  it('is cleaned in the registration passed on, and nothing else in it changes', () => {
+describe('the registration passed on to the provider', () => {
+  it('has the app name cleaned and nothing else changed', () => {
     const out = JSON.parse(normalizeRegistration(JSON.stringify({ client_name: ` ${'n'.repeat(500)}\n`, redirect_uris: ['http://localhost/callback'] })));
     expect(out.client_name).toHaveLength(REGISTRATION_LIMITS.maxNameLength);
     expect(out.redirect_uris).toEqual(['http://localhost/callback']);
+  });
+
+  it('accepts a name that imitates a trusted app (it is shown as a claim, not refused)', async () => {
+    const named = (client_name: unknown) => JSON.stringify({ client_name, redirect_uris: ['https://chatgpt.com/connector/oauth/abc'] });
+    expect(await checkRegistration(request(), named('ChatGPT'))).toBeNull();
+    expect(await checkRegistration(request(), JSON.stringify({ redirect_uris: ['http://localhost/callback'] }))).toBeNull();
+  });
+});
+
+describe('a registration that is Claude\'s own', () => {
+  const claude = (uris: string[]) => JSON.stringify({ client_name: 'Claude', redirect_uris: uris });
+  const from = (ip: string | null) => (ip ? request(ip) : new Request('http://localhost:3000/oauth/register', { method: 'POST' }));
+
+  it('is one from the published range with only claude.ai / claude.com callbacks', () => {
+    expect(isGenuineClaudeRegistration(from('160.79.104.9'), claude(['https://claude.ai/api/mcp/auth_callback']))).toBe(true);
+    expect(isGenuineClaudeRegistration(from('160.79.104.9'), claude(['https://claude.com/api/mcp/auth_callback', 'https://claude.ai/api/mcp/auth_callback']))).toBe(true);
+  });
+
+  it('is not one from any other address, an unreadable one, or with any other callback (a ChatGPT one, a loopback one) among them', () => {
+    expect(isGenuineClaudeRegistration(from('198.51.100.9'), claude(['https://claude.ai/api/mcp/auth_callback']))).toBe(false);
+    expect(isGenuineClaudeRegistration(from(null), claude(['https://claude.ai/api/mcp/auth_callback']))).toBe(false);
+    expect(isGenuineClaudeRegistration(from('160.79.104.9'), claude(['https://claude.ai/api/mcp/auth_callback', 'http://localhost/callback']))).toBe(false);
+    expect(isGenuineClaudeRegistration(from('160.79.104.9'), claude(['https://chatgpt.com/connector/oauth/abc']))).toBe(false);
+    expect(isGenuineClaudeRegistration(from('160.79.104.9'), 'not json')).toBe(false);
+  });
+});
+
+describe('the per-address allowance under a burst', () => {
+  it('lets exactly the allowance through when many registrations arrive at once from one address', async () => {
+    const ok = body(['http://localhost/callback']);
+    const answers = await Promise.all(Array.from({ length: 40 }, () => checkRegistration(request('198.51.100.80'), ok)));
+    expect(answers.filter((a) => a === null)).toHaveLength(REGISTRATION_LIMITS.perAddress.maxRequests);
+    expect(answers.filter((a) => a?.status === 429)).toHaveLength(40 - REGISTRATION_LIMITS.perAddress.maxRequests);
   });
 });

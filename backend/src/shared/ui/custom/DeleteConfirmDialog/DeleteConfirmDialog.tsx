@@ -1,7 +1,9 @@
 // src/shared/ui/custom/DeleteConfirmDialog/DeleteConfirmDialog.tsx
 'use client';
 
+import { Loader2 } from 'lucide-react';
 import * as React from 'react';
+
 import {
     AlertDialog,
     AlertDialogAction,
@@ -12,7 +14,6 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Loader2 } from 'lucide-react';
 
 // ============================================================================
 // TYPES
@@ -37,6 +38,8 @@ export interface DeleteConfirmDialogProps {
     confirmText?: string;
     /** Custom cancel button text */
     cancelText?: string;
+    /** Text on the confirm button while working (default "Deleting...") */
+    loadingText?: string;
 }
 
 // ============================================================================
@@ -53,6 +56,7 @@ export function DeleteConfirmDialog({
     isLoading = false,
     confirmText = 'Delete',
     cancelText = 'Cancel',
+    loadingText = 'Deleting...',
 }: DeleteConfirmDialogProps) {
     const [isDeleting, setIsDeleting] = React.useState(false);
 
@@ -96,7 +100,7 @@ export function DeleteConfirmDialog({
                         {isProcessing ? (
                             <>
                                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                                Deleting...
+                                {loadingText}
                             </>
                         ) : (
                             confirmText

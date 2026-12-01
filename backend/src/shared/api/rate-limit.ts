@@ -137,6 +137,12 @@ export const rateLimiter = {
     return { allowed: true, remaining: maxRequests - 1 };
   },
 
+  /** Gives back one unit taken by check (for a request that was refused further on and should not count) */
+  refund(identifier: string): void {
+    const entry = store.get(identifier);
+    if (entry && entry.count > 0) entry.count--;
+  },
+
   /** What a key has left in its window, without counting anything (use check to count) */
   peek(identifier: string, maxRequests: number, windowMs: number): { remaining: number; retryAfter?: number } {
     const entry = store.get(identifier);

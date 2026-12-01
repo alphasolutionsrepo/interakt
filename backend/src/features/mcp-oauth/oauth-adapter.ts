@@ -33,7 +33,7 @@ const notExpired = (): SQL => or(isNull(oauthRecords.expiresAt), gt(oauthRecords
 const text = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
 
 /** Kinds whose ids are references or configuration, not credentials (see the header) */
-const PLAIN_ID_KINDS: ReadonlySet<string> = new Set(['Grant', 'Client', 'ClientUse', 'SigningKeys']);
+const PLAIN_ID_KINDS: ReadonlySet<string> = new Set(['Grant', 'Client', 'ClientUse', 'VerifiedClient', 'SigningKeys']);
 /** Names the payload fields that held the record's own id, which are not stored */
 const ID_FIELDS = '__interakt_id_fields';
 
@@ -165,6 +165,22 @@ const grantInUse = (now: Date) => {
 /** A grant is given this long before it must have a token (the code, and the app's token call, come within a minute) */
 const GRANT_GRACE_MS = 24 * 3_600_000;
 
+const VERIFIED_CLIENT = 'VerifiedClient';
+
+/**
+ * Marks a registered app as verified: Claude's own registration (isGenuineClaudeRegistration).
+ * Only the registration route calls this, from what it checked itself, never from anything the
+ * app sent. The marker is a record of its own, so no client metadata can carry it.
+ */
+export async function markVerifiedClient(clientId: string): Promise<void> {
+  await new PostgresOAuthAdapter(VERIFIED_CLIENT).upsert(clientId, { clientId }, 0);
+}
+
+/** Whether a registered app was marked verified */
+export async function isVerifiedClient(clientId: string): Promise<boolean> {
+  return (await new PostgresOAuthAdapter(VERIFIED_CLIENT).find(clientId)) !== undefined;
+}
+
 /** Called when a person allows an app: it is kept for another `usedClientDays` after this */
 export async function markOAuthClientUsed(clientId: string): Promise<void> {
   await new PostgresOAuthAdapter(CLIENT_USE).upsert(clientId, { clientId }, REGISTRATION_LIMITS.usedClientDays * 86_400);
@@ -193,6 +209,11 @@ export async function deleteExpiredOAuthRecords(now = new Date()): Promise<numbe
       not(clientInUse(now)),
     ))
     .returning({ id: oauthRecords.id });
+  // Verified markers of apps that are gone
+  await db.delete(oauthRecords).where(and(
+    eq(oauthRecords.kind, VERIFIED_CLIENT),
+    sql`not exists (select 1 from ${oauthRecords} as c where c.kind = 'Client' and c.id = ${oauthRecords.id})`,
+  ));
   return expired.length + unused.length + idle.length;
 }
 

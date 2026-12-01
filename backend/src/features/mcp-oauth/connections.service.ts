@@ -11,8 +11,9 @@ import 'server-only';
 
 import { and, eq, inArray, max, sql } from 'drizzle-orm';
 
+import { displayAppName } from './app-name';
 import { grantHasLiveToken, PostgresOAuthAdapter } from './oauth-adapter';
-import { ALLOWED_METADATA_CLIENTS, ALLOWED_METADATA_CLIENT_IDS, NEUTRAL_APP_NAME } from './oauth-config';
+import { ALLOWED_METADATA_CLIENTS, ALLOWED_METADATA_CLIENT_IDS } from './oauth-config';
 
 import { db, type DbHandle } from '@/db/index';
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
@@ -40,6 +41,12 @@ type GrantPayload = { jti?: string; accountId?: string; clientId?: string; iat?:
 const live = sql`(${oauthRecords.expiresAt} is null or ${oauthRecords.expiresAt} > now())`;
 const iso = (seconds?: number) => (seconds ? new Date(seconds * 1000).toISOString() : null);
 
+async function verifiedClients(clientIds: string[]): Promise<Set<string>> {
+  if (clientIds.length === 0) return new Set();
+  const rows = await db.select({ id: oauthRecords.id }).from(oauthRecords).where(and(eq(oauthRecords.kind, 'VerifiedClient'), inArray(oauthRecords.id, clientIds)));
+  return new Set(rows.map((r) => r.id));
+}
+
 async function clientNames(clientIds: string[]): Promise<Map<string, string>> {
   const names = new Map<string, string>();
   if (clientIds.length === 0) return names;
@@ -60,8 +67,10 @@ export async function listConnections(filter: { userId?: string } = {}): Promise
   if (grants.length === 0) return [];
 
   const payloads = grants.map((g) => g.payload as GrantPayload);
-  const [names, people, active] = await Promise.all([
-    clientNames([...new Set(payloads.map((p) => p.clientId).filter((c): c is string => !!c))]),
+  const clients = [...new Set(payloads.map((p) => p.clientId).filter((c): c is string => !!c))];
+  const [names, verified, people, active] = await Promise.all([
+    clientNames(clients),
+    verifiedClients(clients),
     db.select({ id: user.id, email: user.email, firstName: user.firstName, lastName: user.lastName })
       .from(user).where(inArray(user.id, [...new Set(payloads.map((p) => p.accountId).filter((a): a is string => !!a))])),
     db.select({ grantId: oauthRecords.grantId, last: max(oauthRecords.createdAt) })
@@ -83,8 +92,8 @@ export async function listConnections(filter: { userId?: string } = {}): Promise
       userEmail: owner.email,
       userName: [owner.firstName, owner.lastName].filter(Boolean).join(' ') || null,
       // An app Interakt knows is named by the allow-list; one that registered itself by the name it gave
-      appName: ALLOWED_METADATA_CLIENTS[p.clientId] ?? names.get(p.clientId) ?? NEUTRAL_APP_NAME,
-      verified: ALLOWED_METADATA_CLIENT_IDS.has(p.clientId),
+      appName: ALLOWED_METADATA_CLIENTS[p.clientId] ?? displayAppName(names.get(p.clientId), verified.has(p.clientId)),
+      verified: ALLOWED_METADATA_CLIENT_IDS.has(p.clientId) || verified.has(p.clientId),
       scopes,
       connectedAt: iso(p.iat) ?? grant.createdAt.toISOString(),
       lastActiveAt: lastById.get(grant.id)?.toISOString() ?? null,

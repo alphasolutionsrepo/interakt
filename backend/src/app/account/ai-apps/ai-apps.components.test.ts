@@ -13,6 +13,8 @@ import { uiAccess } from '@/shared/test/ui-access-stub';
 
 vi.mock('@/shared/access/useAccess', async () => (await import('@/shared/test/ui-access-stub')).useAccessModule);
 const state = vi.hoisted(() => ({ query: {} as Record<string, unknown>, scope: '' }));
+const dialog = vi.hoisted(() => ({ props: {} as Record<string, unknown> }));
+vi.mock('@/shared/ui/custom/DeleteConfirmDialog', () => ({ DeleteConfirmDialog: (props: Record<string, unknown>) => ((dialog.props = props), null) }));
 vi.mock('./_lib/hooks/useConnections', () => ({
   useConnections: (scope: string) => ((state.scope = scope), state.query),
   useDisconnect: () => ({ mutate: () => {}, isPending: false }),
@@ -56,6 +58,15 @@ describe('ConnectionsList', () => {
     const all = render('all');
     expect(all).toContain('Signed in as');
     expect(all).toContain('Me Self (me@x.test)');
+  });
+});
+
+describe('the Disconnect dialog', () => {
+  it('says Disconnecting while working, not Deleting', () => {
+    uiAccess.hold();
+    state.query = { isLoading: false, isError: false, data: [row()] };
+    render('mine');
+    expect(dialog.props).toMatchObject({ confirmText: 'Disconnect', loadingText: 'Disconnecting...', title: 'Disconnect this app?' });
   });
 });
 
