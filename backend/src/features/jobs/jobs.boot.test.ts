@@ -68,3 +68,15 @@ describe('setDefaultScheduleOnce', () => {
     expect(fake.schedules.get('refresh-insights')).toBe('0 2 * * *');
   });
 });
+
+describe('jobs engine and process signals', () => {
+  it('registers no SIGTERM/SIGINT handler of its own (shutdown is owned by shared/setup/graceful-shutdown)', async () => {
+    const source = await import('node:fs').then(fs => fs.readFileSync(new URL('./jobs.boot.ts', import.meta.url), 'utf8'));
+    expect(source).not.toMatch(/process\.(on|once)\(/);
+  });
+
+  it('stopJobs does nothing when the engine is not running', async () => {
+    const { stopJobs } = await import('./jobs.boot');
+    await expect(stopJobs()).resolves.toBeUndefined();
+  });
+});

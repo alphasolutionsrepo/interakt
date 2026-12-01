@@ -14,6 +14,23 @@
 export async function register() {
   // Only run on the server
   if (process.env.NEXT_RUNTIME === 'nodejs') {
+    // One owner for SIGTERM/SIGINT: stop the jobs engine, drain analytics, shut down telemetry
+    // and close providers before the process exits (needs NEXT_MANUAL_SIG_HANDLE, set by the
+    // Docker image and `npm run start`). First, before anything else boots: with that variable
+    // Next.js leaves signals alone, so a stop during startup, or after a startup step throws,
+    // would otherwise wait for the hard kill. The steps load their modules when a signal comes.
+    const { installShutdownHandlers } = await import('@/shared/setup/graceful-shutdown');
+    const { shutdownSteps } = await import('@/shared/setup/shutdown-steps');
+    const installed = installShutdownHandlers(shutdownSteps);
+    // Only when Next.js owns the signal: a second register() finds the handler already installed
+    if (!installed && !process.env.NEXT_MANUAL_SIG_HANDLE) {
+      // Without it (`npm run dev`, a custom start command) Next.js owns the signal and exits at
+      // once; as before, the jobs engine is still asked to stop gracefully meanwhile
+      const stopJobsOnSignal = async () => (await import('@/features/jobs')).stopJobs(10_000);
+      process.once('SIGTERM', () => void stopJobsOnSignal());
+      process.once('SIGINT', () => void stopJobsOnSignal());
+    }
+
     // Dev-only: apply Drizzle migrations to both DBs before anything else
     // touches them. Production deploys are expected to run migrations
     // explicitly as a deploy step.
@@ -86,5 +103,6 @@ export async function register() {
     // ENABLE_JOBS. Runs in-process; safe across multiple replicas.
     const { startJobs } = await import('@/features/jobs');
     void startJobs();
+
   }
 }

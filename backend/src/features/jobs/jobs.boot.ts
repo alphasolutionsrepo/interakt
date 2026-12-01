@@ -25,11 +25,12 @@ const logger = createLogger('jobs');
 interface JobsGlobal {
   boss: PgBoss | null;
   startPromise: Promise<PgBoss | null> | null;
-  hooksRegistered: boolean;
+  /** Set once shutdown has begun: nothing may start an engine that no one would stop */
+  stopping?: boolean;
 }
 
 const globalRef = globalThis as typeof globalThis & { __interaktJobs?: JobsGlobal };
-globalRef.__interaktJobs ??= { boss: null, startPromise: null, hooksRegistered: false };
+globalRef.__interaktJobs ??= { boss: null, startPromise: null };
 const store = globalRef.__interaktJobs;
 
 /** True once the engine has successfully started. */
@@ -61,6 +62,10 @@ export function getBoss(): PgBoss {
 export async function ensureJobsStarted(): Promise<PgBoss | null> {
   if (store.boss) return store.boss;
   if (store.startPromise) return store.startPromise;
+  if (store.stopping) {
+    logger.info('Background jobs not started: the app is shutting down');
+    return null;
+  }
 
   if (process.env.ENABLE_JOBS === 'false') {
     logger.info('Background jobs disabled (ENABLE_JOBS=false)');
@@ -104,7 +109,6 @@ export async function ensureJobsStarted(): Promise<PgBoss | null> {
       queues: JOB_TYPES.map(t => t.queue),
     });
 
-    registerShutdownHooks(instance);
     return instance;
   });
 
@@ -151,17 +155,24 @@ export async function startJobs(): Promise<void> {
   await ensureJobsStarted();
 }
 
-function registerShutdownHooks(instance: PgBoss) {
-  if (store.hooksRegistered) return;
-  store.hooksRegistered = true;
-  const stop = async () => {
-    try {
-      await instance.stop({ graceful: true });
-      logger.info('Background jobs engine stopped');
-    } catch {
-      // best-effort on shutdown
-    }
-  };
-  process.once('SIGTERM', stop);
-  process.once('SIGINT', stop);
+/**
+ * Stop the jobs engine: it takes no new jobs, running ones get up to `timeoutMs` to finish, and its
+ * connections close. Called by the shutdown steps (shared/setup/shutdown-steps.ts), which own the
+ * SIGTERM/SIGINT handling. An engine still starting is waited for (within the same time) and then
+ * stopped; a no-op when the engine isn't running.
+ */
+export async function stopJobs(timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  store.stopping = true;
+  if (store.startPromise) {
+    let timer: NodeJS.Timeout | undefined;
+    const patience = new Promise<void>(resolve => (timer = setTimeout(resolve, timeoutMs)));
+    await Promise.race([store.startPromise.catch(() => null), patience]);
+    clearTimeout(timer);
+  }
+  const instance = store.boss;
+  if (!instance) return;
+  store.boss = null;
+  await instance.stop({ graceful: true, timeout: Math.max(deadline - Date.now(), 0) });
+  logger.info('Background jobs engine stopped');
 }

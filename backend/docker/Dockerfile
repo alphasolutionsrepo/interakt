@@ -3,7 +3,7 @@
 # Production image for the Interakt backend (Next.js 16).
 #
 # One image serves two roles in a deployment:
-#   • app container       → `npm run start`            (default CMD below)
+#   • app container       → `next start` run by node     (default CMD below)
 #   • migration init job  → `node scripts/db-migrate.js apply \
 #                            && node scripts/db-migrate-analytics.js apply`
 #     (override the command in your orchestrator; runs to completion, then exits)
@@ -99,4 +99,9 @@ RUN mkdir -p /app/.next/cache && chown -R nextjs:nodejs /app/.next/cache
 USER nextjs
 EXPOSE 3000
 
-CMD ["npm", "run", "start"]
+# Node itself is the container's main process, so `docker stop` / a deploy's SIGTERM reaches the
+# app's shutdown handler (src/shared/setup/graceful-shutdown.ts), which saves queued analytics and
+# stops the job queue before exiting. Through `npm run start` the signal stops at npm's shell.
+# NEXT_MANUAL_SIG_HANDLE leaves the signal to that handler instead of Next.js exiting at once.
+ENV NEXT_MANUAL_SIG_HANDLE=true
+CMD ["node", "node_modules/next/dist/bin/next", "start"]
