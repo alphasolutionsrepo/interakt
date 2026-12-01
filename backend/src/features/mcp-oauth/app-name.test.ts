@@ -6,7 +6,7 @@ import { cleanAppName, displayAppName, hasNonAsciiLetter, imitatesKnownApp } fro
 import { NEUTRAL_APP_NAME, REGISTRATION_LIMITS } from './oauth-config';
 
 describe('names that borrow a trusted app\'s name', () => {
-  it.each(['Claude', 'claude', 'CLAUDE', 'Claude Code', 'My Claude helper', 'Cl4ude', 'C1aude', 'Cl@ude', 'Chat GPT', 'chat-gpt', 'Chat_GPT!', 'ChatGPT', 'ch@tgpt', 'Open AI', 'Open-AI', 'Op3nA1', 'openai.com', 'Anthropic', 'Anthr0pic', 'Interakt', 'Interakt Admin', 'Inter4kt', 'Сlaude', 'сhаtgрt', 'Cláudé', 'ＣＬＡＵＤＥ', 'c l a u d e'])('reads %s as imitating a trusted app', (name) => {
+  it.each(['Claude', 'claude', 'CLAUDE', 'Claude Code', 'My Claude helper', 'Cl4ude', 'C1aude', 'Cl@ude', 'Chat GPT', 'chat-gpt', 'Chat_GPT!', 'ChatGPT', 'ch@tgpt', 'Open AI', 'Open-AI', 'Op3nA1', 'openai.com', 'Anthropic', 'Anthr0pic', 'Interakt', 'Interakt Admin', 'Inter4kt', 'CIaude', 'OpenAl', 'lnterakt', 'Anthroplc', 'Сlaude', 'сhаtgрt', 'Cláudé', 'ＣＬＡＵＤＥ', 'c l a u d e'])('reads %s as imitating a trusted app', (name) => {
     expect(imitatesKnownApp(name)).toBe(true);
   });
 

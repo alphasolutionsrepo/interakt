@@ -56,7 +56,7 @@ export const AREAS = [
   {
     id: 'ai-apps-admin',
     label: 'AI apps: admin access',
-    description: 'Lets people connect Claude, ChatGPT and other AI apps to Interakt as themselves, to see and set up indexes, experiences and data sources within their role. Each person manages their connections under Connected AI apps in their user menu; user managers see those of the people they manage on the Users page. Switching it off stops sign-in and the admin address but leaves the apps already connected listed and removable. Off until an Admin turns it on.',
+    description: 'Lets people connect Claude, ChatGPT and other AI apps to Interakt as themselves, to see indexes, experiences and data sources within their role. Each person manages their connections under Connected AI apps in their user menu; user managers see those of the people they manage on the Users page. Switching it off stops sign-in and the admin address but leaves the apps already connected listed and removable. Off until an Admin turns it on.',
     defaultOff: true,
   },
   {

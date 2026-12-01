@@ -17,14 +17,23 @@ const LOOK_ALIKES: Readonly<Record<string, string>> = {
 /**
  * Whether a name imitates an app people trust (RESERVED_APP_NAMES): case, accents, spaces and
  * punctuation are ignored, common look-alike characters are read as the letter they resemble
- * (a 1 as either an l or an i), so "Cl4ude", "Chat GPT", "Open-AI" and "Сlaude" (Cyrillic С) all match.
+ * (an l, an I and a 1 read as one letter), so "Cl4ude", "CIaude", "Chat GPT", "Open-AI" and "Сlaude" (Cyrillic С) all match.
  * It knows only the look-alikes in its table (hasNonAsciiLetter covers the rest, for display), and the
  * consent screen shows where the app really sends the person.
  */
 export function imitatesKnownApp(name: string): boolean {
+  const letters = lettersOf(name);
+  return RESERVED_APP_NAMES.some((reserved) => letters.includes(lettersOf(reserved)));
+}
+
+/**
+ * A name as the letters it reads as. An l, an I and a 1 look alike in many fonts ("CIaude" with a
+ * capital I, "OpenAl" with an l), so all of them read as one letter, in the name and in the reserved
+ * names alike.
+ */
+function lettersOf(name: string): string {
   const folded = name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
-  const reads = (one: string) => Array.from(folded, (c) => (c === '1' ? one : (LOOK_ALIKES[c] ?? c))).join('').replace(/[^a-z]/g, '');
-  return [reads('l'), reads('i')].some((letters) => RESERVED_APP_NAMES.some((reserved) => letters.includes(reserved)));
+  return Array.from(folded, (c) => LOOK_ALIKES[c] ?? c).join('').replace(/[^a-z1]/g, '').replace(/[il1]/g, 'l');
 }
 
 /** The name an app gives itself is shown on the consent screen: bounded, trimmed, and without control or direction-changing characters */
