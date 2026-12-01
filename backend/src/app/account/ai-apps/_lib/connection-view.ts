@@ -21,3 +21,14 @@ export const confirmText = (c: Pick<AiAppConnection, 'appName'>, own: boolean, o
   own
     ? `${c.appName} will no longer be able to use Interakt as you. You can connect it again later.`
     : `${c.appName} will no longer be able to use Interakt as ${owner}. They can connect it again later.`;
+
+/**
+ * What the Disconnect dialog's Confirm does: the request is awaited, so the dialog stays open (saying
+ * Disconnecting...) while it runs; the row is closed only once it succeeded, and a failure is passed
+ * on so the dialog stays open and shows why.
+ */
+export async function confirmDisconnect(grantId: string | undefined, disconnect: (grantId: string) => Promise<unknown>, close: () => void): Promise<void> {
+  if (!grantId) return;
+  await disconnect(grantId);
+  close();
+}

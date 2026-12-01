@@ -7,7 +7,7 @@ import { Bot, ShieldAlert } from 'lucide-react';
 import { useState } from 'react';
 
 import type { AiAppConnection, ConnectionScope } from '../_lib/api-client';
-import { confirmText, ownerLabel, scopeWords } from '../_lib/connection-view';
+import { confirmDisconnect, confirmText, ownerLabel, scopeWords } from '../_lib/connection-view';
 import { useConnections, useDisconnect } from '../_lib/hooks/useConnections';
 
 import { Badge } from '@/components/ui/badge';
@@ -77,7 +77,7 @@ export function ConnectionsList({ scope }: { scope: ConnectionScope }) {
                 <TableCell className="text-sm text-muted-foreground">{when(c.connectedAt)}</TableCell>
                 <TableCell className="text-sm text-muted-foreground">{when(c.lastActiveAt)}</TableCell>
                 <TableCell className="text-right">
-                  <Button variant="outline" size="sm" className="rounded-xl" onClick={() => setAsking(c)}>Disconnect</Button>
+                  <Button variant="outline" size="sm" className="rounded-xl" onClick={() => { disconnect.reset(); setAsking(c); }}>Disconnect</Button>
                 </TableCell>
               </TableRow>
             ))}
@@ -87,7 +87,9 @@ export function ConnectionsList({ scope }: { scope: ConnectionScope }) {
       <DeleteConfirmDialog
         open={asking !== null}
         onOpenChange={(open) => !open && setAsking(null)}
-        onConfirm={() => asking && disconnect.mutate(asking.id, { onSuccess: () => setAsking(null) })}
+        // The dialog waits for this: it stays open (showing Disconnecting...) while the request runs, and on a failure shows why
+        onConfirm={() => confirmDisconnect(asking?.id, disconnect.mutateAsync, () => setAsking(null))}
+        error={disconnect.isError ? errorText(disconnect.error, 'Could not disconnect the app') : undefined}
         title="Disconnect this app?"
         description={asking ? confirmText(asking, asking.userId === access?.userId, ownerLabel(asking)) : ''}
         confirmText="Disconnect"

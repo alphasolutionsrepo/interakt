@@ -12,6 +12,9 @@ import { markVerifiedClient } from '@/features/mcp-oauth/oauth-adapter';
 import { getOAuthProvider } from '@/features/mcp-oauth/oauth-provider';
 import { oauthRoute } from '@/features/mcp-oauth/oauth-route';
 import { checkRegistration, isGenuineClaudeRegistration, isRegistrationRequest, normalizeRegistration, readRegistrationBody, refusalResponse } from '@/features/mcp-oauth/register-guard';
+import { createLogger } from '@/shared/logger/logger';
+
+const logger = createLogger('mcp-oauth');
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -24,9 +27,14 @@ async function handle(request: Request): Promise<Response> {
     const provider = await getOAuthProvider();
     const answer = await runNodeHandler(provider.callback(), new Request(request.url, { method: request.method, headers: request.headers, body: normalizeRegistration(body ?? '') }));
     // Claude's own registration is marked verified here, from what this guard checked: the app can't say so
+    // Best effort: the app is already registered, so a failure here only leaves it shown as not verified
     if (answer.status === 201 && isGenuineClaudeRegistration(request, body ?? '')) {
-      const { client_id } = JSON.parse(await answer.clone().text()) as { client_id?: string };
-      if (client_id) await markVerifiedClient(client_id);
+      try {
+        const { client_id } = JSON.parse(await answer.clone().text()) as { client_id?: string };
+        if (client_id) await markVerifiedClient(client_id);
+      } catch (error) {
+        logger.error('Could not mark a registered app as verified; it is shown as not verified', error instanceof Error ? error : new Error(String(error)));
+      }
     }
     return answer;
   }

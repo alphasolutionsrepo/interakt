@@ -367,6 +367,41 @@ describe('registering an app', () => {
     expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).toHaveLength(0);
   });
 
+  it.each(['client_secret_basic', 'client_secret_post', 'private_key_jwt'])('refuses a registration asking for %s: public clients only, no secret is issued', async (method) => {
+    const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9' },
+      body: JSON.stringify({ client_name: 'App', redirect_uris: [REDIRECT], token_endpoint_auth_method: method }),
+    }));
+    expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: 'invalid_client_metadata' });
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).toHaveLength(0);
+  });
+
+  it('never stores a client secret: an app that asks for nothing gets none, and the discovery document offers only "none"', async () => {
+    const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9' }, body: JSON.stringify({ client_name: 'App', redirect_uris: [REDIRECT] }) }));
+    expect(res.status).toBe(201);
+    expect(await res.json()).not.toHaveProperty('client_secret');
+    expect(JSON.stringify(await testDb.db.select().from(oauthRecords))).not.toContain('client_secret"');
+    const doc = await (await aasRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`))).json();
+    expect(doc.token_endpoint_auth_methods_supported).toEqual(['none']);
+  });
+
+  it('answers a registration with the provider\'s 201 even when the verified marker can not be written (the app just shows as not verified)', async () => {
+    const original = PostgresOAuthAdapter.prototype.upsert;
+    vi.spyOn(PostgresOAuthAdapter.prototype, 'upsert').mockImplementation(async function (this: PostgresOAuthAdapter, ...args: Parameters<typeof original>) {
+      if ((this as unknown as { kind: string }).kind === 'VerifiedClient') throw new Error('database went away');
+      return original.apply(this, args);
+    });
+    const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '160.79.104.9' },
+      body: JSON.stringify({ client_name: 'Claude', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] }),
+    }));
+    vi.restoreAllMocks();
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { client_id?: string }).client_id).toBeTruthy();
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'VerifiedClient'))).toHaveLength(0);
+  });
+
   it('has no RP-initiated logout address (a registered app could name where it sends the browser)', async () => {
     const { body } = await register();
     for (const method of ['GET', 'POST'] as const) {
@@ -985,6 +1020,14 @@ describe('the admin MCP address', () => {
     }
   });
 
+  it('reads only Authorization: Bearer: a valid X-Access-Token without it is refused, and a bad one beside a good Bearer changes nothing', async () => {
+    const { tokens } = await connect(await makeUser(ADMIN_ROLE_ID));
+    const call = (headers: Record<string, string>) => adminMcpRoute.POST(new NextRequest(MCP, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) }));
+    expect((await call({ 'x-access-token': tokens.body.access_token })).status).toBe(401);
+    expect((await call({ authorization: `Bearer ${tokens.body.access_token}`, 'x-access-token': 'junk' })).status).toBe(200);
+    expect((await call({ authorization: 'Bearer junk', 'x-access-token': tokens.body.access_token })).status).toBe(401);
+  });
+
   it('refuses a token it does not know, with invalid_token', async () => {
     const res = await mcp('not-a-token', 'tools/list');
     expect(res.status).toBe(401);
@@ -1056,6 +1099,15 @@ describe('the admin MCP address', () => {
 
 describe('what is stored', () => {
   beforeEach(switchOn);
+
+  it('holds the interaction id in no stored row, though the provider keeps it in the address it returns to', async () => {
+    const { body } = await register();
+    as(await makeUser(ADMIN_ROLE_ID));
+    const res = await new Browser().oauth(authorizeUrl({ clientId: body.client_id! }, pkce().challenge, 's'));
+    const uid = new URL(res.headers.get('location')!, ORIGIN).pathname.split('/').pop()!;
+    expect(uid.length).toBeGreaterThan(20);
+    expect(JSON.stringify(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Interaction')))).not.toContain(uid);
+  });
 
   it('holds no access token, refresh token or code in the clear, anywhere in any row, after a full sign-in and a refresh', async () => {
     const { clientId, done, tokens } = await connect(await makeUser(ADMIN_ROLE_ID));

@@ -152,9 +152,13 @@ export function aiExperienceAccess(experience: {
 // REQUEST DETAILS
 // ============================================================================
 
-/** The access token from `X-Access-Token` or `Authorization: Bearer`; '' when there is none. */
-export function readAccessToken(request: Pick<NextRequest, 'headers'>): string {
-  const header = request.headers.get('x-access-token');
+/**
+ * The access token from `X-Access-Token` or `Authorization: Bearer`; '' when there is none.
+ * `bearerOnly` reads the Authorization header alone (the admin MCP address, where an OAuth bearer
+ * token is the only credential and a stray X-Access-Token must not stand in for it).
+ */
+export function readAccessToken(request: Pick<NextRequest, 'headers'>, options: { bearerOnly?: boolean } = {}): string {
+  const header = options.bearerOnly ? null : request.headers.get('x-access-token');
   if (header?.trim()) return header.trim();
   const authorization = request.headers.get('authorization') ?? '';
   return authorization.startsWith('Bearer ') ? authorization.slice(7).trim() : '';

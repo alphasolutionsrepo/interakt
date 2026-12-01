@@ -79,7 +79,7 @@ function noTokenChallenge(): Response {
 
 /** The caller, or the 401 / 403 response to send */
 export async function authenticateAdminMcp(request: Request): Promise<AdminAuthInfo | Response> {
-  const presented = readAccessToken(request);
+  const presented = readAccessToken(request, { bearerOnly: true });
   if (!presented) return noTokenChallenge();
   if (!OPAQUE_TOKEN_PATTERN.test(presented)) {
     return bearerAuthChallengeResponse(invalid('Unknown or expired token'), { requiredScopes: [ADMIN_SCOPE], resourceMetadataUrl: adminPrmUrl() });

@@ -38,6 +38,8 @@ export interface DeleteConfirmDialogProps {
     confirmText?: string;
     /** Custom cancel button text */
     cancelText?: string;
+    /** Shown in the dialog when the action failed (it stays open) */
+    error?: string;
     /** Text on the confirm button while working (default "Deleting...") */
     loadingText?: string;
 }
@@ -57,6 +59,7 @@ export function DeleteConfirmDialog({
     confirmText = 'Delete',
     cancelText = 'Cancel',
     loadingText = 'Deleting...',
+    error,
 }: DeleteConfirmDialogProps) {
     const [isDeleting, setIsDeleting] = React.useState(false);
 
@@ -88,6 +91,7 @@ export function DeleteConfirmDialog({
                         {description || defaultDescription}
                     </AlertDialogDescription>
                 </AlertDialogHeader>
+                {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
                 <AlertDialogFooter>
                     <AlertDialogCancel disabled={isProcessing}>
                         {cancelText}

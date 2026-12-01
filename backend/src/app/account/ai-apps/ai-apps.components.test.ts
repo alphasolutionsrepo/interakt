@@ -7,17 +7,18 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ConnectionsList } from './_components/ConnectionsList';
+import { confirmDisconnect } from './_lib/connection-view';
 import ConnectedAiAppsPage from './page';
 
 import { uiAccess } from '@/shared/test/ui-access-stub';
 
 vi.mock('@/shared/access/useAccess', async () => (await import('@/shared/test/ui-access-stub')).useAccessModule);
-const state = vi.hoisted(() => ({ query: {} as Record<string, unknown>, scope: '' }));
+const state = vi.hoisted(() => ({ query: {} as Record<string, unknown>, scope: '', disconnect: { mutateAsync: (async () => {}) as (id: string) => Promise<void>, isPending: false, isError: false, error: null as unknown, reset: () => {} } }));
 const dialog = vi.hoisted(() => ({ props: {} as Record<string, unknown> }));
 vi.mock('@/shared/ui/custom/DeleteConfirmDialog', () => ({ DeleteConfirmDialog: (props: Record<string, unknown>) => ((dialog.props = props), null) }));
 vi.mock('./_lib/hooks/useConnections', () => ({
   useConnections: (scope: string) => ((state.scope = scope), state.query),
-  useDisconnect: () => ({ mutate: () => {}, isPending: false }),
+  useDisconnect: () => state.disconnect,
 }));
 
 const row = (over: Record<string, unknown> = {}) => ({
@@ -58,6 +59,57 @@ describe('ConnectionsList', () => {
     const all = render('all');
     expect(all).toContain('Signed in as');
     expect(all).toContain('Me Self (me@x.test)');
+  });
+});
+
+describe('confirming a disconnect', () => {
+  it('closes only after the request succeeded, so the dialog stays open while it runs', async () => {
+    const order: string[] = [];
+    let finish!: () => void;
+    const request = new Promise<void>((resolve) => { finish = resolve; });
+    const done = confirmDisconnect('g1', async () => { order.push('started'); await request; order.push('finished'); }, () => order.push('closed'));
+    await Promise.resolve();
+    expect(order).toEqual(['started']);
+    finish();
+    await done;
+    expect(order).toEqual(['started', 'finished', 'closed']);
+  });
+
+  it('leaves the dialog open, and passes the failure on to it, when the request fails', async () => {
+    const close = vi.fn();
+    await expect(confirmDisconnect('g1', async () => { throw new Error('nope'); }, close)).rejects.toThrow('nope');
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('does nothing with no row chosen', async () => {
+    const request = vi.fn();
+    await confirmDisconnect(undefined, request, () => {});
+    expect(request).not.toHaveBeenCalled();
+  });
+});
+
+describe('the Disconnect dialog, which waits for the request', () => {
+  beforeEach(() => {
+    uiAccess.hold();
+    state.query = { isLoading: false, isError: false, data: [row()] };
+    state.disconnect = { mutateAsync: async () => {}, isPending: false, isError: false, error: null, reset: () => {} };
+  });
+
+  it('keeps the dialog showing Disconnecting... while the request runs', () => {
+    state.disconnect = { ...state.disconnect, isPending: true };
+    render('mine');
+    expect(dialog.props).toMatchObject({ isLoading: true, loadingText: 'Disconnecting...' });
+  });
+
+  it('shows why in the dialog when the disconnect failed', () => {
+    state.disconnect = { ...state.disconnect, isError: true, error: new Error('Could not reach the server') };
+    render('mine');
+    expect(dialog.props.error).toBe('Could not reach the server');
+  });
+
+  it('shows no error when it has not failed', () => {
+    render('mine');
+    expect(dialog.props.error).toBeUndefined();
   });
 });
 

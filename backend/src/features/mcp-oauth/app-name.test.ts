@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { cleanAppName, displayAppName, imitatesKnownApp } from './app-name';
+import { cleanAppName, displayAppName, hasNonAsciiLetter, imitatesKnownApp } from './app-name';
 import { NEUTRAL_APP_NAME, REGISTRATION_LIMITS } from './oauth-config';
 
 describe('names that borrow a trusted app\'s name', () => {
@@ -34,6 +34,25 @@ describe('the name an app gives itself', () => {
     expect(cleanAppName('x'.repeat(REGISTRATION_LIMITS.maxNameLength + 50))).toHaveLength(REGISTRATION_LIMITS.maxNameLength);
     expect(cleanAppName('   \n ')).toBeUndefined();
     expect(cleanAppName(42)).toBeUndefined();
+  });
+});
+
+describe('names with letters outside ASCII', () => {
+  it.each(['Claudı', 'Мy app', 'Notes к', 'Tо do', 'һelper', 'ɡpt tools', 'Αpp'])('shows %s as a claim, though it may match no table entry', (name) => {
+    expect(hasNonAsciiLetter(name)).toBe(true);
+    expect(displayAppName(name, false)).toBe(`An app that calls itself \u201c${name}\u201d (not verified)`);
+  });
+
+  it.each(['My app', 'Café notes', 'Naïve app', 'App 😀'])('does not take %s for one (accents come off first; an emoji is not a letter)', (name) => {
+    expect(hasNonAsciiLetter(name)).toBe(false);
+  });
+
+  it('takes a name in another script for one', () => {
+    expect(hasNonAsciiLetter('日本')).toBe(true);
+  });
+
+  it('shows a verified app with such a name as it is', () => {
+    expect(displayAppName('Claudı', true)).toBe('Claudı');
   });
 });
 

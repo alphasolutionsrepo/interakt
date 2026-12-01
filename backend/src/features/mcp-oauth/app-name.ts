@@ -18,8 +18,8 @@ const LOOK_ALIKES: Readonly<Record<string, string>> = {
  * Whether a name imitates an app people trust (RESERVED_APP_NAMES): case, accents, spaces and
  * punctuation are ignored, common look-alike characters are read as the letter they resemble
  * (a 1 as either an l or an i), so "Cl4ude", "Chat GPT", "Open-AI" and "Сlaude" (Cyrillic С) all match.
- * Deliberately simple: it stops the obvious borrowing of a name, and the consent screen shows
- * where the app really sends the person.
+ * It knows only the look-alikes in its table (hasNonAsciiLetter covers the rest, for display), and the
+ * consent screen shows where the app really sends the person.
  */
 export function imitatesKnownApp(name: string): boolean {
   const folded = name.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
@@ -38,12 +38,21 @@ export function cleanAppName(value: unknown): string | undefined {
 }
 
 /**
+ * Whether a name holds a letter outside plain ASCII once accents are taken off. The table in
+ * imitatesKnownApp knows only the look-alikes it lists; any other letter from another alphabet
+ * (a dotless i, a Cyrillic or Greek letter) could be one too, so such a name is shown as a claim.
+ */
+export function hasNonAsciiLetter(name: string): boolean {
+  return Array.from(name.normalize('NFKD').replace(/\p{M}/gu, '')).some((c) => c.codePointAt(0)! > 127 && /\p{L}/u.test(c));
+}
+
+/**
  * What to call an app on the consent screen and in the connections list. A verified app, and a
- * name that does not imitate a trusted one, are shown as they are; an imitation is shown as the
- * claim it is; no name at all is a neutral label.
+ * name that is plain ASCII text and does not imitate a trusted one, are shown as they are; an imitation
+ * (by the look-alike table) or a name with a letter outside ASCII is shown as the claim it is; no name at all is a neutral label.
  */
 export function displayAppName(name: string | undefined | null, verified: boolean): string {
   if (!name) return NEUTRAL_APP_NAME;
-  if (verified || !imitatesKnownApp(name)) return name;
+  if (verified || !(imitatesKnownApp(name) || hasNonAsciiLetter(name))) return name;
   return `An app that calls itself \u201c${name}\u201d (not verified)`;
 }

@@ -97,7 +97,15 @@ export async function checkRegistration(request: Request, body: string | null): 
   }
   const unstorable = findUnstorableString(metadata);
   if (unstorable) return { status: 400, error: 'invalid_client_metadata', description: 'The registration holds a character that can not be stored (a NUL, or half of a surrogate pair).' };
-  const refused = REFUSED_METADATA.find((field) => typeof metadata === 'object' && metadata !== null && field in metadata);
+  // Public clients only: a secret would be kept in the database, and PKCE already protects the code
+  const method = typeof metadata === 'object' && metadata !== null ? metadata.token_endpoint_auth_method : undefined;
+  if (method !== undefined && method !== 'none') {
+    return { status: 400, error: 'invalid_client_metadata', description: 'Only token_endpoint_auth_method "none" is accepted: apps sign in as public clients with PKCE, and no client secret is issued.' };
+  }
+  // Signing and encryption algorithm settings (id_token_signed_response_alg and the like) can make the
+  // provider issue a client secret too (an HMAC algorithm needs one), and nothing here uses them
+  const refused = REFUSED_METADATA.find((field) => typeof metadata === 'object' && metadata !== null && field in metadata)
+    ?? (typeof metadata === 'object' && metadata !== null ? Object.keys(metadata).find((key) => /_(alg|enc)$/.test(key)) : undefined);
   if (refused) return { status: 400, error: 'invalid_client_metadata', description: `${refused} is not accepted.` };
   const uris = metadata?.redirect_uris;
   if (!Array.isArray(uris) || uris.length === 0 || uris.length > REGISTRATION_LIMITS.maxRedirectUris) {
@@ -116,16 +124,24 @@ export async function checkRegistration(request: Request, body: string | null): 
   const key = clientKey(request);
   const { maxRequests, windowMs } = REGISTRATION_LIMITS.perAddress;
   const unit = `oauth-register:${key.key}`;
-  const limited = !isTrustedAiAppAddress(clientIp(request));
-  if (limited) {
-    const taken = rateLimiter.check(unit, limitFor(key, maxRequests), windowMs);
-    if (!taken.allowed) {
-      return { status: 429, error: 'temporarily_unavailable', description: 'Too many registrations from this address. Try again later.', retryAfter: taken.retryAfter };
+  let taken: { windowStart: number } | null = null;
+  if (!isTrustedAiAppAddress(clientIp(request))) {
+    const used = rateLimiter.check(unit, limitFor(key, maxRequests), windowMs);
+    if (!used.allowed) {
+      return { status: 429, error: 'temporarily_unavailable', description: 'Too many registrations from this address. Try again later.', retryAfter: used.retryAfter };
     }
+    taken = used;
   }
   // The cap is approximate: registrations that arrive at the same moment are each counted before any is stored
-  if ((await countRegisteredOAuthClients()) >= REGISTRATION_LIMITS.maxClients) {
-    if (limited) rateLimiter.refund(unit);
+  let full: boolean;
+  try {
+    full = (await countRegisteredOAuthClients()) >= REGISTRATION_LIMITS.maxClients;
+  } catch (error) {
+    if (taken) rateLimiter.refund(unit, taken.windowStart);
+    throw error;
+  }
+  if (full) {
+    if (taken) rateLimiter.refund(unit, taken.windowStart);
     return { status: 503, error: 'temporarily_unavailable', description: 'This server is not taking new app registrations right now.' };
   }
   return null;
@@ -147,9 +163,12 @@ export function isGenuineClaudeRegistration(request: Request, body: string): boo
   }
 }
 
-/** The registration text to pass on to the provider: as sent, with the app's name cleaned (checkRegistration has accepted it) */
+/** The registration text to pass on to the provider: as sent, with the app's name cleaned and the auth method set to none (checkRegistration has accepted it) */
 export function normalizeRegistration(body: string): string {
   const metadata = JSON.parse(body) as Record<string, unknown>;
+  // Public clients only (checked by checkRegistration): said outright, because the provider issues a
+  // client secret to a registration that doesn't say it needs none
+  metadata.token_endpoint_auth_method = 'none';
   if ('client_name' in metadata) metadata.client_name = cleanAppName(metadata.client_name);
   return JSON.stringify(metadata);
 }

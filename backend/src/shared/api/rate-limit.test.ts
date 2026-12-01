@@ -14,10 +14,10 @@ describe('rateLimiter', () => {
   afterEach(() => vi.useRealTimers());
 
   it('allows up to the limit in a window, then gives the seconds until it frees up', () => {
-    expect(rateLimiter.check('k', 2, 60_000)).toEqual({ allowed: true, remaining: 1 });
-    expect(rateLimiter.check('k', 2, 60_000)).toEqual({ allowed: true, remaining: 0 });
+    expect(rateLimiter.check('k', 2, 60_000)).toMatchObject({ allowed: true, remaining: 1 });
+    expect(rateLimiter.check('k', 2, 60_000)).toMatchObject({ allowed: true, remaining: 0 });
     vi.advanceTimersByTime(15_000);
-    expect(rateLimiter.check('k', 2, 60_000)).toEqual({ allowed: false, retryAfter: 45, remaining: 0 });
+    expect(rateLimiter.check('k', 2, 60_000)).toMatchObject({ allowed: false, retryAfter: 45, remaining: 0 });
     vi.advanceTimersByTime(45_000);
     expect(rateLimiter.check('k', 2, 60_000).allowed).toBe(true);
   });
@@ -119,18 +119,26 @@ describe('rateLimiter.peek', () => {
 
 describe('rateLimiter.refund', () => {
   beforeEach(() => rateLimiter.clear());
+  afterEach(() => vi.useRealTimers());
 
-  it('gives back one unit, never going below none, and ignores a key it does not hold', () => {
+  it('gives back one unit into the window it was taken from, never going below none, and ignores a key it does not hold', () => {
     rateLimiter.check('r', 2, 60_000);
-    rateLimiter.check('r', 2, 60_000);
+    const { windowStart } = rateLimiter.check('r', 2, 60_000);
     expect(rateLimiter.check('r', 2, 60_000).allowed).toBe(false);
-    rateLimiter.refund('r');
+    rateLimiter.refund('r', windowStart);
     expect(rateLimiter.peek('r', 2, 60_000).remaining).toBe(1);
-    rateLimiter.refund('r');
-    rateLimiter.refund('r');
-    rateLimiter.refund('r');
+    for (let i = 0; i < 4; i++) rateLimiter.refund('r', windowStart);
     expect(rateLimiter.peek('r', 2, 60_000).remaining).toBe(2);
-    expect(() => rateLimiter.refund('never-seen')).not.toThrow();
+    expect(() => rateLimiter.refund('never-seen', 0)).not.toThrow();
+  });
+
+  it('does not take a unit from a newer window: a refund for a window that has ended changes nothing', () => {
+    vi.useFakeTimers();
+    const { windowStart } = rateLimiter.check('w', 5, 1000);
+    vi.advanceTimersByTime(1500);
+    rateLimiter.check('w', 5, 1000); // the new window, one unit used
+    rateLimiter.refund('w', windowStart);
+    expect(rateLimiter.peek('w', 5, 1000).remaining).toBe(4);
   });
 });
 

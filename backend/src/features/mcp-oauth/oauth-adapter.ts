@@ -34,22 +34,26 @@ const text = (value: unknown): string | null => (typeof value === 'string' && va
 
 /** Kinds whose ids are references or configuration, not credentials (see the header) */
 const PLAIN_ID_KINDS: ReadonlySet<string> = new Set(['Grant', 'Client', 'ClientUse', 'VerifiedClient', 'SigningKeys']);
-/** Names the payload fields that held the record's own id, which are not stored */
-const ID_FIELDS = '__interakt_id_fields';
+/** Stands for the record's own id inside a stored payload (see withoutOwnId) */
+const OWN_ID = '__interakt_own_id__';
+const escaped = (text: string): string => JSON.stringify(text).slice(1, -1);
 
 /** The stored id of a credential record: the SHA-256 of the provider's id */
 export const hashOAuthId = (id: string): string => createHash('sha256').update(id).digest('base64url');
 
-/** The payload as stored: without any field that holds the record's own id */
+/**
+ * The payload as stored: wherever the record's own id appears in it (its jti, an interaction's uid,
+ * the address an interaction will return to) it is replaced by a stand-in, so the stored row never
+ * holds the id, and find() puts it back.
+ */
 function withoutOwnId(payload: AdapterPayload, id: string): Record<string, unknown> {
-  const fields = Object.keys(payload).filter((k) => payload[k] === id);
-  return { ...Object.fromEntries(Object.entries(payload).filter(([k]) => !fields.includes(k))), [ID_FIELDS]: fields };
+  if (!id) return payload as Record<string, unknown>;
+  return JSON.parse(JSON.stringify(payload).replaceAll(escaped(id), OWN_ID)) as Record<string, unknown>;
 }
 
 /** The payload as the provider gave it: the record's own id put back when it is known (find by id) */
 function toPayload(row: { payload: Record<string, unknown>; consumedAt: Date | null }, id?: string): AdapterPayload {
-  const { [ID_FIELDS]: fields, ...rest } = row.payload;
-  const payload = { ...rest, ...(id !== undefined && Array.isArray(fields) ? Object.fromEntries((fields as string[]).map((f) => [f, id])) : {}) } as AdapterPayload;
+  const payload = (!id ? row.payload : JSON.parse(JSON.stringify(row.payload).replaceAll(OWN_ID, escaped(id)))) as AdapterPayload;
   return row.consumedAt ? { ...payload, consumed: Math.floor(row.consumedAt.getTime() / 1000) } : payload;
 }
 

@@ -2,7 +2,14 @@
 
 /** Pure (no server imports): the session middleware, which runs before anything else, reads it. */
 
-/** The /.well-known documents and the /oauth endpoints, which need no session; /oauth/interaction/* does (it is a page) */
+/**
+ * Matched as written, in lower case: Next's router is case-sensitive too, so /OAUTH/token is not a
+ * route there (404, or the login page for someone without a session, as for any unknown page) and
+ * never reaches the authorization server, whose own router would read it as /oauth/token. The
+ * exemption therefore needs no case folding. (Inside the routes, where the provider does see the
+ * path, providerRouteKey decides what the registration guard applies to.)
+ *
+ * The /.well-known documents and the /oauth endpoints, which need no session; /oauth/interaction/* does (it is a page) */
 export function isAiAppSignInPath(pathname: string): boolean {
   if (pathname.startsWith('/.well-known/')) return true;
   return (pathname === '/oauth' || pathname.startsWith('/oauth/')) && !pathname.startsWith('/oauth/interaction/');

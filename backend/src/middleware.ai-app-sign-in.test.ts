@@ -47,6 +47,9 @@ describe('middleware and sign-in for AI apps', () => {
     expect((run('/api/ai-app-connections') as Response).status).toBe(401);
     expect(redirectsToLogin(run('/oauthx/authorize'))).toBe(true);
     expect(redirectsToLogin(run('/.wellknown/x'))).toBe(true);
+    // A different case of the prefix is no exemption (and no route in Next): it is just another page without a session
+    expect(redirectsToLogin(run('/OAUTH/token'))).toBe(true);
+    expect(redirectsToLogin(run('/Oauth/register'))).toBe(true);
   });
 
   it('classifies paths the same way on its own', () => {
@@ -54,5 +57,7 @@ describe('middleware and sign-in for AI apps', () => {
     expect(isAiAppSignInPath('/oauth/interaction/x')).toBe(false);
     expect(isAiAppSignInPath('/oauth/interactionx')).toBe(true);
     expect(isAiAppSignInPath('/oauthish')).toBe(false);
+    // Next's router is case-sensitive, so these are not routes at all; they get no exemption
+    for (const path of ['/OAUTH/token', '/Oauth/register', '/.WELL-KNOWN/oauth-authorization-server']) expect(isAiAppSignInPath(path), path).toBe(false);
   });
 });

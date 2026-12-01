@@ -80,7 +80,8 @@ export function oauthConfiguration(jwks: Configuration['jwks'], keys: string[], 
     routes: ROUTES,
     pkce: { required: () => true },
     responseTypes: ['code'],
-    clientAuthMethods: ['none', 'client_secret_basic', 'client_secret_post'],
+    // Public clients only (PKCE protects the code): no client secret is ever issued, so none is stored
+    clientAuthMethods: ['none'],
     clientDefaults: {
       // native: a loopback redirect (http://localhost/callback) matches any port
       application_type: 'native',

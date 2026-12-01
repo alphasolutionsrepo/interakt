@@ -5,7 +5,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { countRegisteredOAuthClients, deleteExpiredOAuthRecords, hashOAuthId, markOAuthClientUsed, PostgresOAuthAdapter } from './oauth-adapter';
+import { countRegisteredOAuthClients, deleteExpiredOAuthRecords, hashOAuthId, isVerifiedClient, markOAuthClientUsed, markVerifiedClient, PostgresOAuthAdapter } from './oauth-adapter';
 import { REGISTRATION_LIMITS } from './oauth-config';
 
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
@@ -151,6 +151,13 @@ describe('PostgresOAuthAdapter', () => {
     expect(await tokens().find(raw)).toBeUndefined();
   });
 
+  it('does not keep the id inside the payload either: the address an interaction returns to is stored without it', async () => {
+    const uid = 'interaction-id-123';
+    await new PostgresOAuthAdapter('Interaction').upsert(uid, { uid, jti: uid, returnTo: `http://localhost:3000/oauth/authorize/${uid}`, params: { state: 's' } }, 60);
+    expect(JSON.stringify(await testDb.db.select().from(oauthRecords))).not.toContain(uid);
+    expect(await new PostgresOAuthAdapter('Interaction').find(uid)).toMatchObject({ uid, jti: uid, returnTo: `http://localhost:3000/oauth/authorize/${uid}`, params: { state: 's' } });
+  });
+
   it('keeps the ids of grants, registered apps and keys as they are (references, not credentials)', async () => {
     await new PostgresOAuthAdapter('Grant').upsert('grant-1', { jti: 'grant-1', accountId: 'u' }, 60);
     await new PostgresOAuthAdapter('Client').upsert('client-1', { client_id: 'client-1' }, 0);
@@ -184,5 +191,15 @@ describe('PostgresOAuthAdapter', () => {
     await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 60_000), createdAt: new Date(Date.now() - 3 * 86_400_000) }).where(eq(oauthRecords.id, hashOAuthId('just-lapsed')));
     await deleteExpiredOAuthRecords();
     expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.id, 'in-use'))).toHaveLength(0);
+  });
+
+  it('removes the verified marker of an app that is gone, and keeps the marker of one that is still registered', async () => {
+    await new PostgresOAuthAdapter('Client').upsert('here', { client_id: 'here' }, 0);
+    await markVerifiedClient('here');
+    await markVerifiedClient('gone');
+    await deleteExpiredOAuthRecords();
+    expect((await testDb.db.select({ id: oauthRecords.id }).from(oauthRecords).where(eq(oauthRecords.kind, 'VerifiedClient'))).map((r) => r.id)).toEqual(['here']);
+    expect(await isVerifiedClient('here')).toBe(true);
+    expect(await isVerifiedClient('gone')).toBe(false);
   });
 });

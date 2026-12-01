@@ -199,6 +199,17 @@ describe('the registration passed on to the provider', () => {
     expect(out.redirect_uris).toEqual(['http://localhost/callback']);
   });
 
+  it('says token_endpoint_auth_method none outright, so the provider issues no client secret', () => {
+    expect(JSON.parse(normalizeRegistration(JSON.stringify({ redirect_uris: ['http://localhost/callback'] }))).token_endpoint_auth_method).toBe('none');
+  });
+
+  it('refuses any other token_endpoint_auth_method, and algorithm settings that can make the provider issue a secret', async () => {
+    for (const extra of [{ token_endpoint_auth_method: 'client_secret_basic' }, { token_endpoint_auth_method: 'client_secret_post' }, { id_token_signed_response_alg: 'HS256' }, { userinfo_encrypted_response_alg: 'A128KW' }, { request_object_signing_alg: 'HS256' }, { token_endpoint_auth_signing_alg: 'HS256' }]) {
+      expect(await checkRegistration(request(), JSON.stringify({ client_name: 'App', redirect_uris: ['http://localhost/callback'], ...extra })), JSON.stringify(extra)).toMatchObject({ status: 400, error: 'invalid_client_metadata' });
+    }
+    expect(await checkRegistration(request(), JSON.stringify({ client_name: 'App', redirect_uris: ['http://localhost/callback'], token_endpoint_auth_method: 'none' }))).toBeNull();
+  });
+
   it('accepts a name that imitates a trusted app (it is shown as a claim, not refused)', async () => {
     const named = (client_name: unknown) => JSON.stringify({ client_name, redirect_uris: ['https://chatgpt.com/connector/oauth/abc'] });
     expect(await checkRegistration(request(), named('ChatGPT'))).toBeNull();
@@ -221,6 +232,17 @@ describe('a registration that is Claude\'s own', () => {
     expect(isGenuineClaudeRegistration(from('160.79.104.9'), claude(['https://claude.ai/api/mcp/auth_callback', 'http://localhost/callback']))).toBe(false);
     expect(isGenuineClaudeRegistration(from('160.79.104.9'), claude(['https://chatgpt.com/connector/oauth/abc']))).toBe(false);
     expect(isGenuineClaudeRegistration(from('160.79.104.9'), 'not json')).toBe(false);
+  });
+});
+
+describe('a registration whose total check fails', () => {
+  it('gives the address its unit back and passes the failure on', async () => {
+    const ok = body(['http://localhost/callback']);
+    const failing = vi.spyOn(testDb.db, 'select').mockImplementation(() => { throw new Error('database went away'); });
+    await expect(checkRegistration(request('198.51.100.90'), ok)).rejects.toThrow('database went away');
+    failing.mockRestore();
+    for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests; i++) expect(await checkRegistration(request('198.51.100.90'), ok)).toBeNull();
+    expect(await checkRegistration(request('198.51.100.90'), ok)).toMatchObject({ status: 429 });
   });
 });
 
