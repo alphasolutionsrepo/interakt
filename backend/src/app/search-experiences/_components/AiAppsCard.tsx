@@ -131,6 +131,7 @@ export function AiAppsCard({ experience, updateExperience, isUpdating }: AiAppsC
             <AlertDialogTitle>Turn on AI apps for {experience.name}?</AlertDialogTitle>
             <AlertDialogDescription>
               Anyone who has the address can search what this experience shows, from any AI app, without signing in.
+              The address is made from the experience&rsquo;s slug, so it is easy to guess: treat it as public.
               Only the fields the experience shows are reachable. You can turn this off at any time.
             </AlertDialogDescription>
           </AlertDialogHeader>

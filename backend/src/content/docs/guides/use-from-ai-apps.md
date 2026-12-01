@@ -22,7 +22,7 @@ The AI app writes its own search words, so Interakt's query understanding (an AI
 ## Turn it on
 
 1. Open the search experience and find the **AI apps (MCP)** card.
-2. Switch it on and confirm. Anyone who has the address can then search what the experience shows, without signing in, so turn it on only for content you are happy to share that way.
+2. Switch it on and confirm. Anyone who has the address can then search what the experience shows, without signing in, so turn it on only for content you are happy to share that way. The address is made from the experience's slug, so it is easy to guess: treat it as public.
 3. Copy the address. It looks like `https://your-interakt.example/api/v1/mcp/your-experience`.
 
 You can switch it off at any time, and it stops working at once. It also stops working while the experience is deactivated, and for the built-in help.
@@ -44,7 +44,7 @@ Then ask the app something your content can answer and watch it use the Search t
 
 Each caller can make 60 tool calls a minute, and the experience as a whole 300 a minute. Past that the app is told to wait and try again. Listing the tools does not count. Callers on the same network address share one count.
 
-An experience can set its own numbers (`mcpPerMinute` and `mcpPerExperiencePerMinute` in its rate limits).
+An experience can set its own numbers (`mcpPerMinute` and `mcpPerExperiencePerMinute` in its rate limits). Claude and ChatGPT call from their own servers, so many of their users can share one caller count: if their users are told to wait, raise `mcpPerMinute`.
 
 ## Good to know
 
