@@ -185,6 +185,9 @@ export function SearchRequestBody({ rootSpan, spans }: { rootSpan: SpanListItem;
             {isSummary && attr(root, ATTR.SUMMARY_CANCELLED) === 'true' && (
               <Badge variant="secondary" className="text-[10px]">Cancelled by the visitor</Badge>
             )}
+            {isSummary && attr(root, ATTR.SUMMARY_OUTCOME) === 'no_answer' && (
+              <Badge variant="secondary" className="text-[10px]">No answer from these results</Badge>
+            )}
             {source && <Badge variant="outline" className="ml-auto text-[10px]">{SOURCE_LABELS[source] ?? source}</Badge>}
           </div>
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">

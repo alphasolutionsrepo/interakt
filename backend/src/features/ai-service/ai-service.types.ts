@@ -255,6 +255,11 @@ export interface ChatOptions extends AIServiceOptions {
      * without an error, a chat call rejects with CancelledRequestError. Neither is a failure.
      */
     signal?: AbortSignal;
+    /**
+     * Streaming only: extra fields for the usage row's request_metadata, read when the stream
+     * ends (however it ends), so they can hold what the caller learned from the reply.
+     */
+    usageMetadata?: () => Record<string, unknown>;
 }
 
 export interface ChatRequest {

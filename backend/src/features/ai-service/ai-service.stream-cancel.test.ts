@@ -193,6 +193,22 @@ describe('cancelling a streaming chat call', () => {
     expect(metrics.metadata).not.toHaveProperty('usageEstimated');
   });
 
+  it('adds what the caller learned from the reply to the usage row, read when the stream ends', async () => {
+    vi.stubGlobal('fetch', completeModel);
+    let outcome = 'not yet';
+
+    for await (const chunk of streamChat([{ role: 'user', content: prompt }], {
+      providerId: 'prov-1',
+      modelId: 7,
+      usageMetadata: () => ({ summaryOutcome: outcome, streaming: 'cannot be replaced' }),
+    })) {
+      void chunk;
+      outcome = 'no_answer';
+    }
+
+    expect(recorded().metadata).toMatchObject({ summaryOutcome: 'no_answer', streaming: true });
+  });
+
   it('still reports a timeout or network failure, once', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => { throw Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }); }));
 

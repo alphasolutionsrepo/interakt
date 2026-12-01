@@ -21,6 +21,9 @@ import type {
   DocumentReference,
   SummarizeAPIRequest,
 } from '@/features/search-experience/search-experience.types';
+import { AnswerGate, type GateEvent } from '@/features/chat/summary-answer-gate';
+import { CitationMarkerStripper } from '@/features/chat/summary-citation-markers';
+import { buildSummarySources, citedSources, type SummaryResultInput, type SummarySource } from '@/features/chat/summary-sources';
 import { buildSummarySystemPrompt, formatFieldsForContext } from '@/features/chat/prompt-builder';
 import { resolveSummaryLanguage, summaryLanguageLine } from '@/features/chat/summary-language';
 import { selectFieldPassages } from '@/features/chat/summary-context';
@@ -35,9 +38,14 @@ const logger = createLogger('summary-stream');
 
 /**
  * Stream an AI summary of caller-supplied search results as SSE events:
- * `sources`, then `content` chunks (`text`), then `done` (usage), then `[DONE]`;
- * an `error` event on failure. Shared by the public summarize API and the admin
- * playground route, so both produce the same summary from the same prompt.
+ * `sources` (each page with its number, title and link), `outcome` (`answered`), then
+ * `content` chunks (`text`; plain, or with [n] markers when the request asks `citations: 'inline'`), `citations` (the pages the answer cites), `done` (usage and
+ * outcome), then `[DONE]`; an `error` event on failure.
+ *
+ * When none of the results answer the search the model replies NO_ANSWER: the stream sends
+ * `outcome` `no_answer` and no text, and `done` says so. A NO_ANSWER that comes after some
+ * text sends `outcome` `no_answer` last, which takes that text back. Shared by the public
+ * summarize API and the admin playground route, so both produce the same summary.
  */
 export function createSummaryStream(
   experience: SearchExperienceWithIndexes,
@@ -51,18 +59,17 @@ export function createSummaryStream(
   // Build the user prompt with search results
   // Cast validated.results to the expected type - Zod ensures these are present
   // Only the first maxResultsForContext results go to the model (token budget)
-  const resultsForPrompt = (validated.results as Array<{
-    id: string;
-    index: { id: string; name: string };
-    fields: Record<string, unknown>;
-  }>).slice(0, summaryConfig.maxResultsForContext ?? 10);
+  const resultsForPrompt = (validated.results as SummaryResultInput[]).slice(0, summaryConfig.maxResultsForContext ?? 10);
+  // One title and link per result, for the [n] lines the model reads and for the client
+  const sources = buildSummarySources(resultsForPrompt, experience.displayConfig);
   const userPrompt = buildSummaryUserPrompt(
     validated.query,
     resultsForPrompt,
     validated.totalResults,
     validated.instruction,
     summaryConfig.contextCharsPerResult,
-    resolveSummaryLanguage({ requested: validated.language, results: resultsForPrompt, indexes: experience.indexes })
+    resolveSummaryLanguage({ requested: validated.language, results: resultsForPrompt, indexes: experience.indexes }),
+    sources
   );
 
   // Build messages for AI
@@ -104,8 +111,12 @@ export function createSummaryStream(
 
   async function streamSummary(
     controller: ReadableStreamDefaultController<Uint8Array>,
-    span: { setAttribute(key: string, value: boolean): unknown },
+    span: { setAttribute(key: string, value: boolean | string): unknown },
   ) {
+    // Tells an answer from NO_ANSWER as the text arrives; its outcome is what gets recorded
+    const gate = new AnswerGate();
+    let answer = '';
+    let usage: { promptTokens: number; completionTokens: number; totalTokens: number } | undefined;
     const send = (event: ChatStreamEvent | '[DONE]') => {
       if (cancelled) return;
       controller.enqueue(encoder.encode(`data: ${event === '[DONE]' ? event : JSON.stringify(event)}\n\n`));
@@ -114,8 +125,40 @@ export function createSummaryStream(
       await flushTelemetry();
       if (!cancelled) controller.close();
     };
+    // Plain text unless the caller asked for the [n] markers; `answer` (what the citations
+    // are read from) always keeps the model's own text
+    const markers = validated.citations === 'inline' ? null : new CitationMarkerStripper();
+    const sendText = (text: string) => {
+      if (text) send({ type: 'content', text, content: text });
+    };
+    const forward = (events: GateEvent[]) => {
+      for (const event of events) {
+        if (event.type === 'outcome') {
+          send({ type: 'outcome', outcome: event.outcome });
+        } else {
+          answer += event.text;
+          sendText(markers ? markers.push(event.text) : event.text);
+        }
+      }
+    };
+    // The model has finished: whatever the gate still holds is part of the reply, so the
+    // outcome is decided and sent. Runs once, and before the model call's usage is written
+    // (streamChat reads usageMetadata as its stream ends), so every record agrees.
+    let replyEnded = false;
+    const endReply = () => {
+      if (replyEnded) return;
+      replyEnded = true;
+      forward(gate.end());
+      // A piece held for a marker that never came; a reply taken back (NO_ANSWER) sends none
+      if (markers && gate.outcome !== 'no_answer') sendText(markers.end());
+    };
+    // Only an outcome decided before a cancel or a failure is recorded on the trace
+    const recordDecidedOutcome = () => {
+      if (gate.outcome) span.setAttribute(ATTR.SUMMARY_OUTCOME, gate.outcome);
+    };
     // A cancel is not a failure: mark the trace, note it, and end quietly
     const endCancelled = async () => {
+      recordDecidedOutcome();
       span.setAttribute(ATTR.SUMMARY_CANCELLED, true);
       logger.info('Summary cancelled by the client', { experienceId: experience.id });
       await finish();
@@ -140,40 +183,44 @@ export function createSummaryStream(
         // Links the model call to the experience and applies its trace level
         experienceId: experience.id,
         signal: modelRequest.signal,
+        // Recorded with the model call's usage, read as the model's stream ends. A reply that
+        // ended normally is decided first; after a cancel nothing is decided that was not.
+        // An empty reply has no outcome and records none.
+        usageMetadata: () => {
+          if (!cancelled) endReply();
+          return gate.outcome ? { summaryOutcome: gate.outcome } : {};
+        },
       });
 
-      const sources: DocumentReference[] = resultsForPrompt.map((r) => ({
-        id: r.id,
-        indexId: r.index.id,
-        indexName: r.index.name,
-        title: (r.fields.title ?? r.fields.name) as string | undefined,
-      }));
-
-      // Send sources event first
-      send({ type: 'sources', sources });
+      // Sources first, so a client can draw titled links as soon as the text arrives
+      send({ type: 'sources', sources: sources.map(toDocumentReference) });
 
       for await (const chunk of generator) {
         // A cancel aborts the model request; this catches one already in hand
         if (cancelled) break;
 
-        if (chunk.content) {
-          send({ type: 'content', text: chunk.content, content: chunk.content });
-        }
-
+        // After NO_ANSWER the rest of the reply is read and dropped, not aborted: an abort
+        // would be recorded as a cancelled summary
+        if (chunk.content) forward(gate.push(chunk.content));
         if (chunk.done && chunk.usage) {
-          send({
-            type: 'done',
-            usage: {
-              promptTokens: chunk.usage.inputTokens,
-              completionTokens: chunk.usage.outputTokens,
-              totalTokens: chunk.usage.totalTokens,
-            },
-            messageId: uuidv4(),
-          });
+          usage = {
+            promptTokens: chunk.usage.inputTokens,
+            completionTokens: chunk.usage.outputTokens,
+            totalTokens: chunk.usage.totalTokens,
+          };
         }
       }
 
       if (cancelled) return await endCancelled();
+
+      endReply();
+      // None for an empty reply: nothing is shown, so nothing is counted
+      const outcome = gate.outcome;
+      recordDecidedOutcome();
+      if (outcome === 'answered') {
+        send({ type: 'citations', citations: citedSources(answer, sources) });
+      }
+      if (usage) send({ type: 'done', usage, messageId: uuidv4(), ...(outcome && { outcome }) });
 
       send('[DONE]');
       await finish();
@@ -186,6 +233,7 @@ export function createSummaryStream(
     } catch (error) {
       // The model call ended because the client went away
       if (cancelled) return await endCancelled();
+      recordDecidedOutcome();
 
       // The same body an error response has: a plain message for visitors on a server
       // failure, the explanation for admins, and a request id. describeError logs it.
@@ -193,6 +241,17 @@ export function createSummaryStream(
       await finish();
     }
   }
+}
+
+function toDocumentReference(source: SummarySource): DocumentReference {
+  return {
+    id: source.id,
+    indexId: source.indexId,
+    indexName: source.indexName,
+    title: source.title,
+    n: source.n,
+    ...(source.url && { url: source.url }),
+  };
 }
 
 // ============================================================================
@@ -204,18 +263,19 @@ export function createSummaryStream(
  */
 export function buildSummaryUserPrompt(
   query: string,
-  results: Array<{ id: string; index: { id: string; name: string }; fields: Record<string, unknown> }>,
+  results: SummaryResultInput[],
   totalResults?: number,
   instruction?: string,
   /** Characters of each long text field to read, chosen by relevance; unset keeps a 500-character cut */
   contextChars?: number,
   /** English name of the language to answer in (see resolveSummaryLanguage); unset matches the results */
-  language: string | null = null
+  language: string | null = null,
+  /** The titles the client gets (see buildSummarySources); unset works them out from the fields */
+  sources: SummarySource[] = buildSummarySources(results)
 ): string {
   const resultsText = results
     .map((r, i) => {
-      const titleKey = r.fields.title ? 'title' : r.fields.name ? 'name' : null;
-      const title = (titleKey && r.fields[titleKey]) || `Item ${i + 1}`;
+      const { title, titleField: titleKey } = sources[i];
       // The title is already on the [n] line and the id means nothing to the model:
       // every token here is read before the first word appears
       const fields = Object.fromEntries(Object.entries(r.fields).filter(([key]) => key !== titleKey && key !== 'id'));
@@ -239,7 +299,7 @@ ${resultsText}`;
 
   // Last, beside the request itself: the system prompt is shared by every summary, and
   // the language is per request
-  prompt += `\n\nPlease provide a helpful summary of these search results. ${summaryLanguageLine(language)}`;
+  prompt += `\n\nAnswer the search query from these results, citing them by number. ${summaryLanguageLine(language)} If none of the results address the query at all, reply only NO_ANSWER, exactly as written and untranslated, instead of a summary; similar or related items do address it.`;
 
   return prompt;
 }

@@ -59,7 +59,7 @@ The lowest-level view: every chat turn, search request and AI summary, with what
 
 The figures at the top count the turns in the list for your selection: how many errored, turn time (average, and the time 95% stay under), and background tasks that failed (memory and summaries after a turn). The list can be searched and filtered by status; select a turn to see its timeline — the planner, each tool call with its inputs and outputs, and the answer. A link with `?trace=<id>` opens one trace directly, whenever it happened.
 
-Use it when a visitor reports a bad answer, a tool was called wrongly, or a step is slow.
+An AI summary trace shows a **No answer from these results** badge when none of the results addressed the question and no summary was shown. Use it when a visitor reports a bad answer, a tool was called wrongly, or a step is slow, or to see which searches your content doesn't answer.
 
 ## Settings
 
