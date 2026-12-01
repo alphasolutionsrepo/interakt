@@ -124,8 +124,32 @@ export function createSummaryStream(
       await flushTelemetry();
       if (!cancelled) controller.close();
     };
+    const forward = (events: GateEvent[]) => {
+      for (const event of events) {
+        if (event.type === 'outcome') {
+          send({ type: 'outcome', outcome: event.outcome });
+        } else {
+          answer += event.text;
+          send({ type: 'content', text: event.text, content: event.text });
+        }
+      }
+    };
+    // The model has finished: whatever the gate still holds is part of the reply, so the
+    // outcome is decided and sent. Runs once, and before the model call's usage is written
+    // (streamChat reads usageMetadata as its stream ends), so every record agrees.
+    let replyEnded = false;
+    const endReply = () => {
+      if (replyEnded) return;
+      replyEnded = true;
+      forward(gate.end());
+    };
+    // Only an outcome decided before a cancel or a failure is recorded on the trace
+    const recordDecidedOutcome = () => {
+      if (gate.outcome) span.setAttribute(ATTR.SUMMARY_OUTCOME, gate.outcome);
+    };
     // A cancel is not a failure: mark the trace, note it, and end quietly
     const endCancelled = async () => {
+      recordDecidedOutcome();
       span.setAttribute(ATTR.SUMMARY_CANCELLED, true);
       logger.info('Summary cancelled by the client', { experienceId: experience.id });
       await finish();
@@ -150,23 +174,17 @@ export function createSummaryStream(
         // Links the model call to the experience and applies its trace level
         experienceId: experience.id,
         signal: modelRequest.signal,
-        // Recorded with the model call's usage, read when the stream ends
-        usageMetadata: () => (gate.outcome ? { summaryOutcome: gate.outcome } : {}),
+        // Recorded with the model call's usage, read as the model's stream ends. A reply that
+        // ended normally is decided first; after a cancel nothing is decided that was not.
+        // An empty reply has no outcome and records none.
+        usageMetadata: () => {
+          if (!cancelled) endReply();
+          return gate.outcome ? { summaryOutcome: gate.outcome } : {};
+        },
       });
 
       // Sources first, so a client can draw titled links as soon as the text arrives
       send({ type: 'sources', sources: sources.map(toDocumentReference) });
-
-      const forward = (events: GateEvent[]) => {
-        for (const event of events) {
-          if (event.type === 'outcome') {
-            send({ type: 'outcome', outcome: event.outcome });
-          } else {
-            answer += event.text;
-            send({ type: 'content', text: event.text, content: event.text });
-          }
-        }
-      };
 
       for await (const chunk of generator) {
         // A cancel aborts the model request; this catches one already in hand
@@ -186,13 +204,14 @@ export function createSummaryStream(
 
       if (cancelled) return await endCancelled();
 
-      forward(gate.end());
-      const outcome = gate.outcome ?? 'answered';
-      span.setAttribute(ATTR.SUMMARY_OUTCOME, outcome);
+      endReply();
+      // None for an empty reply: nothing is shown, so nothing is counted
+      const outcome = gate.outcome;
+      recordDecidedOutcome();
       if (outcome === 'answered') {
         send({ type: 'citations', citations: citedSources(answer, sources) });
       }
-      if (usage) send({ type: 'done', usage, messageId: uuidv4(), outcome });
+      if (usage) send({ type: 'done', usage, messageId: uuidv4(), ...(outcome && { outcome }) });
 
       send('[DONE]');
       await finish();
@@ -205,6 +224,7 @@ export function createSummaryStream(
     } catch (error) {
       // The model call ended because the client went away
       if (cancelled) return await endCancelled();
+      recordDecidedOutcome();
 
       // The same body an error response has: a plain message for visitors on a server
       // failure, the explanation for admins, and a request id. describeError logs it.

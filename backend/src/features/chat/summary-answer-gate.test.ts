@@ -23,7 +23,7 @@ describe('AnswerGate: the start of a reply', () => {
     expect(r.outcome).toBe('no_answer');
   });
 
-  it.each(['NO_ANSWER', 'no_answer', 'No answer', '**NO_ANSWER**', '  "NO_ANSWER"', '> NO-ANSWER', 'NO_ANSWER.'])('declines on %j', (reply) => {
+  it.each(['NO_ANSWER', 'no_answer', 'No_Answer', 'NO ANSWER', 'NO-ANSWER', '**NO_ANSWER**', '  "NO_ANSWER"', '> NO-ANSWER', 'NO_ANSWER.'])('declines on %j', (reply) => {
     expect(run(reply).events).toEqual([noAnswer]);
   });
 
@@ -40,6 +40,9 @@ describe('AnswerGate: the start of a reply', () => {
     ['Nicht alle Pfannen sind geeignet.'],
     ['No answers were needed, the fee is 40 dollars [2].'],
     ['Normally the fee is 40 dollars.'],
+    ['No answer to the fee question is in these pages, but the deadline is in May [1].'],
+    ['No-answer policy: the office replies within two days [2].'],
+    ['No answer is needed from you, the fee is waived [1].'],
   ])('releases %j as an answer in one go', (reply) => {
     const gate = new AnswerGate();
     const first = gate.push(reply);
@@ -73,8 +76,19 @@ describe('AnswerGate: the start of a reply', () => {
     expect(run('\n\n', 'NO_ANSWER').events).toEqual([noAnswer]);
   });
 
-  it('emits nothing for an empty reply', () => {
+  it('emits nothing and decides nothing for an empty or blank reply', () => {
     expect(run().events).toEqual([]);
+    const blank = run('  ', '\n');
+    expect(blank.events).toEqual([]);
+    expect(blank.outcome).toBeUndefined();
+  });
+
+  it('decides a short reply that is still undecided when the model ends', () => {
+    const gate = new AnswerGate();
+    expect(gate.push('NO')).toEqual([]);
+    expect(gate.outcome).toBeUndefined();
+    expect(gate.end()).toEqual([answered, { type: 'text', text: 'NO' }]);
+    expect(gate.outcome).toBe('answered');
   });
 });
 
@@ -102,6 +116,10 @@ describe('AnswerGate: after the answer started', () => {
 
   it('flushes a held tail when the reply ends', () => {
     expect(run('Ask the office, they say NO_AN').sent).toBe('Ask the office, they say NO_AN');
+  });
+
+  it('does not take "No answer" or NO ANSWER in the middle of an answer as a marker', () => {
+    expect(run('The fees are listed. No answer is given for parking. NO ANSWER there.').outcome).toBe('answered');
   });
 
   it('does not take a lowercase mention of the words as a marker', () => {

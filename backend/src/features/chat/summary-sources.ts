@@ -37,6 +37,7 @@ export interface SummarySource {
 const TITLE_FIELDS = ['title', 'name', 'heading', 'label'];
 const LINK_FIELDS = ['url', 'link', 'href'];
 const MAX_TITLE_CHARS = 300;
+const MAX_URL_CHARS = 2000;
 
 export function buildSummarySources(
   results: SummaryResultInput[],
@@ -67,10 +68,13 @@ export function buildSummarySources(
   });
 }
 
-/** Keep an absolute http(s) address or a relative path; drop javascript:, data:, mailto: and the like */
+/**
+ * Keep an absolute http(s) address or a relative path; drop javascript:, data:, mailto: and the
+ * like, and an address too long to be a page link
+ */
 export function safeUrl(value: unknown): string | undefined {
   const url = typeof value === 'string' ? cleanText(value) : undefined;
-  if (!url || /\s/.test(url)) return undefined;
+  if (!url || url.length > MAX_URL_CHARS || /\s/.test(url)) return undefined;
   if (url.startsWith('//')) return undefined;
   if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return /^https?:\/\//i.test(url) ? url : undefined;
   return url;

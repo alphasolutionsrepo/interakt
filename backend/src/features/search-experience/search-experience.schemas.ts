@@ -315,9 +315,13 @@ export const summarizeAPIRequestSchema = z.object({
       name: z.string(),
     }),
     fields: z.record(z.string(), z.unknown()),
-    /** The title and link the page shows for this result; they become the link text and address of its citation */
-    title: z.string().max(300).optional(),
-    url: z.string().max(2000).optional(),
+    /**
+     * The title and link the page shows for this result; they become the link text and address
+     * of its citation. A title over 300 characters is shortened and an address over 2000
+     * characters or an unsafe one is left out, so a long value never fails the request.
+     */
+    title: z.string().optional(),
+    url: z.string().optional(),
   })).min(1, 'At least one result is required').max(50),
   totalResults: z.number().int().min(0).optional(),
   instruction: z.string().max(500).optional(),

@@ -102,4 +102,20 @@ describe('POST /api/v1/summarize: answer or NO_ANSWER', () => {
     ]);
     expect(model.recorded).toEqual({ summaryOutcome: 'no_answer' });
   });
+
+  it('still gives a summary when a result\'s title or address is too long: the title is shortened, the address left out', async () => {
+    model.pieces = modelReplies.answer;
+    const longBody = {
+      ...summarizeBody,
+      results: [{ ...summarizeBody.results[0], fields: { note: 'no address in the fields' }, title: 'T'.repeat(500), url: `https://example.com/${'a'.repeat(3000)}` }, summarizeBody.results[1]],
+    };
+    const res = await handleSummarize(new NextRequest('http://localhost/api/v1/summarize', { method: 'POST', body: JSON.stringify(longBody) }));
+    expect(res.status).toBe(200);
+    const events = await readEvents(res);
+
+    const first = (events[0] as { sources: Array<Record<string, unknown>> }).sources[0];
+    expect(first.title).toBe('T'.repeat(300));
+    expect(first).not.toHaveProperty('url');
+    expect(events.some((e) => typeof e === 'object' && e.type === 'content')).toBe(true);
+  });
 });

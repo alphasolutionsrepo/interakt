@@ -19,9 +19,14 @@ export type { SummaryOutcome };
 export type GateEvent = { type: 'outcome'; outcome: SummaryOutcome } | { type: 'text'; text: string };
 
 const MARKER = 'NO_ANSWER';
-/** Spellings of the marker accepted at the very start of a reply (any case) */
-const START_MARKER = /^NO[_ -]?ANSWER\b/i;
-const START_SPELLINGS = ['NO_ANSWER', 'NO ANSWER', 'NO-ANSWER', 'NOANSWER'];
+/**
+ * What counts as the marker at the very start of a reply: NO_ANSWER with the underscore in any
+ * case, and the all-caps NO ANSWER / NO-ANSWER. "No answer to your question is …" in
+ * sentence case is an ordinary answer.
+ */
+const UNDERSCORE_MARKER = /^no_answer\b/i;
+const CAPS_MARKER = /^NO[ -]ANSWER\b/;
+const CAPS_SPELLINGS = ['NO ANSWER', 'NO-ANSWER'];
 /** What a model puts in front of a reply: whitespace and markdown emphasis, quotes, brackets */
 const LEADING_NOISE = /^[\s*_`"'>[(]+/;
 /** A reply that has not shown the marker by now is an answer */
@@ -56,15 +61,20 @@ export class AnswerGate {
 
   private decide(final: boolean): GateEvent[] {
     const rest = this.held.replace(LEADING_NOISE, '');
-    if (START_MARKER.test(rest)) {
+    if (UNDERSCORE_MARKER.test(rest) || CAPS_MARKER.test(rest)) {
       this.state = 'no_answer';
       this.held = '';
       return [{ type: 'outcome', outcome: 'no_answer' }];
     }
-    const upper = rest.toUpperCase();
-    const couldBecomeMarker = START_SPELLINGS.some((spelling) => spelling.startsWith(upper));
+    const couldBecomeMarker =
+      MARKER.startsWith(rest.toUpperCase()) || CAPS_SPELLINGS.some((spelling) => spelling.startsWith(rest));
     const undecided = this.held.length <= MAX_HELD_CHARS && (rest === '' || couldBecomeMarker);
     if (undecided && !final) return [];
+    // Nothing but blank space came: an empty reply has no outcome
+    if (final && rest === '') {
+      this.held = '';
+      return [];
+    }
 
     this.state = 'answered';
     if (!this.held) return [];

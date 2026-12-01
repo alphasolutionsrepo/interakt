@@ -78,7 +78,7 @@ The summary cites the pages it draws on. The stream carries each page's title an
 2. The summary text marks the pages it uses with their numbers in square brackets at the end of the sentence, for example `[2]` or `[1][3]`. Replace each marker with a link to that page, using its `title`.
 3. After the text, a `citations` event lists the pages the summary cited, in the order they first appear and each once: `n`, `id`, `title` and `url`. Use it for a "Sources" row.
 
-The title comes from, in order: the `title` you send with the result, the experience's title field (see [Display configuration](../concepts/display-configuration)), then `title`, `name`, `heading` or `label` in the result's fields. The address works the same way with `url`, `link` or `href`. Addresses that are not `http`, `https` or a relative path are left out. To make the links match what your page shows, send `title` and `url` with each result:
+The title comes from, in order: the `title` you send with the result, the experience's title field (see [Display configuration](../concepts/display-configuration)), then `title`, `name`, `heading` or `label` in the result's fields. The address works the same way with `url`, `link` or `href`. A title over 300 characters is shortened. Addresses that are not `http`, `https` or a relative path, and addresses over 2000 characters, are left out; the request still works. To make the links match what your page shows, send `title` and `url` with each result:
 
 ```json
 { "id": "p1", "index": { "id": "<index id>", "name": "pages" }, "fields": { "...": "..." }, "title": "Opening hours", "url": "/opening-hours" }

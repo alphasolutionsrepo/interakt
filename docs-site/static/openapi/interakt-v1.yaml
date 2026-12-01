@@ -442,10 +442,8 @@ components:
                 additionalProperties: {}
               title:
                 type: string
-                maxLength: 300
               url:
                 type: string
-                maxLength: 2000
             required:
               - id
               - index
