@@ -4,7 +4,7 @@
  * Connected AI apps: the grants people made when they allowed an AI app to use Interakt as
  * them. A grant is one person's permission for one app; its tokens (access and refresh) all
  * belong to it, so removing the grant disconnects the app at once. Also what deactivating a user
- * does: every grant of theirs goes (and a failure stops the deactivation).
+ * does: every grant of theirs goes, in the same transaction as the deactivation.
  */
 
 import 'server-only';
@@ -14,7 +14,7 @@ import { and, eq, inArray, max, sql } from 'drizzle-orm';
 import { PostgresOAuthAdapter } from './oauth-adapter';
 import { ALLOWED_METADATA_CLIENTS, ALLOWED_METADATA_CLIENT_IDS } from './oauth-config';
 
-import { db } from '@/db/index';
+import { db, type DbHandle } from '@/db/index';
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { user } from '@/db/schema/users.schema';
 import { createLogger } from '@/shared/logger/logger';
@@ -108,13 +108,23 @@ export async function disconnect(grantId: string): Promise<void> {
 }
 
 /**
- * Disconnects every app a person connected (they are being deactivated); returns how many
- * grants went. Throws when it can't: the deactivation must not go ahead and leave grants that a
- * later reactivation would bring back.
+ * Removes every grant a person made and every token and code under them, on the given handle (the
+ * database, or the transaction of a deactivation); returns how many grants went.
+ */
+export async function removeConnectionsOf(handle: DbHandle, userId: string): Promise<number> {
+  const theirs = and(eq(oauthRecords.kind, 'Grant'), sql`${oauthRecords.payload}->>'accountId' = ${userId}`);
+  await handle.delete(oauthRecords).where(inArray(oauthRecords.grantId, handle.select({ id: oauthRecords.id }).from(oauthRecords).where(theirs)));
+  const removed = await handle.delete(oauthRecords).where(theirs).returning({ id: oauthRecords.id });
+  return removed.length;
+}
+
+/**
+ * Disconnects every app a person connected, outside a transaction. Throws when it can't. A
+ * deactivation does not call this: it removes them in its own transaction (removeConnectionsOf),
+ * so a refused or failed deactivation keeps them and a deactivation never leaves them behind.
  */
 export async function disconnectAllForUser(userId: string): Promise<number> {
-  const grants = await db.select({ id: oauthRecords.id }).from(oauthRecords).where(and(eq(oauthRecords.kind, 'Grant'), sql`${oauthRecords.payload}->>'accountId' = ${userId}`));
-  for (const { id } of grants) await disconnect(id);
-  if (grants.length) logger.info('Disconnected AI apps of a deactivated user', { userId, grants: grants.length });
-  return grants.length;
+  const removed = await removeConnectionsOf(db, userId);
+  if (removed) logger.info('Disconnected the AI apps of a person', { userId, grants: removed });
+  return removed;
 }

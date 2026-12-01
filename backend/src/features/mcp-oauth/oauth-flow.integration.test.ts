@@ -23,8 +23,9 @@ const ORIGIN = vi.hoisted(() => {
 });
 
 import { disconnectAllForUser, listConnections } from './connections.service';
+import { consentCsrfToken } from './consent-csrf';
 import { answerConsent, beginInteraction, PROBLEM_TEXT, showConsent } from './interaction-flow';
-import { MCP_RATE_LIMIT, OAUTH_PATHS, REGISTRATION_LIMITS } from './oauth-config';
+import { MCP_RATE_LIMIT, OAUTH_MAX_BODY_BYTES, OAUTH_PATHS, REGISTRATION_LIMITS } from './oauth-config';
 import { getOAuthProvider } from './oauth-provider';
 
 import * as aasRoute from '@/app/.well-known/oauth-authorization-server/route';
@@ -288,6 +289,31 @@ describe('registering an app', () => {
     expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).toHaveLength(0);
   });
 
+  it('stores an app\'s name bounded and clean, so the consent screen shows no more than that', async () => {
+    const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9' },
+      body: JSON.stringify({ client_name: `  Evil\u0007 ${'A'.repeat(300)}\n`, redirect_uris: [REDIRECT] }),
+    }));
+    expect(res.status).toBe(201);
+    const { client_name } = (await res.json()) as { client_name: string };
+    expect(client_name).toHaveLength(REGISTRATION_LIMITS.maxNameLength);
+    expect(client_name).not.toMatch(/[\u0000-\u001f]/);
+  });
+
+  it('has no RP-initiated logout address (a registered app could name where it sends the browser)', async () => {
+    const { body } = await register();
+    for (const method of ['GET', 'POST'] as const) {
+      const res = await oauthRoute[method](new Request(`${ORIGIN}/oauth/session/end?client_id=${body.client_id}&post_logout_redirect_uri=https://evil.example/`, { method }));
+      expect(res.status).toBe(404);
+      expect(res.headers.get('location')).toBeNull();
+    }
+  });
+
+  it('answers 413 to an oversized post on any /oauth endpoint, such as the token endpoint', async () => {
+    const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-test-ip': '203.0.113.9' }, body: `grant_type=authorization_code&pad=${'x'.repeat(OAUTH_MAX_BODY_BYTES)}` }));
+    expect(res.status).toBe(413);
+  });
+
   it('refuses a client metadata document that is not on the allow-list, without fetching it', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
     const res = await new Browser().oauth(authorizeUrl({ clientId: 'https://example.com/client.json' }, 'x'.repeat(43), 's'));
@@ -406,6 +432,27 @@ describe('the consent form', () => {
     as(other);
     const answer = await answerConsent(c.browser.request(`/oauth/interaction/${c.uid}`), c.uid, { userId: other.id }, { action: 'allow', csrf: c.step.kind === 'consent' ? c.step.view.csrf : '' });
     expect(answer.kind).toBe('forbidden');
+  });
+
+  it('refuses an Allow from a person deactivated between sign-in and consent: access_denied, no grant', async () => {
+    const c = await atConsent();
+    await testDb.db.update(user).set({ isActive: false }).where(eq(user.id, c.admin.id));
+    const answer = await answerConsent(c.browser.request(`/oauth/interaction/${c.uid}`), c.uid, { userId: c.admin.id }, { action: 'allow', csrf: c.step.kind === 'consent' ? c.step.view.csrf : '' });
+    expect(answer).toMatchObject({ kind: 'redirect' });
+    // The provider's resume address sends the browser back to the app with the refusal
+    const resumed = await c.browser.oauth((answer as { to: string }).to);
+    expect(resumed.headers.get('location')).toContain('error=access_denied');
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'))).toHaveLength(0);
+  });
+
+  it('refuses a correct token for another person when the provider\'s sign-in is not theirs', async () => {
+    const c = await atConsent();
+    const other = await makeUser(ADMIN_ROLE_ID);
+    as(other);
+    // A valid token for `other` and this interaction, but the provider\'s session belongs to the first person
+    const answer = await answerConsent(c.browser.request(`/oauth/interaction/${c.uid}`), c.uid, { userId: other.id }, { action: 'allow', csrf: consentCsrfToken(c.uid, other.id) });
+    expect(answer.kind).toBe('forbidden');
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'))).toHaveLength(0);
   });
 
   it('accepts an Allow with the right token', async () => {
@@ -692,6 +739,20 @@ describe('when a sign-in step fails', () => {
     const res = await entry(browser, uid);
     expect(res.status).toBe(303);
     expect(res.headers.get('location')).toBe(`/oauth/interaction/${uid}/consent?problem=failed`);
+  });
+
+  it('answers a setup problem on the open endpoints with a general message, not the name of the missing setting', async () => {
+    const saved = process.env.SECRETS_ENCRYPTION_KEY;
+    delete process.env.SECRETS_ENCRYPTION_KEY;
+    delete (globalThis as { __interaktOAuthProvider?: unknown }).__interaktOAuthProvider;
+    try {
+      const res = await oauthRoute.GET(new Request(`${ORIGIN}/oauth/jwks`));
+      expect(res.status).toBe(503);
+      expect(JSON.stringify(await res.json())).not.toMatch(/SECRETS_ENCRYPTION_KEY|openssl|AUTH_SECRET/);
+    } finally {
+      process.env.SECRETS_ENCRYPTION_KEY = saved;
+      delete (globalThis as { __interaktOAuthProvider?: unknown }).__interaktOAuthProvider;
+    }
   });
 
   it('explains a setup problem (a missing key) on the route and on the consent page, instead of a bare 500', async () => {

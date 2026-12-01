@@ -1,7 +1,7 @@
 // src/features/mcp-oauth/node-bridge.ts
 
 /**
- * SPIKE: run a Node (req, res) handler — oidc-provider's Koa callback — from an App Router
+ * Run a Node (req, res) handler — oidc-provider's Koa callback — from an App Router
  * route handler, which only gets a web Request. Builds a real http.IncomingMessage (body pushed
  * in from the Request) and a real http.ServerResponse whose write/end are captured, then turns
  * what the handler wrote into a web Response. Everything is buffered: the OAuth endpoints answer
@@ -12,6 +12,10 @@ import 'server-only';
 
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
+
+import { OAUTH_MAX_BODY_BYTES } from './oauth-config';
+
+import { readCappedText } from '@/shared/api/read-capped-text';
 
 type NodeHandler = (req: IncomingMessage, res: ServerResponse) => unknown;
 
@@ -84,7 +88,15 @@ export function capturingResponse(req: IncomingMessage): { res: ServerResponse; 
 /** Run a Node handler for a web Request and return what it answered. */
 export async function runNodeHandler(handler: NodeHandler, request: Request): Promise<Response> {
   const method = request.method.toUpperCase();
-  const body = method === 'GET' || method === 'HEAD' ? undefined : Buffer.from(await request.arrayBuffer());
+  let body: Buffer | undefined;
+  if (method !== 'GET' && method !== 'HEAD') {
+    // Anyone can post to these endpoints: a body is read only up to the cap
+    const text = await readCappedText(request, OAUTH_MAX_BODY_BYTES);
+    if (text === null) {
+      return Response.json({ error: 'invalid_request', error_description: 'The request is too large.' }, { status: 413, headers: { 'Cache-Control': 'no-store' } });
+    }
+    body = Buffer.from(text);
+  }
   const req = toNodeRequest(request, body);
   const { res, done } = capturingResponse(req);
   await handler(req, res);

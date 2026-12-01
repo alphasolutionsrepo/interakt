@@ -68,6 +68,9 @@ export const ALLOWED_REDIRECT_HOSTS: ReadonlySet<string> = new Set([
 /** Claude Code and other desktop apps listen on the loopback address, on any port */
 export const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+/** The most any request body to an /oauth endpoint may hold (the endpoints are open to anyone; registration has its own, smaller cap) */
+export const OAUTH_MAX_BODY_BYTES = 64 * 1024;
+
 /**
  * Limits on registering new apps: per client address (counted per server process, as every rate
  * limit in Interakt is), and in total. A registered app nobody has signed in with for
@@ -78,6 +81,7 @@ export const REGISTRATION_LIMITS = {
   maxClients: 500,
   unusedClientDays: 30,
   maxRedirectUris: 5,
+  maxNameLength: 100,
   maxBodyBytes: 16 * 1024,
 } as const;
 

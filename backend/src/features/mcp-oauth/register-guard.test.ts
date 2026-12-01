@@ -4,7 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { PostgresOAuthAdapter } from './oauth-adapter';
 import { REGISTRATION_LIMITS } from './oauth-config';
-import { checkRegistration, isAllowedRedirectUri, isRegistrationRequest, readRegistrationBody } from './register-guard';
+import { checkRegistration, cleanAppName, isAllowedRedirectUri, isRegistrationRequest, normalizeRegistration, readRegistrationBody } from './register-guard';
 
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { rateLimiter } from '@/shared/api/rate-limit';
@@ -100,5 +100,20 @@ describe('registration checks', () => {
     expect(isRegistrationRequest(new Request('http://localhost/oauth/register', { method: 'POST' }))).toBe(true);
     expect(isRegistrationRequest(new Request('http://localhost/oauth/register', { method: 'GET' }))).toBe(false);
     expect(isRegistrationRequest(new Request('http://localhost/oauth/register/abc', { method: 'POST' }))).toBe(false);
+  });
+});
+
+describe('the name an app gives itself', () => {
+  it('is trimmed, stripped of control characters and line breaks, and cut to the limit', () => {
+    expect(cleanAppName('  My\u0000 app\n\u202e')).toBe('My app');
+    expect(cleanAppName('x'.repeat(REGISTRATION_LIMITS.maxNameLength + 50))).toHaveLength(REGISTRATION_LIMITS.maxNameLength);
+    expect(cleanAppName('   \n ')).toBeUndefined();
+    expect(cleanAppName(42)).toBeUndefined();
+  });
+
+  it('is cleaned in the registration passed on, and nothing else in it changes', () => {
+    const out = JSON.parse(normalizeRegistration(JSON.stringify({ client_name: ` ${'n'.repeat(500)}\n`, redirect_uris: ['http://localhost/callback'] })));
+    expect(out.client_name).toHaveLength(REGISTRATION_LIMITS.maxNameLength);
+    expect(out.redirect_uris).toEqual(['http://localhost/callback']);
   });
 });

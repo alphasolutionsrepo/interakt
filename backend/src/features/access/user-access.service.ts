@@ -20,8 +20,9 @@ import { conflictOnConstraint } from './constraint-errors';
 import * as roles from './roles.repository';
 import { can, type UserAccess } from './user-access';
 
+import type { DbHandle } from '@/db/index';
 import { getUserById } from '@/features/auth/auth.repository';
-import { disconnectAllForUser } from '@/features/mcp-oauth/connections.service';
+import { removeConnectionsOf } from '@/features/mcp-oauth/connections.service';
 import { NotFoundError, ValidationError } from '@/shared/errors/app-error';
 
 async function roleOrFail(roleId: string) {
@@ -86,11 +87,11 @@ export async function writeUserChanges(
   changes: AccessChanges,
   profile: Parameters<typeof roles.updateUserAccess>[2] = {},
 ): Promise<void> {
-  // A deactivated user's AI apps are disconnected first, and a failure stops the deactivation (it
-  // can be tried again): connections left behind would come back with the person on reactivation.
-  // Their tokens already stop working at once either way: access is read on every call.
-  if (changes.isActive === false) await disconnectAllForUser(targetUserId);
-  const found = await conflictOnConstraint(() => roles.updateUserAccess(targetUserId, changes, profile), {
+  // A deactivated user's AI apps go in the same transaction as the deactivation: a refused one
+  // (the last Admin) keeps them, a failed removal undoes the deactivation, and none are left to
+  // come back on reactivation. (Their tokens already stop working at once: access is read on every call.)
+  const removeApps = changes.isActive === false ? (tx: DbHandle) => removeConnectionsOf(tx, targetUserId).then(() => undefined) : undefined;
+  const found = await conflictOnConstraint(() => roles.updateUserAccess(targetUserId, changes, profile, removeApps), {
     foreignKey: 'That role was just deleted. Choose another role.',
   });
   if (!found) throw new NotFoundError('User not found');

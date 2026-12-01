@@ -93,6 +93,8 @@ export function oauthConfiguration(jwks: Configuration['jwks'], keys: string[], 
       userinfo: { enabled: false },
       registration: { enabled: true },
       revocation: { enabled: true },
+      // Nothing here needs RP-initiated logout, and registered apps could name where it sends the browser (open redirect)
+      rpInitiatedLogout: { enabled: false },
       clientIdMetadataDocument: {
         enabled: true,
         ack: 'draft-03',

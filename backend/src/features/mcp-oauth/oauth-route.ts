@@ -3,7 +3,7 @@
 /**
  * The wrapper for every address of sign-in for AI apps outside /api (the /oauth routes and the
  * /.well-known documents). With the "AI apps: admin access" switch off they answer 404, as if
- * they were not there; a setup problem (a missing key) answers 503 with what to set, and nothing
+ * they were not there; a setup problem (a missing key) answers 503 without saying which (Health and the log do), and nothing
  * is cached either way.
  */
 
@@ -33,7 +33,8 @@ export async function refuseIfAiAppsOff(): Promise<Response | null> {
 
 export function setupProblemResponse(error: OAuthSetupError): Response {
   logger.error('Sign-in for AI apps is not set up', error);
-  return Response.json({ error: 'server_error', error_description: `${error.message} ${error.hint ?? ''}`.trim() }, { status: 503, headers: noStore });
+  // Anyone can reach this: the cause (which setting is missing) is in the log and the Health check, not here
+  return Response.json({ error: 'server_error', error_description: 'Sign-in for AI apps is not set up on this server. Ask an Admin to check Health.' }, { status: 503, headers: noStore });
 }
 
 export function oauthRoute<A extends unknown[]>(handler: (...args: A) => Promise<Response>): (...args: A) => Promise<Response> {

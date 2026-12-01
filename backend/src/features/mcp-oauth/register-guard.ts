@@ -66,10 +66,26 @@ export async function checkRegistration(request: Request, body: string | null): 
   if (!uris.every(isAllowedRedirectUri)) {
     return { status: 400, error: 'invalid_redirect_uri', description: 'This redirect address is not one of the AI apps Interakt allows.' };
   }
+  // The cap is approximate: registrations that arrive at the same moment are each counted before any is stored
   if ((await countRegisteredOAuthClients()) >= REGISTRATION_LIMITS.maxClients) {
     return { status: 503, error: 'temporarily_unavailable', description: 'This server is not taking new app registrations right now.' };
   }
   return null;
+}
+
+/** The name an app gives itself is shown on the consent screen: bounded, trimmed, and without control or direction-changing characters */
+export function cleanAppName(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+   
+  const cleaned = value.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, REGISTRATION_LIMITS.maxNameLength);
+  return cleaned || undefined;
+}
+
+/** The registration text to pass on to the provider: as sent, with the app's name cleaned (checkRegistration has accepted it) */
+export function normalizeRegistration(body: string): string {
+  const metadata = JSON.parse(body) as Record<string, unknown>;
+  if ('client_name' in metadata) metadata.client_name = cleanAppName(metadata.client_name);
+  return JSON.stringify(metadata);
 }
 
 export function refusalResponse(refusal: Refusal): Response {

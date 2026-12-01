@@ -6,7 +6,7 @@
  * and deactivating a user (the real write) disconnects their apps.
  */
 
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -185,16 +185,32 @@ describe('disconnecting when the database fails half way', () => {
 describe('deactivating a user', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  it('fails, and does not deactivate, when their apps can\'t be disconnected (a reactivation would bring them back)', async () => {
+  it('rolls the deactivation back when their apps can\'t be removed (a reactivation would bring them back)', async () => {
     const person = await makeUser(VIEWER);
     const grant = await seedConnection(person);
-    vi.spyOn(PostgresOAuthAdapter.prototype, 'revokeByGrantId').mockRejectedValueOnce(new Error('database went away'));
-    await expect(writeUserChanges(person, { isActive: false })).rejects.toThrow('database went away');
-    expect((await testDb.db.select().from(user).where(eq(user.id, person)))[0].isActive).toBe(true);
-    expect(await tokensOf(grant)).toBe(2);
-    // Tried again, it goes through
+    await testDb.db.execute(sql`create function fail_oauth_delete() returns trigger as $$ begin raise exception 'database went away'; end $$ language plpgsql`);
+    await testDb.db.execute(sql`create trigger fail_oauth_delete before delete on oauth_records for each row execute function fail_oauth_delete()`);
+    try {
+      await expect(writeUserChanges(person, { isActive: false })).rejects.toThrow();
+      expect((await testDb.db.select().from(user).where(eq(user.id, person)))[0].isActive).toBe(true);
+      expect(await tokensOf(grant)).toBe(2);
+    } finally {
+      await testDb.db.execute(sql`drop trigger fail_oauth_delete on oauth_records`);
+    }
+    // Tried again, it goes through, in one step
     await writeUserChanges(person, { isActive: false });
+    expect((await testDb.db.select().from(user).where(eq(user.id, person)))[0].isActive).toBe(false);
     expect(await tokensOf(grant)).toBe(0);
+  });
+
+  it('keeps their apps when the deactivation is refused (the last active Admin)', async () => {
+    await testDb.db.update(user).set({ isActive: false }).where(eq(user.roleId, ADMIN_ROLE_ID));
+    const last = await makeUser(ADMIN_ROLE_ID);
+    const grant = await seedConnection(last);
+    await expect(writeUserChanges(last, { isActive: false })).rejects.toMatchObject({ status: 409 });
+    expect((await testDb.db.select().from(user).where(eq(user.id, last)))[0].isActive).toBe(true);
+    expect(await tokensOf(grant)).toBe(2);
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.id, grant))).toHaveLength(1);
   });
 
   it('disconnects their apps (the real write that every deactivation goes through), and no one else\'s', async () => {

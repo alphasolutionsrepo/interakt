@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { describe, expect, it } from 'vitest';
 
 import { runNodeHandler, toNodeRequest } from './node-bridge';
+import { OAUTH_MAX_BODY_BYTES } from './oauth-config';
 
 describe('node-bridge', () => {
   it('gives the Node handler the method, path with query, headers and body of the web request', async () => {
@@ -47,5 +48,12 @@ describe('node-bridge', () => {
   it('marks an https request as encrypted, so the provider sees the right scheme', () => {
     expect((toNodeRequest(new Request('https://interakt.example/x')).socket as unknown as { encrypted?: boolean }).encrypted).toBe(true);
     expect((toNodeRequest(new Request('http://interakt.example/x')).socket as unknown as { encrypted?: boolean }).encrypted).toBeUndefined();
+  });
+
+  it('answers 413 for a body over the cap, without calling the handler', async () => {
+    let called = false;
+    const response = await runNodeHandler(() => { called = true; }, new Request('http://localhost:3000/oauth/token', { method: 'POST', body: 'x'.repeat(OAUTH_MAX_BODY_BYTES + 1) }));
+    expect(response.status).toBe(413);
+    expect(called).toBe(false);
   });
 });
