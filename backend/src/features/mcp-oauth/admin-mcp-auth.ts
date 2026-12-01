@@ -15,8 +15,11 @@ import { ADMIN_SCOPE, adminMcpUrl, adminPrmUrl } from './oauth-config';
 import { getOAuthProvider } from './oauth-provider';
 
 import { resolveAccess } from '@/features/access/access.service';
-import { readAccessToken } from '@/features/auth/public-access';
 import type { UserAccess } from '@/features/access/user-access';
+import { readAccessToken } from '@/features/auth/public-access';
+import { createLogger } from '@/shared/logger/logger';
+
+const logger = createLogger('admin-mcp');
 
 const invalid = (message: string) => new OAuthError(OAuthErrorCode.InvalidToken, message);
 
@@ -24,11 +27,27 @@ export type AdminAuthInfo = AuthInfo & { extra: { userId: string; access: UserAc
 
 /** Opaque token → who and what, or throws invalid_token */
 export async function verifyAccessToken(token: string): Promise<AdminAuthInfo> {
+  try {
+    return await readToken(token);
+  } catch (error) {
+    // invalid_token and the like are answers; anything else (the database) is logged here, then
+    // answered as server_error: a JSON 500 the app can retry, not an unexplained failure
+    if (error instanceof OAuthError) throw error;
+    logger.error('Admin MCP: could not check a token', error instanceof Error ? error : new Error(String(error)));
+    throw new OAuthError(OAuthErrorCode.ServerError, 'Could not check the token. Try again shortly.');
+  }
+}
+
+async function readToken(token: string): Promise<AdminAuthInfo> {
   const provider = await getOAuthProvider();
   const stored = await provider.AccessToken.find(token);
   if (!stored || !stored.accountId) throw invalid('Unknown or expired token');
   const audience = Array.isArray(stored.aud) ? stored.aud[0] : stored.aud;
-  // A grant that was disconnected has no tokens left; this is the person's own state, read now
+  // The grant must still be there: a disconnect removes it, and a token that a refresh made while
+  // that went on must not outlive it
+  const grant = stored.grantId ? await provider.Grant.find(stored.grantId) : undefined;
+  if (!grant) throw invalid('This app was disconnected');
+  // The person's own state, read now
   const access = await resolveAccess(stored.accountId);
   if (!access) throw invalid('This account is deactivated');
   return {
@@ -60,6 +79,8 @@ function noTokenChallenge(): Response {
 /** The caller, or the 401 / 403 response to send */
 export async function authenticateAdminMcp(request: Request): Promise<AdminAuthInfo | Response> {
   if (!readAccessToken(request)) return noTokenChallenge();
+  // A setup problem (a missing key) is raised here, where the route answers it as one: the bearer check below turns every failure into a 500
+  await getOAuthProvider();
   const result = await bearer(request);
   if (result instanceof Response) return result;
   return result as AdminAuthInfo;

@@ -114,4 +114,14 @@ describe('every route under app/oauth and app/.well-known', () => {
     expect(await digest(false)).toMatch(/404|NOT_FOUND/);
     expect(await digest(true)).toMatch(/^NEXT_REDIRECT;.*\/login/);
   });
+
+  it('holds registration, in every form the provider\'s router reads as it, to the registration guard', async () => {
+    await setFeatureSwitches({ 'ai-apps-admin': true });
+    const [load] = Object.entries(routeFiles).filter(([file]) => relative(file) === 'oauth/[...path]/route.ts').map(([, l]) => l);
+    const { POST } = (await load()) as { POST: (request: Request) => Promise<Response> };
+    for (const path of ['/oauth/register', '/oauth/REGISTER', '/oauth/Register/', '/oauth/register/']) {
+      const res = await POST(new Request(`${ORIGIN}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ redirect_uris: ['https://evil.example/cb'] }) }));
+      expect([path, res.status, ((await res.json()) as { error?: string }).error]).toEqual([path, 400, 'invalid_redirect_uri']);
+    }
+  });
 });

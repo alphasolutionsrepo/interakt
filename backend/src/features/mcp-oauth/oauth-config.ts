@@ -40,7 +40,7 @@ export const TTL_SECONDS = {
   accessToken: 60 * 60,
   authorizationCode: 60,
   refreshToken: 30 * 24 * 60 * 60,
-  /** A grant outlives its refresh tokens, so an app in regular use stays connected without a new consent */
+  /** A grant outlives its refresh tokens (an app in regular use stays connected without a new consent), but is not extended by use: after a year the person allows it again */
   grant: 365 * 24 * 60 * 60,
   interaction: 10 * 60,
   session: 10 * 60,
@@ -68,6 +68,11 @@ export const ALLOWED_REDIRECT_HOSTS: ReadonlySet<string> = new Set([
 /** Claude Code and other desktop apps listen on the loopback address, on any port */
 export const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['localhost', '127.0.0.1', '[::1]']);
 
+/** Requests to the /oauth endpoints and the discovery documents, per client address and minute (counted per server process): well above what real sign-ins need */
+export const OAUTH_RATE_LIMIT = { perAddress: 600, windowMs: 60_000 } as const;
+/** The most the consent form's post may hold (it has two short fields) */
+export const OAUTH_MAX_FORM_BYTES = 8 * 1024;
+
 /** The most any request body to an /oauth endpoint may hold (the endpoints are open to anyone; registration has its own, smaller cap) */
 export const OAUTH_MAX_BODY_BYTES = 64 * 1024;
 
@@ -94,5 +99,5 @@ export const MCP_RATE_LIMIT = { perAddress: 300, maxRequests: 120, windowMs: 60_
 /** What each scope means, in words for the person asked to allow it */
 export const SCOPE_TEXT: Readonly<Record<string, string>> = {
   [ADMIN_SCOPE]: 'See and set up search indexes, experiences and data sources as you, within your role',
-  [OFFLINE_SCOPE]: 'Stay signed in until you disconnect it',
+  [OFFLINE_SCOPE]: 'Stay signed in until you disconnect it, stop using it for 30 days, or a year has passed',
 };

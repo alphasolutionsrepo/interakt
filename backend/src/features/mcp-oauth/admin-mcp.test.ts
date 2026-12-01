@@ -57,6 +57,20 @@ describe('every request is logged', () => {
   });
 });
 
+describe('a request refused after sign-in is logged with why', () => {
+  const refusals = () => logs.filter((l) => l.message === 'Admin MCP request refused').map((l) => l.context);
+
+  it('for the per-person limit, the method and a body that is too large or not JSON', async () => {
+    await handleAdminMcp(new Request('http://localhost:3000/api/v1/admin/mcp', { method: 'GET', headers: { 'x-test-ip': '203.0.113.5' } }));
+    await call('not json');
+    await call(JSON.stringify({ pad: 'x'.repeat(MCP_RATE_LIMIT.maxBodyBytes) }));
+    for (let i = 0; i < MCP_RATE_LIMIT.maxRequests - 3; i++) await call(rpc('tools/list'));
+    await call(rpc('tools/list'));
+    expect(refusals().map((c) => c.reason)).toEqual(['method-not-allowed', 'not-json', 'too-large', 'rate-limited']);
+    expect(refusals()[0]).toMatchObject({ userId: 'u1', clientId: 'app-1', httpMethod: 'GET' });
+  });
+});
+
 describe('before anything is read', () => {
   it('limits calls per client address before the token is looked up: the check is not even asked once over the limit', async () => {
     for (let i = 0; i < MCP_RATE_LIMIT.perAddress; i++) await call(rpc('tools/list'), { ip: '198.51.100.9' });

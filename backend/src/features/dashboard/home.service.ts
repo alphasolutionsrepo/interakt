@@ -28,6 +28,7 @@ import {
 import { LIVE_SOURCES } from '@/features/analytics/analytics.types';
 import type { Area } from '@/features/feature-switches/areas';
 import type { HealthCheckOutput } from '@/features/jobs/handlers/health-check.handler';
+import { QUEUE } from '@/features/jobs/job-queues';
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('home');
@@ -723,14 +724,14 @@ async function readUsage(): Promise<{ anyTraffic: boolean; askedAQuestion: boole
   return { anyTraffic: searches.length > 0 || turns.length > 0, askedAQuestion: sessions.length > 0 };
 }
 
-/** Background job runs lately, most recent first (the frequent health check left out) */
+/** Background job runs lately, most recent first (the frequent health check left out, and the hourly housekeeping unless it failed) */
 async function readRecentJobs(since: Date): Promise<Array<{ id: string; name: string; state: string; at: Date }>> {
   try {
     const { db } = await import('@/db/index');
     const rows = (await db.execute(sql`
       SELECT id, name, state, completed_on FROM pgboss.job
       WHERE state IN ('completed', 'failed') AND completed_on >= ${since}
-        AND name <> 'health-check' AND strpos(name, '__pgboss__') = 0 AND strpos(name, '.default-schedule-set') = 0
+        AND name <> 'health-check' AND NOT (state = 'completed' AND name = ${QUEUE.OAUTH_CLEANUP}) AND strpos(name, '__pgboss__') = 0 AND strpos(name, '.default-schedule-set') = 0
       ORDER BY completed_on DESC
       LIMIT 5
     `)) as unknown as Array<{ id: string; name: string; state: string; completed_on: Date | string }>;

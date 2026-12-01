@@ -9,10 +9,12 @@
 
 import 'server-only';
 
-import { OAUTH_AREA } from './oauth-config';
+import { OAUTH_AREA, OAUTH_RATE_LIMIT } from './oauth-config';
 import { OAuthSetupError } from './oauth-keys';
 
 import { isAreaOn } from '@/features/feature-switches/feature-switches.service';
+import { clientKey, clientLabel, limitFor } from '@/shared/api/client-ip';
+import { rateLimiter } from '@/shared/api/rate-limit';
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('mcp-oauth');
@@ -37,15 +39,32 @@ export function setupProblemResponse(error: OAuthSetupError): Response {
   return Response.json({ error: 'server_error', error_description: 'Sign-in for AI apps is not set up on this server. Ask an Admin to check Health.' }, { status: 503, headers: noStore });
 }
 
-export function oauthRoute<A extends unknown[]>(handler: (...args: A) => Promise<Response>): (...args: A) => Promise<Response> {
+/** The answer for a client address over the limit, or null */
+function refuseIfOverAddressLimit(request: Request): Response | null {
+  const client = clientKey(request);
+  const { allowed, retryAfter } = rateLimiter.check(`oauth-address:${client.key}`, limitFor(client, OAUTH_RATE_LIMIT.perAddress), OAUTH_RATE_LIMIT.windowMs);
+  if (allowed) return null;
+  logger.warn('Sign-in for AI apps: requests over the per-address limit', { client: clientLabel(client), retryAfter });
+  return Response.json({ error: 'temporarily_unavailable', error_description: 'Too many requests. Try again later.' }, { status: 429, headers: { ...noStore, 'Retry-After': String(retryAfter ?? 60) } });
+}
+
+/** Any other failure, as the JSON error an OAuth client reads (never the framework's bare 500) */
+function serverErrorResponse(error: unknown): Response {
+  logger.error('Sign-in for AI apps failed', error instanceof Error ? error : new Error(String(error)));
+  return Response.json({ error: 'server_error', error_description: 'Something went wrong on the server. Try again later.' }, { status: 500, headers: noStore });
+}
+
+export function oauthRoute<A extends [Request, ...unknown[]]>(handler: (...args: A) => Promise<Response>): (...args: A) => Promise<Response> {
   return async (...args: A) => {
+    const tooMany = refuseIfOverAddressLimit(args[0]);
+    if (tooMany) return tooMany;
     const off = await refuseIfAiAppsOff();
     if (off) return off;
     try {
       return await handler(...args);
     } catch (error) {
       if (error instanceof OAuthSetupError) return setupProblemResponse(error);
-      throw error;
+      return serverErrorResponse(error);
     }
   };
 }

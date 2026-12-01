@@ -37,8 +37,9 @@ A person who manages users also sees the connections of the people whose account
 
 - The app never sees your password. You sign in to Interakt, and the app gets a token that works only for the admin address.
 - Every call is checked against your account at that moment. A deactivated account, a changed role or a disconnected app takes effect on the next call.
-- A token lasts an hour and is renewed in the background. A connection that is not used for 30 days has to be made again.
-- Every request is logged with who made it, which app, what kind of request it was and, for a tool call, which tool.
+- A token lasts an hour and is renewed in the background. A connection that is not used for 30 days has to be made again, and every connection lasts at most a year before you are asked to allow it again.
+- Every request from a signed-in app is logged with who made it, which app, what kind of request it was and, for a tool call, which tool. One that is refused (too many requests, a wrong method, a body that is too large or not valid) is logged with the reason.
+- A token only works while its connection exists: disconnecting stops every token at once.
 
 ## Firewalls
 

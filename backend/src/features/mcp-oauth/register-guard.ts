@@ -13,6 +13,7 @@ import 'server-only';
 
 import { countRegisteredOAuthClients } from './oauth-adapter';
 import { ALLOWED_REDIRECT_HOSTS, LOOPBACK_HOSTS, OAUTH_PATHS, REGISTRATION_LIMITS } from './oauth-config';
+import { providerRouteKey } from './oauth-paths';
 
 import { clientKey, limitFor } from '@/shared/api/client-ip';
 import { rateLimiter } from '@/shared/api/rate-limit';
@@ -35,8 +36,9 @@ export function isAllowedRedirectUri(value: unknown): boolean {
   return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname) && url.pathname === '/callback';
 }
 
+/** Whether the provider would treat this as a registration (case and a trailing slash don't matter to its router) */
 export function isRegistrationRequest(request: Request): boolean {
-  return request.method === 'POST' && new URL(request.url).pathname === OAUTH_PATHS.register;
+  return request.method.toUpperCase() === 'POST' && providerRouteKey(new URL(request.url).pathname) === OAUTH_PATHS.register;
 }
 
 /** The registration's JSON text, read with a cap (never held whole when it is larger), or null when it is too large */

@@ -25,7 +25,7 @@ const ORIGIN = vi.hoisted(() => {
 import { disconnectAllForUser, listConnections } from './connections.service';
 import { consentCsrfToken } from './consent-csrf';
 import { answerConsent, beginInteraction, PROBLEM_TEXT, showConsent } from './interaction-flow';
-import { MCP_RATE_LIMIT, OAUTH_MAX_BODY_BYTES, OAUTH_PATHS, REGISTRATION_LIMITS } from './oauth-config';
+import { MCP_RATE_LIMIT, OAUTH_MAX_BODY_BYTES, OAUTH_MAX_FORM_BYTES, OAUTH_PATHS, OAUTH_RATE_LIMIT, REGISTRATION_LIMITS } from './oauth-config';
 import { getOAuthProvider } from './oauth-provider';
 
 import * as aasRoute from '@/app/.well-known/oauth-authorization-server/route';
@@ -289,6 +289,37 @@ describe('registering an app', () => {
     expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).toHaveLength(0);
   });
 
+  it.each(['/oauth/register', '/oauth/REGISTER', '/oauth/Register/', '/oauth/register/', '/OAUTH/register'])('holds %s to the guard, as the provider\'s router reads it as registration', async (path) => {
+    const post = (redirect: string) => oauthRoute.POST(new Request(`${ORIGIN}${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9' },
+      body: JSON.stringify({ client_name: 'App', redirect_uris: [redirect] }),
+    }));
+    const refused = await post('https://evil.example/steal');
+    expect(refused.status).toBe(400);
+    expect((await refused.json()).error).toBe('invalid_redirect_uri');
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).toHaveLength(0);
+    // The same address does reach the provider for an allowed one: the guard is not just refusing the form
+    expect((await post(REDIRECT)).status).toBe(201);
+  });
+
+  it.each(['/oauth/%72egister', '/oauth//register', '/oauth/register//', '/oauth/register%2F'])('does not register anything through %s', async (path) => {
+    const res = await oauthRoute.POST(new Request(`${ORIGIN}${path}`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9' },
+      body: JSON.stringify({ client_name: 'App', redirect_uris: ['https://evil.example/steal'] }),
+    }));
+    expect(res.status).not.toBe(201);
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).toHaveLength(0);
+  });
+
+  it('passes a rewritten registration on with the right length, even when the caller declared the original one', async () => {
+    const original = JSON.stringify({ client_name: `  ${'A'.repeat(400)}\n`, redirect_uris: [REDIRECT] });
+    const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9', 'content-length': String(Buffer.byteLength(original)) }, body: original,
+    }));
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { client_name: string }).client_name).toHaveLength(REGISTRATION_LIMITS.maxNameLength);
+  });
+
   it('stores an app\'s name bounded and clean, so the consent screen shows no more than that', async () => {
     const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
       method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '203.0.113.9' },
@@ -307,6 +338,39 @@ describe('registering an app', () => {
       expect(res.status).toBe(404);
       expect(res.headers.get('location')).toBeNull();
     }
+  });
+
+  it('limits every /oauth request per client address, and counts another address apart', async () => {
+    const get = (ip: string) => oauthRoute.GET(new Request(`${ORIGIN}/oauth/jwks`, { headers: { 'x-test-ip': ip } }));
+    for (let i = 0; i < OAUTH_RATE_LIMIT.perAddress; i++) expect((await get('198.51.100.20')).status).toBe(200);
+    const over = await get('198.51.100.20');
+    expect(over.status).toBe(429);
+    expect(over.headers.get('retry-after')).toBeTruthy();
+    expect(await over.json()).toMatchObject({ error: 'temporarily_unavailable' });
+    expect((await get('198.51.100.21')).status).toBe(200);
+  }, 60_000);
+
+  it('answers any other failure as a JSON server_error (500), not a framework error, and logs it', async () => {
+    const provider = await getOAuthProvider();
+    vi.spyOn(provider, 'callback').mockImplementation(() => { throw new Error('database went away'); });
+    const res = await oauthRoute.GET(new Request(`${ORIGIN}/oauth/jwks`, { headers: { 'x-test-ip': '203.0.113.9' } }));
+    vi.restoreAllMocks();
+    expect(res.status).toBe(500);
+    expect(res.headers.get('content-type')).toMatch(/json/);
+    expect(await res.json()).toMatchObject({ error: 'server_error' });
+  });
+
+  it('answers 413 to an oversized consent form post', async () => {
+    const { body } = await register();
+    as(await makeUser(ADMIN_ROLE_ID));
+    const browser = new Browser();
+    const res = await browser.oauth(authorizeUrl({ clientId: body.client_id! }, pkce().challenge, 's'));
+    const uid = new URL(res.headers.get('location')!, ORIGIN).pathname.split('/').pop()!;
+    const post = await decisionRoute.POST(
+      browser.request(OAUTH_PATHS.decision(uid), { method: 'POST', body: new URLSearchParams({ action: 'allow', csrf: 'x'.repeat(OAUTH_MAX_FORM_BYTES) }) }),
+      { params: Promise.resolve({ uid }) },
+    );
+    expect(post.status).toBe(413);
   });
 
   it('answers 413 to an oversized post on any /oauth endpoint, such as the token endpoint', async () => {
@@ -503,6 +567,11 @@ describe('the Interakt session decides every authorization', () => {
 describe('the admin MCP address', () => {
   beforeEach(switchOn);
 
+  /** A grant for the person (what a real token belongs to), so only the token's own fields are under test */
+  async function seedGrant(accountId: string, id: string) {
+    await testDb.db.insert(oauthRecords).values({ kind: 'Grant', id, expiresAt: new Date(Date.now() + 86400_000), payload: { jti: id, accountId, clientId: 'c' } });
+  }
+
   it('answers a call with no token 401 with the challenge, and no error code (RFC 6750)', async () => {
     const res = await mcp(null, 'tools/list');
     expect(res.status).toBe(401);
@@ -529,6 +598,27 @@ describe('the admin MCP address', () => {
     expect(answers.at(-1)).toBe(429);
   }, 60_000);
 
+  it('refuses a token whose grant is gone (a refresh that raced a disconnect), and a token with no grant at all', async () => {
+    const { tokens } = await connect(await makeUser(ADMIN_ROLE_ID));
+    expect((await mcp(tokens.body.access_token, 'tools/list')).status).toBe(200);
+    // Only the grant goes: the token a refresh made at that moment is still stored
+    await testDb.db.delete(oauthRecords).where(eq(oauthRecords.kind, 'Grant'));
+    const res = await mcp(tokens.body.access_token, 'tools/list');
+    expect(res.status).toBe(401);
+    expect(res.www).toMatch(/disconnected/);
+  });
+
+  it('answers a JSON server_error (not a bare 500) when the token can\'t be checked because the database failed', async () => {
+    const { tokens } = await connect(await makeUser(ADMIN_ROLE_ID));
+    const provider = await getOAuthProvider();
+    vi.spyOn(provider.AccessToken, 'find').mockRejectedValue(new Error('database went away'));
+    const res = await adminMcpRoute.POST(new NextRequest(MCP, { method: 'POST', headers: { authorization: `Bearer ${tokens.body.access_token}`, 'content-type': 'application/json' }, body: '{}' }));
+    expect(res.status).toBe(500);
+    expect(res.headers.get('content-type')).toMatch(/json/);
+    expect(await res.json()).toMatchObject({ error: 'server_error' });
+    vi.restoreAllMocks();
+  });
+
   it('refuses a token it does not know, with invalid_token', async () => {
     const res = await mcp('not-a-token', 'tools/list');
     expect(res.status).toBe(401);
@@ -537,9 +627,10 @@ describe('the admin MCP address', () => {
 
   it('refuses a token made for another resource', async () => {
     const admin = await makeUser(ADMIN_ROLE_ID);
+    await seedGrant(admin.id, 'grant-other-audience-token');
     await testDb.db.insert(oauthRecords).values({
-      kind: 'AccessToken', id: 'other-audience-token', expiresAt: new Date(Date.now() + 3600_000),
-      payload: { jti: 'other-audience-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: 'https://evil.example/mcp', scope: 'mcp:admin', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) },
+      kind: 'AccessToken', id: 'other-audience-token', grantId: 'grant-other-audience-token', expiresAt: new Date(Date.now() + 3600_000),
+      payload: { jti: 'other-audience-token', grantId: 'grant-other-audience-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: 'https://evil.example/mcp', scope: 'mcp:admin', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) },
     });
     const res = await mcp('other-audience-token', 'tools/list');
     expect(res.status).toBe(401);
@@ -548,9 +639,10 @@ describe('the admin MCP address', () => {
 
   it('refuses a token without the admin scope', async () => {
     const admin = await makeUser(ADMIN_ROLE_ID);
+    await seedGrant(admin.id, 'grant-no-scope-token');
     await testDb.db.insert(oauthRecords).values({
-      kind: 'AccessToken', id: 'no-scope-token', expiresAt: new Date(Date.now() + 3600_000),
-      payload: { jti: 'no-scope-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: MCP, scope: 'offline_access', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) },
+      kind: 'AccessToken', id: 'no-scope-token', grantId: 'grant-no-scope-token', expiresAt: new Date(Date.now() + 3600_000),
+      payload: { jti: 'no-scope-token', grantId: 'grant-no-scope-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: MCP, scope: 'offline_access', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) },
     });
     expect((await mcp('no-scope-token', 'tools/list')).status).toBe(403);
   });

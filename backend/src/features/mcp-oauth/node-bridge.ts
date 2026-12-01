@@ -31,11 +31,14 @@ export function toNodeRequest(request: Request, body?: Buffer): IncomingMessage 
   const headers: Record<string, string> = {};
   const raw: string[] = [];
   request.headers.forEach((value, key) => {
+    // With a body given, its length is the truth: the request's own (it may have been rewritten) is dropped
+    if (body && (key === 'content-length' || key === 'transfer-encoding')) return;
     headers[key] = value;
     raw.push(key, value);
   });
-  if (body && body.length && !headers['content-length'] && !headers['transfer-encoding']) {
+  if (body && body.length) {
     headers['content-length'] = String(body.length);
+    raw.push('content-length', headers['content-length']);
   }
   // A web Request built in-process may carry no Host; the provider builds its absolute addresses from it
   if (!headers.host) {

@@ -49,4 +49,17 @@ describe('the oauth-cleanup job', () => {
     await expect(oauthCleanupWorker()).rejects.toThrow('database went away');
     failing.mockRestore();
   });
+
+  it('also removes a self-registered app unused for a month, and keeps one in use or recent', async () => {
+    const old = new Date(Date.now() - 31 * 86_400_000);
+    const future = new Date(Date.now() + 3_600_000);
+    await testDb.db.insert(oauthRecords).values([
+      { kind: 'Client', id: 'idle-app', payload: { client_id: 'idle-app' }, createdAt: old },
+      { kind: 'Client', id: 'used-app', payload: { client_id: 'used-app' }, createdAt: old },
+      { kind: 'Client', id: 'new-app', payload: { client_id: 'new-app' } },
+      { kind: 'Grant', id: 'g', payload: { clientId: 'used-app' }, expiresAt: future },
+    ]);
+    expect(await oauthCleanupWorker()).toEqual({ removed: 1 });
+    expect((await testDb.db.select({ id: oauthRecords.id }).from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).map((r) => r.id).sort()).toEqual(['new-app', 'used-app']);
+  });
 });
