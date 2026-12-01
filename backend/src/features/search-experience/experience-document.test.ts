@@ -17,6 +17,8 @@ import { failedIndexOf, getExperienceDocument } from './experience-document';
 import { NoSourcesError } from './experience-search';
 import type { SearchExperienceWithIndexes } from './search-experience.types';
 
+import { currentVisitorInputs, visitorInputsFor } from '@/features/telemetry/redact-visitor-text';
+
 const managedSource = (id: string, isActive = true) => ({ searchIndexId: id, searchIndex: { name: `Index ${id}`, isActive } });
 const externalSource = (id: string, isActive = true) => ({ dataSourceId: id, dataSource: { name: `Source ${id}`, isActive } });
 const experience = (managed: ReturnType<typeof managedSource>[], external: ReturnType<typeof externalSource>[]) =>
@@ -94,5 +96,20 @@ describe('when a lookup fails', () => {
 
   it('answers null when every source says "not found"', async () => {
     expect(await getExperienceDocument(experience([managedSource('m1')], [externalSource('e1')]), 'a1')).toBeNull();
+  });
+});
+
+describe('the id is the caller\'s text', () => {
+  it('is in the visitor-input scope while an external source is asked, so its logs redact it', async () => {
+    let seen: unknown;
+    lookups.external.mockImplementation(async () => { seen = currentVisitorInputs().query; return externalHit; });
+    await getExperienceDocument(experience([], [externalSource('e1')]), 'secret-id-42');
+    expect([seen].flat()).toContain('secret-id-42');
+  });
+
+  it('travels on the failure it throws, for whoever logs it later', async () => {
+    lookups.external.mockRejectedValue(new Error('engine refused secret-id-42'));
+    const error = await getExperienceDocument(experience([], [externalSource('e1')]), 'secret-id-42').catch((e: unknown) => e);
+    expect([visitorInputsFor(error).query].flat()).toContain('secret-id-42');
   });
 });

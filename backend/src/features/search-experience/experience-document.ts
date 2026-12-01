@@ -18,6 +18,7 @@ import type { SearchExperienceWithIndexes } from './search-experience.types';
 
 import { getExternalSourceDocument } from '@/features/data-source/external-search/external-search.service';
 import * as searchService from '@/features/search/search.service';
+import { runWithVisitorInputs } from '@/features/telemetry/redact-visitor-text';
 import { failureLevel } from '@/shared/errors/to-app-error';
 import { createLogger } from '@/shared/logger/logger';
 
@@ -50,6 +51,15 @@ export interface ExperienceDocument {
  *   document may be in the source that failed, so that is not "not found")
  */
 export async function getExperienceDocument(
+  experience: SearchExperienceWithIndexes,
+  documentId: string,
+  from?: Pick<HitOrigin, 'id' | 'kind'>,
+): Promise<ExperienceDocument | null> {
+  // The id is the caller's text, as in getDocumentById: lookup failures and their logs redact it
+  return runWithVisitorInputs({ query: documentId, experienceId: experience.id }, () => lookUpDocument(experience, documentId, from));
+}
+
+async function lookUpDocument(
   experience: SearchExperienceWithIndexes,
   documentId: string,
   from?: Pick<HitOrigin, 'id' | 'kind'>,

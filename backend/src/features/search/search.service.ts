@@ -826,16 +826,22 @@ export interface GetDocumentResponse {
  */
 export function getDocumentById(
     identifier: SearchIndexIdentifier,
-    documentId: string
+    documentId: string,
+    options: GetDocumentOptions = {},
 ): Promise<GetDocumentResponse | null> {
     // What the visitor named (Find Record) goes with an error the lookup throws, like a query
-    return runWithVisitorInputs({ query: documentId, experienceId: experienceContextStore.getStore()?.experienceId }, () => runGetDocumentById(identifier, documentId));
+    return runWithVisitorInputs({ query: documentId, experienceId: experienceContextStore.getStore()?.experienceId }, () => runGetDocumentById(identifier, documentId, options));
+}
+
+interface GetDocumentOptions {
+    /** Show the document as a search hit shows it: an index that shows no fields gives its id only (public callers) */
+    asSearchShows?: boolean;
 }
 
 async function runGetDocumentById(
     identifier: SearchIndexIdentifier,
     documentId: string,
-    options: { /** Show the document as a search hit shows it: an index that shows no fields gives its id only (public callers) */ asSearchShows?: boolean } = {},
+    options: GetDocumentOptions,
 ): Promise<GetDocumentResponse | null> {
     try {
         // Get search index
