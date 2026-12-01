@@ -25,6 +25,8 @@ const logger = createLogger('jobs');
 interface JobsGlobal {
   boss: PgBoss | null;
   startPromise: Promise<PgBoss | null> | null;
+  /** Set once shutdown has begun: nothing may start an engine that no one would stop */
+  stopping?: boolean;
 }
 
 const globalRef = globalThis as typeof globalThis & { __interaktJobs?: JobsGlobal };
@@ -60,6 +62,10 @@ export function getBoss(): PgBoss {
 export async function ensureJobsStarted(): Promise<PgBoss | null> {
   if (store.boss) return store.boss;
   if (store.startPromise) return store.startPromise;
+  if (store.stopping) {
+    logger.info('Background jobs not started: the app is shutting down');
+    return null;
+  }
 
   if (process.env.ENABLE_JOBS === 'false') {
     logger.info('Background jobs disabled (ENABLE_JOBS=false)');
@@ -157,6 +163,7 @@ export async function startJobs(): Promise<void> {
  */
 export async function stopJobs(timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
+  store.stopping = true;
   if (store.startPromise) {
     let timer: NodeJS.Timeout | undefined;
     const patience = new Promise<void>(resolve => (timer = setTimeout(resolve, timeoutMs)));

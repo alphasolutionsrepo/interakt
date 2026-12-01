@@ -67,7 +67,7 @@ const globalRef = globalThis as typeof globalThis & { __interaktShutdown?: Shutd
 /**
  * The one SIGTERM/SIGINT handler. The first signal runs the steps and then exits; a second signal,
  * or the time limit running out, exits at once. Only installs when NEXT_MANUAL_SIG_HANDLE is set
- * (`npm run start` sets it): without it Next.js has its own handler that exits straight away and the
+ * (the Docker image and `npm run start` set it): without it Next.js has its own handler that exits straight away and the
  * two would race. Calling it again does nothing. Returns whether it installed.
  */
 export function installShutdownHandlers(

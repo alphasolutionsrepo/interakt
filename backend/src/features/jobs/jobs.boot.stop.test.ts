@@ -83,4 +83,13 @@ describe('stopJobs', () => {
     await stopJobs();
     expect(pg.stop).not.toHaveBeenCalled();
   });
+
+  it('starts no new engine once shutdown has begun', async () => {
+    const { ensureJobsStarted, stopJobs, isJobsReady } = await import('./jobs.boot');
+    await stopJobs(1000);
+
+    expect(await ensureJobsStarted()).toBeNull();
+    expect(isJobsReady()).toBe(false);
+    expect(pg.stop).not.toHaveBeenCalled();
+  });
 });

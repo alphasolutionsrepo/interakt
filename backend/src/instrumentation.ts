@@ -88,7 +88,7 @@ export async function register() {
     void startJobs();
 
     // One owner for SIGTERM/SIGINT: stop the jobs engine, drain analytics, shut down telemetry
-    // and close providers before the process exits (needs NEXT_MANUAL_SIG_HANDLE, set by `npm run start`)
+    // and close providers before the process exits (needs NEXT_MANUAL_SIG_HANDLE, set by the Docker image and `npm run start`)
     const { installShutdownHandlers } = await import('@/shared/setup/graceful-shutdown');
     const { shutdownSteps } = await import('@/shared/setup/shutdown-steps');
     installShutdownHandlers(shutdownSteps);

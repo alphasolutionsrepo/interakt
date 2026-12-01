@@ -64,3 +64,16 @@ describe('npm run start', () => {
     expect(pkg.scripts.start).toMatch(/NEXT_MANUAL_SIG_HANDLE=true\s+next start/);
   });
 });
+
+describe('the Docker image', () => {
+  const dockerfile = () => readFileSync(path.resolve(__dirname, '../docker/Dockerfile'), 'utf8');
+
+  it('sets NEXT_MANUAL_SIG_HANDLE', () => {
+    expect(dockerfile()).toMatch(/^ENV NEXT_MANUAL_SIG_HANDLE=true$/m);
+  });
+
+  it('runs node as the main process, so a stop signal reaches the shutdown handler (not npm, whose shell stops it)', () => {
+    const cmd = dockerfile().match(/^CMD (.+)$/m)?.[1];
+    expect(cmd && JSON.parse(cmd)[0]).toBe('node');
+  });
+});
