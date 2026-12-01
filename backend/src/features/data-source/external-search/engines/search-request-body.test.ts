@@ -24,10 +24,11 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-/** The JSON body of the single request the caller made. */
+/** The JSON body of the single search request the caller made (the POSTs: callAzureAISearch makes no other request). */
 function sentBody(): Record<string, unknown> {
-  expect(fetchMock).toHaveBeenCalledOnce();
-  return JSON.parse(fetchMock.mock.calls[0][1].body as string);
+  const searches = fetchMock.mock.calls.filter(([, init]) => init.method === 'POST');
+  expect(searches).toHaveLength(1);
+  return JSON.parse(searches[0][1].body as string);
 }
 
 const AZURE = { endpoint: 'https://acme.search.windows.net', indexName: 'catalog', apiKey: 'k' };
@@ -38,6 +39,19 @@ describe('callAzureAISearch', () => {
     await callAzureAISearch(AZURE, { query: 'sweater', maxResults: 10, filter: "brand eq 'Vesper'" });
 
     expect(sentBody().filter).toBe("brand eq 'Vesper'");
+  });
+
+  it('adds the key field to a narrowed $select so every hit has its id, and strips it again unless asked for', async () => {
+    fetchMock.mockImplementation(async () => Response.json({ value: [{ '@search.score': 1, sku: 'k1', title: 'Pan' }] }));
+    const narrowed = await callAzureAISearch(AZURE, { query: 'pan', maxResults: 10, selectFields: ['title'], keyField: 'sku' });
+    expect(sentBody().select).toBe('title,sku');
+    expect(narrowed.data).toMatchObject({ results: [{ id: 'k1', data: { title: 'Pan' } }] });
+    expect((narrowed.data as { results: Array<{ data: object }> }).results[0].data).not.toHaveProperty('sku');
+
+    fetchMock.mockClear();
+    const asked = await callAzureAISearch(AZURE, { query: 'pan', maxResults: 10, selectFields: ['title', 'sku'], keyField: 'sku' });
+    expect(sentBody().select).toBe('title,sku');
+    expect((asked.data as { results: Array<{ data: object }> }).results[0].data).toHaveProperty('sku', 'k1');
   });
 
   it('sends orderby', async () => {

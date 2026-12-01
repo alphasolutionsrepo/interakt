@@ -15,6 +15,7 @@ import {
   MAX_QUERY_UNDERSTANDING_TIMEOUT_MS,
 } from './search-experience.types';
 
+import { MCP_ACCESS_VALUES } from '@/shared/constants/mcp-access';
 import { isLanguageTag, LANGUAGE_TAG_MAX_LENGTH } from '@/shared/utils/language-tag';
 import { z } from '@/shared/validation/zod';
 
@@ -140,6 +141,8 @@ export const rateLimitConfigSchema = z.object({
   searchPerMinute: z.number().int().min(1).max(1000),
   summaryPerMinute: z.number().int().min(1).max(500).optional(),
   requestsPerDay: z.number().int().min(1).optional(),
+  mcpPerMinute: z.number().int().min(1).max(600).optional(),
+  mcpPerExperiencePerMinute: z.number().int().min(1).max(6000).optional(),
 });
 
 // ============================================================================
@@ -234,6 +237,7 @@ export const updateSearchExperienceSchema = z.object({
   rateLimitConfig: rateLimitConfigSchema.nullable().optional(),
   displayConfig: displayConfigSchema.nullable().optional(),
   isActive: z.boolean().optional(),
+  mcpAccess: z.enum(MCP_ACCESS_VALUES).optional(),
   telemetryDetailLevel: z.enum(['off', 'metadata', 'full']).optional(),
 });
 

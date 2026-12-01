@@ -9,9 +9,10 @@
 
 import 'server-only';
 
-import { sql, count, eq, gte, lte, and, isNotNull, type SQL } from 'drizzle-orm';
+import { sql, count, eq, gte, inArray, lte, and, isNotNull, type SQL } from 'drizzle-orm';
 import { createLogger } from '@/shared/logger/logger';
 import { abandonedTurn, buildSearchConditions, countedSearch, getDateRange, notTestTraffic, searchToolCall, toolCallRan, type DateRange, type TimeRange } from './analytics-query.service';
+import { LIVE_SOURCES } from './analytics.types';
 
 const logger = createLogger('analytics-experience-summary');
 
@@ -116,7 +117,7 @@ export async function getExperienceSummaries(
       .from(searchEvents)
       .where(
         and(
-          eq(searchEvents.source, 'api'),
+          inArray(searchEvents.source, LIVE_SOURCES),
           // A search experience's own searches; an AI experience's tool searches would make it
           // a search row whenever its chats in range were all tests
           eq(searchEvents.triggerType, 'user'),

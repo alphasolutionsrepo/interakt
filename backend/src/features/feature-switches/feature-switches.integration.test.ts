@@ -857,7 +857,7 @@ describe('who switches areas, and when it applies', () => {
     as(viewer);
     const read = await call(settingsRoute.GET, 'GET', '/api/settings/features');
     expect(read.status).toBe(200);
-    expect((read.body?.data as { areas: unknown[] }).areas).toHaveLength(7);
+    expect((read.body?.data as { areas: unknown[] }).areas).toHaveLength(8);
     expect((await call(settingsRoute.PUT, 'PUT', '/api/settings/features', { body: { areas: { chat: false } } })).status).toBe(403);
 
     // Even a role that may change settings isn't enough

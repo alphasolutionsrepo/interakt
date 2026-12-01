@@ -1110,6 +1110,7 @@ async function discoverAzureAISearchSchema(
         isFacetable: f.facetable ?? false,
         isFilterable: f.filterable ?? false,
         isRetrievable: f.retrievable !== false,
+        ...(f.key === true && { isKey: true }),
         // Azure rejects the entire request when asked to order by an unsortable field,
         // so this has to be carried through rather than assumed.
         isSortable: f.sortable ?? false,

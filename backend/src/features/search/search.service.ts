@@ -121,8 +121,8 @@ export interface SearchOptions {
     experienceId?: string;
     /** Experience slug */
     experienceSlug?: string;
-    /** Where the request originated: 'api', 'playground', 'admin_test' */
-    source?: 'api' | 'playground' | 'admin_test';
+    /** Where the request originated: 'api', 'mcp', 'playground', 'admin_test' */
+    source?: AnalyticsSource;
     /** Hybrid search config override from Search Experience */
     hybridConfig?: HybridConfigOverride;
     /** Search timeout in milliseconds */
@@ -826,15 +826,22 @@ export interface GetDocumentResponse {
  */
 export function getDocumentById(
     identifier: SearchIndexIdentifier,
-    documentId: string
+    documentId: string,
+    options: GetDocumentOptions = {},
 ): Promise<GetDocumentResponse | null> {
     // What the visitor named (Find Record) goes with an error the lookup throws, like a query
-    return runWithVisitorInputs({ query: documentId, experienceId: experienceContextStore.getStore()?.experienceId }, () => runGetDocumentById(identifier, documentId));
+    return runWithVisitorInputs({ query: documentId, experienceId: experienceContextStore.getStore()?.experienceId }, () => runGetDocumentById(identifier, documentId, options));
+}
+
+interface GetDocumentOptions {
+    /** Show the document as a search hit shows it: an index that shows no fields gives its id only (public callers) */
+    asSearchShows?: boolean;
 }
 
 async function runGetDocumentById(
     identifier: SearchIndexIdentifier,
-    documentId: string
+    documentId: string,
+    options: GetDocumentOptions,
 ): Promise<GetDocumentResponse | null> {
     try {
         // Get search index
@@ -861,7 +868,7 @@ async function runGetDocumentById(
 
         return {
             id: result.id!,
-            fields: result.source ?? {},
+            fields: options.asSearchShows && context.showsNoFields ? {} : result.source ?? {},
             indexId: searchIndex.id,
             indexName: searchIndex.name,
         };
@@ -892,9 +899,10 @@ async function runGetDocumentById(
  */
 export async function getDocumentByIdFromIndex(
     indexId: string,
-    documentId: string
+    documentId: string,
+    options?: Parameters<typeof getDocumentById>[2],
 ): Promise<GetDocumentResponse | null> {
-    return getDocumentById({ id: indexId }, documentId);
+    return getDocumentById({ id: indexId }, documentId, options);
 }
 
 /**

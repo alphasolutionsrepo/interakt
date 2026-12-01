@@ -17,9 +17,11 @@ import type {
 } from '@/db/schema/data-sources.schema';
 import { resolveExternalConnection } from './external-connection';
 import * as dataSourceService from '../data-source.service';
+import { getExternalDocument } from './external-document';
 import { searchAndLearn } from './search-and-learn';
 import type {
   ExternalSearchConnector,
+  ExternalSearchHit,
   ExternalSearchRequest,
   ExternalSearchResult,
 } from './external-search.types';
@@ -61,6 +63,28 @@ export async function searchExternalSource(
   dataSourceId: string,
   request: ExternalSearchRequest,
 ): Promise<ExternalSourceSearch> {
+  const { ds, connection, connector, fields } = await resolveExternalSource(dataSourceId);
+  const result = await searchAndLearn(connector, ds.id, connection, request, fields);
+
+  return { dataSource: { id: ds.id, name: ds.name, fields }, result };
+}
+
+/**
+ * Get one document of an external index by the id its hits carry, or null when the index has
+ * none (see external-document.ts for how each connector finds it).
+ *
+ * @throws Error when the data source is missing, inactive, not external, has no
+ *   connector, or the engine call fails
+ */
+export async function getExternalSourceDocument(
+  dataSourceId: string,
+  documentId: string,
+): Promise<{ hit: ExternalSearchHit | null; fields: DataSourceField[] }> {
+  const { connection, connector, fields } = await resolveExternalSource(dataSourceId);
+  return { hit: await getExternalDocument(connector, { ...connection, dataSourceId }, documentId, fields), fields };
+}
+
+async function resolveExternalSource(dataSourceId: string) {
   const ds = await dataSourceService.getDataSourceById(dataSourceId);
   if (!ds) throw new Error(`Data source not found: ${dataSourceId}`);
   if (ds.type !== 'search_index_external') {
@@ -75,7 +99,5 @@ export async function searchExternalSource(
   }
 
   const fields = (ds.schema as DataSourceSchema | null)?.fields ?? [];
-  const result = await searchAndLearn(connector, ds.id, connection, request, fields);
-
-  return { dataSource: { id: ds.id, name: ds.name, fields }, result };
+  return { ds, connection, connector, fields };
 }

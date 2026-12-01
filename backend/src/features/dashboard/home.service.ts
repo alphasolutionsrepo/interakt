@@ -11,7 +11,7 @@
 
 import 'server-only';
 
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 
 import { canOpenPage } from '@/features/access/page-permissions';
 import type { Permission } from '@/features/access/permissions';
@@ -25,6 +25,7 @@ import {
   getSearchTypeBreakdown,
   getZeroResultQueries,
 } from '@/features/analytics/analytics-query.service';
+import { LIVE_SOURCES } from '@/features/analytics/analytics.types';
 import type { Area } from '@/features/feature-switches/areas';
 import type { HealthCheckOutput } from '@/features/jobs/handlers/health-check.handler';
 import { createLogger } from '@/shared/logger/logger';
@@ -715,7 +716,7 @@ async function readUsage(): Promise<{ anyTraffic: boolean; askedAQuestion: boole
   if (!analyticsDB) return { anyTraffic: false, askedAQuestion: false };
   const { adminChatSessions, otelSpans, searchEvents } = await import('@/db/analytics-schema');
   const [searches, turns, sessions] = await Promise.all([
-    analyticsDB.select({ one: sql<number>`1` }).from(searchEvents).where(eq(searchEvents.source, 'api')).limit(1),
+    analyticsDB.select({ one: sql<number>`1` }).from(searchEvents).where(inArray(searchEvents.source, LIVE_SOURCES)).limit(1),
     analyticsDB.select({ one: sql<number>`1` }).from(otelSpans).where(eq(otelSpans.operationName, 'pipeline.v2.turn')).limit(1),
     analyticsDB.select({ one: sql<number>`1` }).from(adminChatSessions).limit(1),
   ]);
