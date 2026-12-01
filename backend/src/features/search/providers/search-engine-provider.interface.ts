@@ -16,6 +16,8 @@
 
 import 'server-only';
 
+import { contentForLog, redactedLogFields } from '@/features/telemetry/log-content';
+
 import type { ProviderCapabilities } from './provider-capabilities';
 import type { FilterClause, SearchContext } from '../search.types';
 
@@ -594,4 +596,35 @@ export interface SearchEngineProvider extends IndexProvider, DocumentProvider {
 export function failureText(error: unknown, fallback: string): string {
     if (error instanceof Error) return error.message || error.name || fallback;
     return fallback;
+}
+
+/**
+ * Log a failed search at debug (whoever answers the caller logs it for real) and say what the
+ * engine said. The line keeps the engine's wording but not the visitor's words it repeats.
+ */
+export function logSearchFailure(
+    logger: { debug(message: string, context?: Record<string, unknown>): void },
+    message: string,
+    fields: Record<string, unknown>,
+    error: unknown,
+): string {
+    logger.debug(message, redactedLogFields({ ...fields, error: error instanceof Error ? error.message : 'Unknown error' }, undefined, { error }));
+    return error instanceof Error ? error.message : 'Unknown error';
+}
+
+/**
+ * The answer for a document lookup that failed, logged at debug (the search service turns it
+ * into a failure and whoever answers logs it). The document id is what the visitor named
+ * (Find Record), so the line keeps it only where content may be kept.
+ */
+export function failedDocumentLookup(
+    logger: { debug(message: string, context?: Record<string, unknown>): void },
+    message: string,
+    fields: { indexName: string; documentId: string },
+    error: unknown,
+    fallback: string,
+): GetDocumentResult {
+    const text = failureText(error, fallback);
+    logger.debug(message, { indexName: fields.indexName, ...contentForLog({ documentId: fields.documentId }), ...redactedLogFields({ error: text }, undefined, { error }) });
+    return { found: false, error: text, cause: error };
 }

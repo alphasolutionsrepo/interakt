@@ -6,7 +6,7 @@ import { SpanStatusCode, trace } from '@opentelemetry/api';
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('./telemetry.config', () => ({ isTelemetryEnabled: () => true }));
+vi.mock('./telemetry.config', () => ({ isTelemetryEnabled: () => true, shouldLogContent: () => false }));
 
 import { withSpan } from './tracing-utils';
 

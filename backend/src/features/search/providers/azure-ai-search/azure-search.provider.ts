@@ -32,8 +32,8 @@ import type { GetDocumentResult } from '../search-engine-provider.interface';
 import { getSearchClient, checkAzureHealth } from './azure-client';
 import { AZURE_DOCUMENT_KEY } from './azure-constants';
 import { buildAzureSearchOptions, type AzureSearchOptions } from './query-builders';
-import { failureText } from '../search-engine-provider.interface';
-import { contentForLog } from '@/features/telemetry/log-content';
+import { logSearchFailure, failedDocumentLookup } from '../search-engine-provider.interface';
+import { contentForLog, redactedLogFields } from '@/features/telemetry/log-content';
 
 const logger = createLogger('azure-search-provider');
 
@@ -175,11 +175,11 @@ export class AzureSearchProvider implements SearchProvider {
                     // from AI-generated sort arguments) should not fail the whole search.
                     // Drop the sort so results degrade to relevance ranking.
                     if (options.orderBy?.length && isOrderByError(error)) {
-                        logger.warn('Azure search orderBy rejected — retrying without sort', {
+                        logger.warn('Azure search orderBy rejected — retrying without sort', redactedLogFields({
                             indexName: context.indexName,
                             orderBy: options.orderBy,
                             error: error instanceof Error ? error.message : String(error),
-                        });
+                        }, undefined, { error }));
                         options = { ...options, orderBy: undefined };
                         continue;
                     }
@@ -192,12 +192,12 @@ export class AzureSearchProvider implements SearchProvider {
                         (options.highlightFields || options.searchFields?.length)
                         && isNotSearchableFieldError(error)
                     ) {
-                        logger.warn('Azure search rejected a non-searchable field — retrying without highlight/searchFields', {
+                        logger.warn('Azure search rejected a non-searchable field — retrying without highlight/searchFields', redactedLogFields({
                             indexName: context.indexName,
                             highlightFields: options.highlightFields,
                             searchFields: options.searchFields,
                             error: error instanceof Error ? error.message : String(error),
-                        });
+                        }, undefined, { error }));
                         options = {
                             ...options,
                             highlightFields: undefined,
@@ -216,13 +216,7 @@ export class AzureSearchProvider implements SearchProvider {
         try {
             return await runSearchWithFallbacks();
         } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-            // Passed on: whoever answers the caller logs it
-            logger.debug('Azure search failed', {
-                indexName: context.indexName,
-                searchType,
-                error: errorMessage,
-            });
+            const errorMessage = logSearchFailure(logger, 'Azure search failed', { indexName: context.indexName, searchType }, error);
 
             if (error instanceof SearchError) {
                 throw error;
@@ -301,7 +295,7 @@ export class AzureSearchProvider implements SearchProvider {
             // Also falls back when a field in the list is not searchable in the index —
             // autocompleteViaSearch retries without the field-scoped options.
             if (message.includes('suggester') || message.includes('No suggester') || isNotSearchableFieldError(error)) {
-                logger.warn('Azure suggest API unavailable, falling back to search-based autocomplete', { indexName, error: message });
+                logger.warn('Azure suggest API unavailable, falling back to search-based autocomplete', redactedLogFields({ indexName, error: message }, undefined, { error }));
                 return this.autocompleteViaSearch(indexName, query, fields, options);
             }
 
@@ -365,11 +359,11 @@ export class AzureSearchProvider implements SearchProvider {
                 return await runAutocomplete(true);
             } catch (error) {
                 if (isNotSearchableFieldError(error)) {
-                    logger.warn('Azure autocomplete rejected a non-searchable field — retrying without highlight/searchFields', {
+                    logger.warn('Azure autocomplete rejected a non-searchable field — retrying without highlight/searchFields', redactedLogFields({
                         indexName,
                         fields,
                         error: error instanceof Error ? error.message : String(error),
-                    });
+                    }, undefined, { error }));
                     return await runAutocomplete(false);
                 }
                 throw error;
@@ -430,10 +424,7 @@ export class AzureSearchProvider implements SearchProvider {
             if ((error as { statusCode?: number } | null)?.statusCode === 404) {
                 return { found: false };
             }
-            const message = failureText(error, 'Get document failed');
-            // The search service turns it into a failure, and whoever answers logs it
-            logger.debug('Azure getDocument failed', { indexName, ...contentForLog({ documentId }), error: message });
-            return { found: false, error: message, cause: error };
+            return failedDocumentLookup(logger, 'Azure getDocument failed', { indexName, documentId }, error, 'Get document failed');
         }
     }
 

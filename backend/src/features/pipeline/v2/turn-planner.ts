@@ -15,6 +15,7 @@
  * See: docs/platform-evolution/DETERMINISTIC-PIPELINE-V2.md § D1
  */
 
+import { redactedError } from '@/features/telemetry/log-content';
 import { createLogger } from '@/shared/logger/logger';
 import type {
   TurnPlannerInput,
@@ -203,7 +204,9 @@ export async function planTurn(
   } catch (error) {
     // A turn nobody waits for any more stops here instead (TurnAbandonedError)
     const { err, durationMs } = stepFailure(error, startTime);
-    logger.error('Turn planning failed', err);
+    // The model's error can repeat what the visitor typed
+    const logged = redactedError(err);
+    logger.error('Turn planning failed', logged.error as Error, { ...logged.marker });
 
     return {
       success: false,

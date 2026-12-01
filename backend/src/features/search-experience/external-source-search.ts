@@ -14,6 +14,7 @@ import type { DataSourceField } from '@/db/schema/data-sources.schema';
 import { trackSearch } from '@/features/analytics';
 import type { AnalyticsSource } from '@/features/analytics/analytics.types';
 import { ATTR, shouldLogContent, withSpan } from '@/features/telemetry';
+import { reasonFields, redactedForStorage } from '@/features/telemetry/log-content';
 import { searchExternalSource } from '@/features/data-source/external-search/external-search.service';
 import { filterFields, leafFilters } from '@/features/search/filter-clauses';
 import type { SearchRequest, SearchResponse } from '@/features/search/search.types';
@@ -23,6 +24,13 @@ import { refusedRequest } from './external-refusal';
 import type { SearchExperienceExternalSourceWithDetails, SearchExperienceWithIndexes } from './search-experience.types';
 
 const logger = createLogger('external-source-search');
+
+/** Reason texts for a log line, each with the visitor's words replaced below Full, and the marker if any was */
+function redactedReasons(name: string, reasons: string[], experienceId: string): Record<string, unknown> {
+  const stored = reasons.map((r) => redactedForStorage(r, experienceId));
+  const marked = stored.find((r) => r.marker);
+  return { [name]: stored.map((r) => r.text), ...marked?.marker };
+}
 
 /**
  * Facetable fields of an external index, from its data source schema.
@@ -93,7 +101,8 @@ export async function searchExternalSourceForExperience(
       durationMs: Date.now() - startTime,
       esTookMs: outcome.took,
       success: !outcome.error,
-      errorMessage: outcome.error,
+      // An engine's error can repeat what the visitor typed
+      errorMessage: outcome.error === undefined ? undefined : redactedForStorage(outcome.error, experience.id).text,
     });
 
   // Only fields the data source marks retrievable leave the source (the counterpart
@@ -144,7 +153,7 @@ export async function searchExternalSourceForExperience(
           // The refusal is answered (400) and logged once there
           logger.debug('External index cannot apply a filter; refusing the search', {
             dataSourceId: source.dataSourceId,
-            unappliedFilters: reasons,
+            ...redactedReasons('unappliedFilters', reasons, experience.id),
           });
           track({ total: 0, returned: 0, error: `filter not applied: ${reasons.join('; ')}` });
           throw new SearchError(`This search source can't apply the filter (${reasons.join('; ')})`, 'INVALID_FILTER', { fields });
@@ -162,7 +171,7 @@ export async function searchExternalSourceForExperience(
     track({ total: 0, returned: 0, error: message });
     const refused = refusedRequest(error, request, fields);
     if (refused) {
-      logger.debug('External index refused the request', { dataSourceId: source.dataSourceId, error: message });
+      logger.debug('External index refused the request', { dataSourceId: source.dataSourceId, ...reasonFields('error', message, experience.id, { error }) });
       throw refused;
     }
     // The engine's message (status, response body) is for admins: analytics and the trace
@@ -171,7 +180,7 @@ export async function searchExternalSourceForExperience(
     logger.debug('External index search failed', {
       experienceId: experience.id,
       dataSourceId: source.dataSourceId,
-      error: message,
+      ...reasonFields('error', message, experience.id, { error }),
     });
     throw new SearchError('An external search source is unavailable', 'SOURCE_UNAVAILABLE', { dataSourceId: source.dataSourceId }, { cause: error });
   }
@@ -179,7 +188,7 @@ export async function searchExternalSourceForExperience(
   if (result.unappliedSort.length > 0) {
     logger.warn('External index could not apply part of the sort', {
       dataSourceId: source.dataSourceId,
-      unappliedSort: result.unappliedSort.map((u) => `${u.field}: ${u.reason}`),
+      ...redactedReasons('unappliedSort', result.unappliedSort.map((u) => `${u.field}: ${u.reason}`), experience.id),
     });
   }
 

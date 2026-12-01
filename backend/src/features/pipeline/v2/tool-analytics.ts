@@ -20,6 +20,8 @@
  * accumulate token usage.
  */
 
+import { redactedForStorage } from '@/features/telemetry/log-content';
+import { inputsOfToolArguments } from '@/features/telemetry/redact-visitor-text';
 import { createLogger } from '@/shared/logger/logger';
 import type { ToolExecutorFn } from './execution-loop';
 import type { TurnContext, ToolDefinitionV2 } from './v2.types';
@@ -110,9 +112,13 @@ export function withToolAnalytics(
         const { getAnalyticsSourceContext } = await import('@/features/analytics/analytics-source-context');
         const durationMs = Date.now() - start;
         const toolDef = toolDefBySlug.get(toolSlug);
-        const errorMessage = thrown
+        const rawError = thrown
           ? (thrown instanceof Error ? thrown.message : String(thrown))
           : result?.error;
+        // The failure can repeat what the visitor typed: stored without it below 'full' telemetry
+        const errorMessage = rawError
+          ? redactedForStorage(rawError, turnContext.experienceId, { inputs: inputsOfToolArguments(parameters, Object.keys(toolDef?.inputSchema?.properties ?? {})), error: thrown }).text
+          : undefined;
 
         trackToolExecution({
           aiRequestId: turnRequestId,

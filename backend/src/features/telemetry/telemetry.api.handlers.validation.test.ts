@@ -8,7 +8,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 const logs = vi.hoisted(() => [] as LogLine[]);
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
 vi.mock('@/shared/utils/auth-utils', () => ({ getCurrentUserId: async () => 'admin' }));
-vi.mock('./telemetry.config', () => ({}));
+vi.mock('./telemetry.config', () => ({ shouldLogContent: () => false, getTelemetryDetailLevel: () => 'metadata' }));
 vi.mock('./telemetry-query.service', () => ({}));
 
 import { handleGetSpanMetrics, handleGetSpans, handleSetExperienceOverride } from './telemetry.api.handlers';

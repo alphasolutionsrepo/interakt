@@ -14,6 +14,8 @@
 
 import { createLogger } from '@/shared/logger/logger';
 import { withSpan, ATTR } from '@/features/telemetry';
+import { reasonFields } from '@/features/telemetry/log-content';
+import { inputsOfRequest, mergeVisitorInputs } from '@/features/telemetry/redact-visitor-text';
 import { stopIfAbandoned } from '../../turn-abandoned';
 import type {
   ActionStep,
@@ -103,9 +105,7 @@ export async function runActionStepChain(
 
     if (result.skipRemaining) {
       logger.info('Step chain early exit — step requested skip', {
-        stepId: step.id,
-        toolSlug: ctx.action.toolSlug,
-        reason: result.summary,
+        ...stopLogFields(step.id, ctx, result.summary),
       });
       return {
         finalContext: ctx,
@@ -117,9 +117,7 @@ export async function runActionStepChain(
 
     if (!result.success) {
       logger.warn('Step chain stopped — step failed', {
-        stepId: step.id,
-        toolSlug: ctx.action.toolSlug,
-        reason: result.summary,
+        ...stopLogFields(step.id, ctx, result.summary),
       });
       return {
         finalContext: ctx,
@@ -135,5 +133,21 @@ export async function runActionStepChain(
     success: true,
     totalDurationMs: Date.now() - chainStart,
     stepsExecuted,
+  };
+}
+
+/** What the visitor typed, as the chain's context holds it (before and after steps changed it) */
+function visitorInputsOf(ctx: ActionStepContext) {
+  return [ctx.extractedParams, ctx.validatedParams, ctx.finalParams]
+    .map((params) => inputsOfRequest(params as { query?: unknown; filters?: unknown } | null))
+    .reduce((all, one) => mergeVisitorInputs(all, one), {});
+}
+
+/** The fields of a line about a step that stopped the chain; its summary can repeat what the visitor typed */
+function stopLogFields(stepId: string, ctx: ActionStepContext, summary: string) {
+  return {
+    stepId,
+    toolSlug: ctx.action.toolSlug,
+    ...reasonFields('reason', summary, ctx.turnContext?.experienceId, { inputs: visitorInputsOf(ctx) }),
   };
 }

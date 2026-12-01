@@ -47,7 +47,8 @@ describe('a chat tool search on an external source', () => {
 
     await executeDataSourceSearch('ds', {}, { query: 'linen shirts', filters: [{ field: 'price', operator: 'gte', value: 80 }] });
 
-    expect(reported(logs)).toEqual([expect.objectContaining({ level: 'warn', context: expect.objectContaining({ err: refused }) })]);
+    // The log keeps the failure's structure; the value the model sent is replaced (telemetry is not on for this experience)
+    expect(reported(logs)).toEqual([expect.objectContaining({ level: 'warn', context: expect.objectContaining({ err: expect.objectContaining({ name: 'ExternalSearchError', status: 400, provider: 'Sitecore Search', message: expect.stringContaining("filter value [redacted:value] not of the expected type") }), contentRedacted: true }) })]);
   });
 
   it('that refused something the request did not say is logged once, as an error', async () => {

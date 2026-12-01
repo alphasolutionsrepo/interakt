@@ -123,6 +123,9 @@ export const ATTR = {
   // === Content policy ===
   // Whether the trace may keep content (true only at 'full'); set when a span starts
   CONTENT_RECORDED: 'alpha.telemetry.content_recorded',
+  // The visitor's words were taken out of this span's failure text (status message,
+  // exception); true only when something was replaced. Not content itself.
+  CONTENT_REDACTED: 'alpha.content_redacted',
 } as const;
 
 /**

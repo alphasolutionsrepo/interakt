@@ -217,6 +217,23 @@ function createPinoLogger(options: LoggerOptions): PinoLogger {
 }
 
 // ============================================================================
+// LOG RECORD REDACTION
+// ============================================================================
+
+type LogRecordRedactor = (message: string, context?: LogContext) => { message: string; context?: LogContext };
+
+let logRecordRedactor: LogRecordRedactor = (message, context) => ({ message, context });
+
+/**
+ * Where a line is redacted of what a visitor typed before it is written. Registered by the
+ * telemetry feature (which knows the visitor's text and the level) so the logger does not
+ * depend on it; every line passes through it, so no call site has to.
+ */
+export function registerLogRecordRedactor(redactor: LogRecordRedactor): void {
+  logRecordRedactor = redactor;
+}
+
+// ============================================================================
 // LOGGER WRAPPER
 // ============================================================================
 
@@ -250,7 +267,10 @@ export class ServiceLogger implements LoggerInstance {
     return new ServiceLogger(this.pino.child(redactLogFields(bindings)));
   }
 
-  private write(level: LogLevel, message: string, context?: LogContext): void {
+  private write(level: LogLevel, rawMessage: string, rawContext?: LogContext): void {
+    // Where the work runs knowing what the visitor typed, below Full telemetry, engine and
+    // provider text in the line has it replaced (one place, so no call site has to)
+    const { message, context } = logRecordRedactor(rawMessage, rawContext);
     if (context && Object.keys(context).length > 0) {
       this.pino[level](context, message);
     } else {
