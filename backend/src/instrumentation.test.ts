@@ -13,7 +13,8 @@ import path from 'node:path';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/shared/setup/auto-migrate', () => ({ runDevMigrations: vi.fn() }));
+const boot = vi.hoisted(() => ({ migrate: vi.fn() }));
+vi.mock('@/shared/setup/auto-migrate', () => ({ runDevMigrations: boot.migrate }));
 vi.mock('@/features/analytics', () => ({ initializeAnalyticsConfig: vi.fn(), startAnalyticsCollector: vi.fn() }));
 vi.mock('@/features/telemetry', () => ({
   initializeTelemetryConfig: vi.fn(),
@@ -51,6 +52,13 @@ describe('register() and shutdown handlers', () => {
   it('installs the SIGTERM and SIGINT handlers when NEXT_MANUAL_SIG_HANDLE is set', async () => {
     vi.stubEnv('NEXT_MANUAL_SIG_HANDLE', 'true');
     await (await import('./instrumentation')).register();
+    expect(signals().sort()).toEqual(['SIGINT', 'SIGTERM']);
+  });
+
+  it('installs them before startup runs, so a stop during startup or after a failed startup still shuts down', async () => {
+    vi.stubEnv('NEXT_MANUAL_SIG_HANDLE', 'true');
+    boot.migrate.mockRejectedValueOnce(new Error('database unreachable'));
+    await expect((await import('./instrumentation')).register()).rejects.toThrow('database unreachable');
     expect(signals().sort()).toEqual(['SIGINT', 'SIGTERM']);
   });
 

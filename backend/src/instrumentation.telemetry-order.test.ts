@@ -12,12 +12,14 @@ import { register } from './instrumentation';
 
 const steps = vi.hoisted(() => ({
   order: [] as string[],
+  telemetryStarted: false,
   releaseTelemetry: () => {},
 }));
 
 vi.mock('@/features/telemetry', () => ({
   initializeTelemetryConfig: vi.fn(),
   initializeTelemetry: vi.fn(() => new Promise<void>((resolve) => {
+    steps.telemetryStarted = true;
     steps.releaseTelemetry = () => { steps.order.push('telemetry'); resolve(); };
   })),
   loadTelemetryOverridesFromDB: vi.fn(async () => { steps.order.push('telemetry overrides'); }),
@@ -39,6 +41,7 @@ const runtime = process.env.NEXT_RUNTIME;
 beforeEach(() => {
   process.env.NEXT_RUNTIME = 'nodejs';
   steps.order = [];
+  steps.telemetryStarted = false;
 });
 afterEach(() => {
   if (runtime === undefined) delete process.env.NEXT_RUNTIME;
@@ -48,8 +51,8 @@ afterEach(() => {
 describe('start-up order', () => {
   it('waits for tracing before the telemetry settings and the search providers', async () => {
     const started = register();
-    // Let the start-up steps before tracing run.
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Let the start-up steps before tracing run, up to the tracing set-up
+    await vi.waitFor(() => expect(steps.telemetryStarted).toBe(true));
     expect(steps.order).toEqual([]);
 
     steps.releaseTelemetry();
