@@ -734,7 +734,7 @@ describe('a document lookup across indexes, for the log', () => {
     mocks.getDocumentByIdFromIndex.mockRejectedValueOnce(failed).mockResolvedValueOnce({ id: 'd1', fields: {}, indexId: 'i2', indexName: 'two' });
     expect((await lookUp()).status).toBe(200);
     expect(reported(logs)).toEqual([
-      expect.objectContaining({ level: 'error', context: expect.objectContaining({ indexId: 'i1', experienceId: searchExperience.id, documentId: 'd1', err: failed }) }),
+      expect.objectContaining({ level: 'error', context: expect.objectContaining({ indexId: 'i1', experienceId: searchExperience.id, documentIdLength: 2, err: failed }) }),
     ]);
   });
 
@@ -742,7 +742,7 @@ describe('a document lookup across indexes, for the log', () => {
     mocks.getDocumentByIdFromIndex.mockRejectedValueOnce(down());
     expect((await lookUp()).status).toBe(503);
     expect(reported(logs)).toEqual([
-      expect.objectContaining({ level: 'error', context: expect.objectContaining({ experienceId: searchExperience.id, documentId: 'd1', indexId: 'i1' }) }),
+      expect.objectContaining({ level: 'error', context: expect.objectContaining({ experienceId: searchExperience.id, documentIdLength: 2, indexId: 'i1' }) }),
     ]);
   });
 
@@ -750,7 +750,7 @@ describe('a document lookup across indexes, for the log', () => {
     mocks.getSearchExperienceByAccessToken.mockResolvedValue({ ...searchExperience, indexes: [{ searchIndexId: 'i1', searchIndex: { isActive: false } }] });
     expect((await lookUp()).status).toBe(400);
     expect(reported(logs)).toEqual([
-      expect.objectContaining({ level: 'warn', context: expect.objectContaining({ code: 'NO_INDEXES', experienceId: searchExperience.id, documentId: 'd1' }) }),
+      expect.objectContaining({ level: 'warn', context: expect.objectContaining({ code: 'NO_INDEXES', experienceId: searchExperience.id, documentIdLength: 2 }) }),
     ]);
   });
 

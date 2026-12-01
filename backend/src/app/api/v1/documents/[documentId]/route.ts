@@ -19,6 +19,7 @@ import type { SearchExperienceWithIndexes } from '@/features/search-experience/s
 import { publicApiRoute } from '@/features/feature-switches/gate';
 import { apiResponse } from '@/shared/api/response';
 import { AppError } from '@/shared/errors/app-error';
+import { contentForLog } from '@/features/telemetry/log-content';
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('document-api');
@@ -49,10 +50,10 @@ async function get(
       document = await getExperienceDocument(experience, documentId);
     } catch (err) {
       if (err instanceof NoSourcesError) {
-        return withCors(apiResponse.error(new AppError('No active indexes configured', { code: 'NO_INDEXES', status: 400 }), undefined, { operation: 'getPublicDocument', experienceId: experience.id, documentId }), experience, origin);
+        return withCors(apiResponse.error(new AppError('No active indexes configured', { code: 'NO_INDEXES', status: 400 }), undefined, { operation: 'getPublicDocument', experienceId: experience.id, ...contentForLog({ documentId }, experience.id) }), experience, origin);
       }
       // A lookup failed and no other source had the document: the answer says which source, and is logged once by apiResponse
-      return withCors(apiResponse.error(err, undefined, { operation: 'getPublicDocument', experienceId: experience.id, documentId, indexId: failedIndexOf(err) }), experience, origin);
+      return withCors(apiResponse.error(err, undefined, { operation: 'getPublicDocument', experienceId: experience.id, ...contentForLog({ documentId }, experience.id), indexId: failedIndexOf(err) }), experience, origin);
     }
 
     if (!document) {
@@ -72,7 +73,8 @@ async function get(
 
     logger.info('Document fetched', {
       experienceId: experience.id,
-      documentId,
+      // The id is the caller's text: kept only where the experience logs content, as for a query
+      ...contentForLog({ documentId }, experience.id),
       indexId: document.indexId,
     });
 
@@ -80,7 +82,7 @@ async function get(
   } catch (error) {
     // A search error answers with its own status; a server failure gets the plain
     // public message and a request id. Logged once by apiResponse.
-    const answer = apiResponse.error(error, undefined, { operation: 'getPublicDocument', documentId });
+    const answer = apiResponse.error(error, undefined, { operation: 'getPublicDocument', ...contentForLog({ documentId }, experience?.id) });
     return experience ? withCors(answer, experience, origin) : answer;
   }
 }

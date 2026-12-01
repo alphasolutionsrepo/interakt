@@ -18,6 +18,7 @@ import type { SearchExperienceWithIndexes } from './search-experience.types';
 
 import { getExternalSourceDocument } from '@/features/data-source/external-search/external-search.service';
 import * as searchService from '@/features/search/search.service';
+import { contentForLog } from '@/features/telemetry/log-content';
 import { runWithVisitorInputs } from '@/features/telemetry/redact-visitor-text';
 import { failureLevel } from '@/shared/errors/to-app-error';
 import { createLogger } from '@/shared/logger/logger';
@@ -82,7 +83,7 @@ async function lookUpDocument(
   }
 
   const logFailure = (failure: (typeof failures)[number], message: string) =>
-    logger[failureLevel(failure.error, 'warn')](message, { experienceId: experience.id, documentId, indexId: failure.indexId, err: failure.error });
+    logger[failureLevel(failure.error, 'warn')](message, { experienceId: experience.id, ...contentForLog({ documentId }, experience.id), indexId: failure.indexId, err: failure.error });
 
   // A lookup failed and no other source had it: the answer is the failure, not "not found".
   // The answer's failure is logged by whoever answers; the others are logged here, or
