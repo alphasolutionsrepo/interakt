@@ -34,7 +34,7 @@ beforeAll(async () => {
   await db.insert(tools).values(NAMES.map((name) => ({ name, slug: slug(name), aiDescription: 'test' })));
   await db.insert(dataSources).values(NAMES.map((name) => ({ name, slug: slug(name), type: 'search_index' as const, config: {} as never })));
   await db.insert(mcpConnections).values(NAMES.map((name) => ({ name, slug: slug(name), serverUrl: 'https://mcp.example.com/mcp' })));
-  await db.insert(searchIndex).values(NAMES.map((name) => ({ name: slug(name), displayName: name, searchType: 'lexical' })))
+  await db.insert(searchIndex).values(NAMES.map((name) => ({ name: slug(name), displayName: name, searchType: 'lexical', description: name === 'Fashion Catalog' ? 'Shop product data' : null })))
   await db.insert(secrets).values(NAMES.map((name) => ({ name: slug(name).toUpperCase(), encryptedValue: 'x' })));
 }, 60_000);
 
@@ -58,6 +58,13 @@ describe.each(LISTS)('%s list search', (_list, names) => {
     expect(await names('0%')).toEqual(['100% Cotton']);
     expect(await names('%')).toEqual(['100% Cotton']);
     expect(await names('_')).toEqual(['size_guide']);
+  });
+});
+
+describe('Search Indexes list search', () => {
+  it('also finds an index by its description, whatever its capitals', async () => {
+    const shown = (await listSearchIndexes(listSearchIndexesQuerySchema.parse({ search: 'PRODUCT data' }))).items.map((i) => i.displayName);
+    expect(shown).toEqual(['Fashion Catalog']);
   });
 });
 
