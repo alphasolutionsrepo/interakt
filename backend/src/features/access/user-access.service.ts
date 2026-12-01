@@ -22,7 +22,7 @@ import { can, type UserAccess } from './user-access';
 
 import type { DbHandle } from '@/db/index';
 import { getUserById } from '@/features/auth/auth.repository';
-import { removeConnectionsOf } from '@/features/mcp-oauth/connections.service';
+import { removeConnectionsOf } from '@/features/mcp-oauth/remove-connections';
 import { NotFoundError, ValidationError } from '@/shared/errors/app-error';
 
 async function roleOrFail(roleId: string) {

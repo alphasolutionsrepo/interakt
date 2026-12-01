@@ -6,7 +6,7 @@ import { db } from '@/db/index';
 import { roles } from '@/db/schema/roles.schema';
 import { user } from '@/db/schema/users.schema';
 import type { User, NewUser } from '@/db/schema/users.schema';
-import { removeConnectionsOf } from '@/features/mcp-oauth/connections.service';
+import { removeConnectionsOf } from '@/features/mcp-oauth/remove-connections';
 import { createLogger } from '@/shared/logger/logger';
 
 export type UserWithRole = User & { role: { id: string; name: string; isBuiltIn: boolean } };

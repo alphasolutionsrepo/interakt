@@ -15,12 +15,9 @@ import { displayAppName } from './app-name';
 import { grantHasLiveToken, PostgresOAuthAdapter } from './oauth-adapter';
 import { ALLOWED_METADATA_CLIENTS, ALLOWED_METADATA_CLIENT_IDS } from './oauth-config';
 
-import { db, type DbHandle } from '@/db/index';
+import { db } from '@/db/index';
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { user } from '@/db/schema/users.schema';
-import { createLogger } from '@/shared/logger/logger';
-
-const logger = createLogger('mcp-oauth');
 
 export type AiAppConnection = {
   /** The grant's id: what Disconnect takes */
@@ -118,14 +115,3 @@ export async function disconnect(grantId: string): Promise<void> {
   await new PostgresOAuthAdapter('Grant').destroy(grantId);
 }
 
-/**
- * Removes every grant a person made and every token and code under them, on the given handle: the
- * transaction of a deactivation (so a refused or failed deactivation keeps them, and none are left
- * to come back on reactivation). Returns how many grants went.
- */
-export async function removeConnectionsOf(handle: DbHandle, userId: string): Promise<number> {
-  const theirs = and(eq(oauthRecords.kind, 'Grant'), sql`${oauthRecords.payload}->>'accountId' = ${userId}`);
-  await handle.delete(oauthRecords).where(inArray(oauthRecords.grantId, handle.select({ id: oauthRecords.id }).from(oauthRecords).where(theirs)));
-  const removed = await handle.delete(oauthRecords).where(theirs).returning({ id: oauthRecords.id });
-  return removed.length;
-}
