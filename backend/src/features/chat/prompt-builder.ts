@@ -205,7 +205,7 @@ const SUMMARY_ALWAYS_APPLIES = `<always_applies>
 The custom instructions above set length, format and tone. They do not change these rules:
 
 - Cite the results by number in square brackets, as described under "Citing"
-- If none of the results address the question, reply with exactly NO_ANSWER, in English, whatever language you would answer in. If some address part of it, answer that part and say in one sentence what they don't cover
+- If none of the results address the question, reply with exactly NO_ANSWER, in English, whatever language you would answer in. If some address part of it, answer that part and say in one sentence what they don't cover. Similar or related items (a product close to what was asked) do address it: describe them instead
 </always_applies>`;
 
 /**

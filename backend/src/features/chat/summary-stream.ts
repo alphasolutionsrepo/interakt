@@ -290,7 +290,7 @@ ${resultsText}`;
 
   // Last, beside the request itself: the system prompt is shared by every summary, and
   // the language is per request
-  prompt += `\n\nAnswer the search query from these results, citing them by number. If none of them answer it, reply NO_ANSWER, exactly as written. ${summaryLanguageLine(language)}`;
+  prompt += `\n\nAnswer the search query from these results, citing them by number. ${summaryLanguageLine(language)} If none of the results address the query at all, reply only NO_ANSWER, exactly as written and untranslated, instead of a summary; similar or related items do address it.`;
 
   return prompt;
 }
