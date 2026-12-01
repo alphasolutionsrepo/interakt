@@ -11,8 +11,7 @@
 
 import { refuseIfRouteOff, publicApiRoute } from '@/features/feature-switches/gate';
 import { handleAdminMcp } from '@/features/mcp-oauth/admin-mcp';
-import { OAuthSetupError } from '@/features/mcp-oauth/oauth-keys';
-import { setupProblemResponse } from '@/features/mcp-oauth/oauth-route';
+import { oauthFailureResponse } from '@/features/mcp-oauth/oauth-route';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -23,8 +22,7 @@ async function handle(request: Request): Promise<Response> {
   try {
     return await handleAdminMcp(request);
   } catch (error) {
-    if (error instanceof OAuthSetupError) return setupProblemResponse(error);
-    throw error;
+    return oauthFailureResponse(error);
   }
 }
 

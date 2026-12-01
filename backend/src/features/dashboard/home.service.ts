@@ -772,7 +772,7 @@ export function buildChecklist(
   return steps.every((s) => s.done) ? null : steps;
 }
 
-const JOB_LABEL: Record<string, string> = { 'refresh-insights': 'Insights refresh' };
+const JOB_LABEL: Record<string, string> = { 'refresh-insights': 'Insights refresh', [QUEUE.OAUTH_CLEANUP]: 'AI app sign-in cleanup' };
 
 /** Edits, reindexes and job runs in the last 14 days, most recent first */
 export function buildRecent(setup: Setup, jobs: Array<{ id: string; name: string; state: string; at: Date }>, now: Date): HomeChange[] {

@@ -5,7 +5,7 @@
 import { and, eq, inArray } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { countRegisteredOAuthClients, deleteExpiredOAuthRecords, markOAuthClientUsed, PostgresOAuthAdapter } from './oauth-adapter';
+import { countRegisteredOAuthClients, deleteExpiredOAuthRecords, hashOAuthId, markOAuthClientUsed, PostgresOAuthAdapter } from './oauth-adapter';
 import { REGISTRATION_LIMITS } from './oauth-config';
 
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
@@ -29,7 +29,7 @@ describe('PostgresOAuthAdapter', () => {
     expect(await adapter.findByUserCode('ABCD')).toMatchObject({ uid: 'u1' });
     expect(await adapter.find('missing')).toBeUndefined();
     const [row] = await testDb.db.select().from(oauthRecords);
-    expect(row).toMatchObject({ id: 'i1', kind: 'Interaction', grantId: 'g1', uid: 'u1', userCode: 'ABCD' });
+    expect(row).toMatchObject({ id: hashOAuthId('i1'), kind: 'Interaction', grantId: 'g1', uid: 'u1', userCode: 'ABCD' });
   });
 
   it('keeps one record per kind and id: a second upsert replaces the first, and kinds do not mix', async () => {
@@ -43,7 +43,7 @@ describe('PostgresOAuthAdapter', () => {
 
   it('reads an expired record as absent, and keeps one with no expiry', async () => {
     await tokens().upsert('old', { jti: 'old' }, 60);
-    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(oauthRecords.id, 'old'));
+    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(oauthRecords.id, hashOAuthId('old')));
     await new PostgresOAuthAdapter('Client').upsert('forever', { client_id: 'forever' }, 0);
     expect(await tokens().find('old')).toBeUndefined();
     expect(await new PostgresOAuthAdapter('Client').find('forever')).toMatchObject({ client_id: 'forever' });
@@ -79,9 +79,9 @@ describe('PostgresOAuthAdapter', () => {
     await tokens().upsert('gone', { jti: 'gone' }, 60);
     await tokens().upsert('kept', { jti: 'kept' }, 3600);
     await new PostgresOAuthAdapter('SigningKeys').upsert('keys', { encrypted: 'x' }, 0);
-    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(oauthRecords.id, 'gone'));
+    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(oauthRecords.id, hashOAuthId('gone')));
     expect(await deleteExpiredOAuthRecords()).toBe(1);
-    expect((await testDb.db.select({ id: oauthRecords.id }).from(oauthRecords)).map((r) => r.id).sort()).toEqual(['kept', 'keys']);
+    expect((await testDb.db.select({ id: oauthRecords.id }).from(oauthRecords)).map((r) => r.id).sort()).toEqual([hashOAuthId('kept'), 'keys'].sort());
   });
 
   it('counts the registered clients that have not expired', async () => {
@@ -101,7 +101,7 @@ describe('PostgresOAuthAdapter', () => {
     await new PostgresOAuthAdapter('Grant').upsert('g1', { jti: 'g1', clientId: 'granted' }, 3600);
     await tokens().upsert('t1', { jti: 't1', clientId: 'tokened' }, 3600);
     await new PostgresOAuthAdapter('RefreshToken').upsert('r0', { jti: 'r0', clientId: 'ended' }, 60);
-    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(oauthRecords.id, 'r0'));
+    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(oauthRecords.id, hashOAuthId('r0')));
     await markOAuthClientUsed('allowed-before');
     await backdate(['idle', 'granted', 'tokened', 'ended', 'allowed-before'], REGISTRATION_LIMITS.unusedClientHours * 3_600_000 + 60_000);
 
@@ -129,5 +129,31 @@ describe('PostgresOAuthAdapter', () => {
   it('does not let unauthenticated registrations hold the cap for more than an hour', async () => {
     await testDb.db.insert(oauthRecords).values(Array.from({ length: REGISTRATION_LIMITS.maxClients }, (_, i) => ({ id: `c${i}`, kind: 'Client', payload: { client_id: `c${i}` }, createdAt: new Date(Date.now() - 2 * day) })));
     expect(await countRegisteredOAuthClients()).toBe(0);
+  });
+
+  it('stores no credential in the clear: the id of a token, code, session or interaction is a hash, and the payload does not hold it', async () => {
+    const raw = 'a-secret-token-id';
+    await tokens().upsert(raw, { jti: raw, grantId: 'g1', clientId: 'c' }, 60);
+    await new PostgresOAuthAdapter('Interaction').upsert('uid-secret', { uid: 'uid-secret', jti: 'uid-secret' }, 60);
+    const rows = await testDb.db.select().from(oauthRecords);
+    const text = JSON.stringify(rows);
+    expect(text).not.toContain(raw);
+    expect(text).not.toContain('uid-secret');
+    expect(rows.map((r) => r.id).sort()).toEqual([hashOAuthId(raw), hashOAuthId('uid-secret')].sort());
+    // The provider still gets its own id back, and a different id finds nothing
+    expect(await tokens().find(raw)).toMatchObject({ jti: raw, grantId: 'g1' });
+    expect(await tokens().find('another')).toBeUndefined();
+    expect(await new PostgresOAuthAdapter('Interaction').find('uid-secret')).toMatchObject({ uid: 'uid-secret', jti: 'uid-secret' });
+    // Consume and destroy work on the same hash
+    await tokens().consume(raw);
+    expect((await tokens().find(raw))?.consumed).toBeDefined();
+    await tokens().destroy(raw);
+    expect(await tokens().find(raw)).toBeUndefined();
+  });
+
+  it('keeps the ids of grants, registered apps and keys as they are (references, not credentials)', async () => {
+    await new PostgresOAuthAdapter('Grant').upsert('grant-1', { jti: 'grant-1', accountId: 'u' }, 60);
+    await new PostgresOAuthAdapter('Client').upsert('client-1', { client_id: 'client-1' }, 0);
+    expect((await testDb.db.select({ id: oauthRecords.id }).from(oauthRecords)).map((r) => r.id).sort()).toEqual(['client-1', 'grant-1']);
   });
 });

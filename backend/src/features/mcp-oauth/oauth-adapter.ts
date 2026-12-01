@@ -4,9 +4,19 @@
  * The authorization server's storage (oidc-provider's adapter interface) on Postgres, one table
  * for every kind of record, so every instance of Interakt shares the same tokens, grants and
  * sessions. Expired rows read as absent at once and are removed by the cleanup job.
+ *
+ * Nothing that works as a credential is stored in the clear: the row id of an access token, refresh
+ * token, authorization code, session or interaction is the SHA-256 of the provider's id, and the
+ * provider's id is taken out of the stored payload (and put back from the id given to find()), so a
+ * copy of the table can't be used to sign in. Grants, registered apps, their use records and the
+ * signing keys are references or configuration, not credentials: their ids stay as they are (a
+ * grant's id is what the grant_id column and Disconnect use). Residual: an interaction's payload
+ * names its session's cookie value, for ten minutes; the cookie is signed, so it is not usable alone.
  */
 
 import 'server-only';
+
+import { createHash } from 'node:crypto';
 
 import { and, count, eq, exists, not, gt, inArray, isNull, lt, or, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
@@ -22,39 +32,64 @@ const notExpired = (): SQL => or(isNull(oauthRecords.expiresAt), gt(oauthRecords
 
 const text = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
 
-function toPayload(row: { payload: Record<string, unknown>; consumedAt: Date | null }): AdapterPayload {
-  const payload = row.payload as AdapterPayload;
+/** Kinds whose ids are references or configuration, not credentials (see the header) */
+const PLAIN_ID_KINDS: ReadonlySet<string> = new Set(['Grant', 'Client', 'ClientUse', 'SigningKeys']);
+/** Names the payload fields that held the record's own id, which are not stored */
+const ID_FIELDS = '__interakt_id_fields';
+
+/** The stored id of a credential record: the SHA-256 of the provider's id */
+export const hashOAuthId = (id: string): string => createHash('sha256').update(id).digest('base64url');
+
+/** The payload as stored: without any field that holds the record's own id */
+function withoutOwnId(payload: AdapterPayload, id: string): Record<string, unknown> {
+  const fields = Object.keys(payload).filter((k) => payload[k] === id);
+  return { ...Object.fromEntries(Object.entries(payload).filter(([k]) => !fields.includes(k))), [ID_FIELDS]: fields };
+}
+
+/** The payload as the provider gave it: the record's own id put back when it is known (find by id) */
+function toPayload(row: { payload: Record<string, unknown>; consumedAt: Date | null }, id?: string): AdapterPayload {
+  const { [ID_FIELDS]: fields, ...rest } = row.payload;
+  const payload = { ...rest, ...(id !== undefined && Array.isArray(fields) ? Object.fromEntries((fields as string[]).map((f) => [f, id])) : {}) } as AdapterPayload;
   return row.consumedAt ? { ...payload, consumed: Math.floor(row.consumedAt.getTime() / 1000) } : payload;
 }
 
 export class PostgresOAuthAdapter implements Adapter {
   constructor(private readonly kind: string) {}
 
+  private get hashed(): boolean {
+    return !PLAIN_ID_KINDS.has(this.kind);
+  }
+
+  private key(id: string): string {
+    return this.hashed ? hashOAuthId(id) : id;
+  }
+
   async upsert(id: string, payload: AdapterPayload, expiresIn: number): Promise<void> {
     const values = {
-      payload: payload as Record<string, unknown>,
+      payload: this.hashed ? withoutOwnId(payload, id) : (payload as Record<string, unknown>),
       grantId: text(payload.grantId),
-      uid: text(payload.uid),
+      // An interaction's uid is its id: not stored in the clear either
+      uid: this.hashed && payload.uid === id ? null : text(payload.uid),
       userCode: text(payload.userCode),
       expiresAt: expiresIn > 0 ? new Date(Date.now() + expiresIn * 1000) : null,
     };
     await db
       .insert(oauthRecords)
-      .values({ id, kind: this.kind, ...values })
+      .values({ id: this.key(id), kind: this.kind, ...values })
       .onConflictDoUpdate({ target: [oauthRecords.kind, oauthRecords.id], set: values });
   }
 
-  private async findOne(where: SQL | undefined): Promise<AdapterPayload | undefined> {
+  private async findOne(where: SQL | undefined, id?: string): Promise<AdapterPayload | undefined> {
     const [row] = await db
       .select({ payload: oauthRecords.payload, consumedAt: oauthRecords.consumedAt })
       .from(oauthRecords)
       .where(and(eq(oauthRecords.kind, this.kind), notExpired(), where))
       .limit(1);
-    return row ? toPayload(row) : undefined;
+    return row ? toPayload(row, id) : undefined;
   }
 
   find(id: string): Promise<AdapterPayload | undefined> {
-    return this.findOne(eq(oauthRecords.id, id));
+    return this.findOne(eq(oauthRecords.id, this.key(id)), id);
   }
 
   findByUid(uid: string): Promise<AdapterPayload | undefined> {
@@ -69,11 +104,11 @@ export class PostgresOAuthAdapter implements Adapter {
     await db
       .update(oauthRecords)
       .set({ consumedAt: new Date() })
-      .where(and(eq(oauthRecords.kind, this.kind), eq(oauthRecords.id, id)));
+      .where(and(eq(oauthRecords.kind, this.kind), eq(oauthRecords.id, this.key(id))));
   }
 
   async destroy(id: string): Promise<void> {
-    await db.delete(oauthRecords).where(and(eq(oauthRecords.kind, this.kind), eq(oauthRecords.id, id)));
+    await db.delete(oauthRecords).where(and(eq(oauthRecords.kind, this.kind), eq(oauthRecords.id, this.key(id))));
   }
 
   /** Every token, code and session of the grant, whatever its kind */

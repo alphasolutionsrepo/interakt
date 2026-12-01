@@ -88,7 +88,7 @@ export async function checkRegistration(request: Request, body: string | null): 
 export function cleanAppName(value: unknown): string | undefined {
   if (typeof value !== 'string') return undefined;
    
-  const cleaned = value.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, REGISTRATION_LIMITS.maxNameLength);
+  const cleaned = value.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, REGISTRATION_LIMITS.maxNameLength);
   return cleaned || undefined;
 }
 

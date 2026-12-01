@@ -22,9 +22,10 @@ const ORIGIN = vi.hoisted(() => {
   return 'http://localhost:3000';
 });
 
-import { disconnectAllForUser, listConnections } from './connections.service';
+import { listConnections } from './connections.service';
 import { consentCsrfToken } from './consent-csrf';
 import { answerConsent, beginInteraction, isProblem, PROBLEM_TEXT, showConsent } from './interaction-flow';
+import { PostgresOAuthAdapter } from './oauth-adapter';
 import { CONNECTION_LIFETIME_TEXT, OAUTH_MAX_BODY_BYTES, OAUTH_MAX_FORM_BYTES, OAUTH_PATHS, OAUTH_RATE_LIMIT, REGISTRATION_LIMITS } from './oauth-config';
 import { getOAuthProvider } from './oauth-provider';
 
@@ -40,6 +41,7 @@ import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { roles } from '@/db/schema/roles.schema';
 import { user } from '@/db/schema/users.schema';
 import { ADMIN_ROLE_ID } from '@/features/access/permissions';
+import { writeUserChanges } from '@/features/access/user-access.service';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
 import { rateLimiter } from '@/shared/api/rate-limit';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
@@ -352,7 +354,13 @@ describe('registering an app', () => {
     const over = await authorizeStep('198.51.100.20');
     expect(over.status).toBe(429);
     expect(over.headers.get('retry-after')).toBeTruthy();
+    expect(over.headers.get('content-type')).toMatch(/json/);
     expect(await over.json()).toMatchObject({ error: 'temporarily_unavailable' });
+    // A browser (it asks for HTML) gets a page it can read, not raw JSON
+    const page = await oauthRoute.GET(new Request(`${ORIGIN}/oauth/authorize?client_id=none`, { headers: { 'x-test-ip': '198.51.100.20', accept: 'text/html,application/xhtml+xml' } }));
+    expect(page.status).toBe(429);
+    expect(page.headers.get('content-type')).toMatch(/html/);
+    expect(await page.text()).toContain(PROBLEM_TEXT.busy);
     expect((await authorizeStep('198.51.100.21')).status).not.toBe(429);
     // The interaction steps share the count and send the browser to the page that explains
     const entry = await interactionRoute.GET(new Request(`${ORIGIN}/oauth/interaction/abc`, { headers: { 'x-test-ip': '198.51.100.20' } }), { params: Promise.resolve({ uid: 'abc' }) });
@@ -593,6 +601,17 @@ describe('the consent form', () => {
     expect((grants[0].payload as { openid?: { scope?: string } }).openid?.scope).toContain('openid');
   });
 
+  it('removes a new grant when the interaction can not be finished, so no half-made connection is listed', async () => {
+    const c = await atConsent();
+    const provider = await getOAuthProvider();
+    vi.spyOn(provider, 'interactionResult').mockRejectedValue(new Error('database went away'));
+    const res = await post(c, { action: 'allow', csrf: c.step.kind === 'consent' ? c.step.view.csrf : '' });
+    vi.restoreAllMocks();
+    expect(res.headers.get('location')).toBe(`/oauth/interaction/${c.uid}/consent?problem=failed`);
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'))).toHaveLength(0);
+    expect(await listConnections({ userId: c.admin.id })).toEqual([]);
+  });
+
   it('accepts an Allow with the right token', async () => {
     const c = await atConsent();
     const res = await post(c, { action: 'allow', csrf: c.step.kind === 'consent' ? c.step.view.csrf : '' });
@@ -706,6 +725,25 @@ describe('the admin MCP address', () => {
     vi.restoreAllMocks();
   });
 
+  it('answers a database failure while the provider starts as a JSON server_error (not a framework 500), and a missing key as the 503', async () => {
+    const { tokens } = await connect(await makeUser(ADMIN_ROLE_ID));
+    const call = () => adminMcpRoute.POST(new NextRequest(MCP, { method: 'POST', headers: { authorization: `Bearer ${tokens.body.access_token}`, 'content-type': 'application/json' }, body: '{}' }));
+    (globalThis as { __interaktOAuthProvider?: unknown }).__interaktOAuthProvider = Promise.reject(new Error('database went away'));
+    const failed = await call();
+    expect(failed.status).toBe(500);
+    expect(failed.headers.get('content-type')).toMatch(/json/);
+    expect(await failed.json()).toMatchObject({ error: 'server_error' });
+    delete (globalThis as { __interaktOAuthProvider?: unknown }).__interaktOAuthProvider;
+    const saved = process.env.SECRETS_ENCRYPTION_KEY;
+    delete process.env.SECRETS_ENCRYPTION_KEY;
+    try {
+      expect((await call()).status).toBe(503);
+    } finally {
+      process.env.SECRETS_ENCRYPTION_KEY = saved;
+      delete (globalThis as { __interaktOAuthProvider?: unknown }).__interaktOAuthProvider;
+    }
+  });
+
   it('refuses a token it does not know, with invalid_token', async () => {
     const res = await mcp('not-a-token', 'tools/list');
     expect(res.status).toBe(401);
@@ -715,10 +753,7 @@ describe('the admin MCP address', () => {
   it('refuses a token made for another resource', async () => {
     const admin = await makeUser(ADMIN_ROLE_ID);
     await seedGrant(admin.id, 'grant-other-audience-token');
-    await testDb.db.insert(oauthRecords).values({
-      kind: 'AccessToken', id: 'other-audience-token_______________________', grantId: 'grant-other-audience-token', expiresAt: new Date(Date.now() + 3600_000),
-      payload: { jti: 'other-audience-token_______________________', grantId: 'grant-other-audience-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: 'https://evil.example/mcp', scope: 'mcp:admin', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) },
-    });
+    await new PostgresOAuthAdapter('AccessToken').upsert('other-audience-token_______________________', { jti: 'other-audience-token_______________________', grantId: 'grant-other-audience-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: 'https://evil.example/mcp', scope: 'mcp:admin', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) }, 3600);
     const res = await mcp('other-audience-token_______________________', 'tools/list');
     expect(res.status).toBe(401);
     expect(res.www).toMatch(/not issued for this resource/);
@@ -727,19 +762,13 @@ describe('the admin MCP address', () => {
   it('refuses a token without the admin scope', async () => {
     const admin = await makeUser(ADMIN_ROLE_ID);
     await seedGrant(admin.id, 'grant-no-scope-token');
-    await testDb.db.insert(oauthRecords).values({
-      kind: 'AccessToken', id: 'no-scope-token_____________________________', grantId: 'grant-no-scope-token', expiresAt: new Date(Date.now() + 3600_000),
-      payload: { jti: 'no-scope-token_____________________________', grantId: 'grant-no-scope-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: MCP, scope: 'offline_access', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) },
-    });
+    await new PostgresOAuthAdapter('AccessToken').upsert('no-scope-token_____________________________', { jti: 'no-scope-token_____________________________', grantId: 'grant-no-scope-token', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: MCP, scope: 'offline_access', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) }, 3600);
     expect((await mcp('no-scope-token_____________________________', 'tools/list')).status).toBe(403);
   });
 
   it('refuses an expired token', async () => {
     const admin = await makeUser(ADMIN_ROLE_ID);
-    await testDb.db.insert(oauthRecords).values({
-      kind: 'AccessToken', id: 'expired-token______________________________', expiresAt: new Date(Date.now() - 1000),
-      payload: { jti: 'expired-token______________________________', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: MCP, scope: 'mcp:admin', exp: Math.floor(Date.now() / 1000) - 1, iat: Math.floor(Date.now() / 1000) - 3601 },
-    });
+    await new PostgresOAuthAdapter('AccessToken').upsert('expired-token______________________________', { jti: 'expired-token______________________________', kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: MCP, scope: 'mcp:admin', exp: Math.floor(Date.now() / 1000) - 1, iat: Math.floor(Date.now() / 1000) - 3601 }, -1);
     expect((await mcp('expired-token______________________________', 'tools/list')).status).toBe(401);
   });
 
@@ -772,6 +801,24 @@ describe('the admin MCP address', () => {
     expect(answers.filter((s) => s === 429).length).toBeGreaterThan(0);
     expect(answers.slice(0, 100).every((s) => s === 200)).toBe(true);
   }, 60_000);
+});
+
+describe('what is stored', () => {
+  beforeEach(switchOn);
+
+  it('holds no access token, refresh token or code in the clear, anywhere in any row, after a full sign-in and a refresh', async () => {
+    const { clientId, done, tokens } = await connect(await makeUser(ADMIN_ROLE_ID));
+    const next = await token({ grant_type: 'refresh_token', refresh_token: tokens.body.refresh_token, client_id: clientId, resource: MCP });
+    expect(next.status).toBe(200);
+    const stored = JSON.stringify(await testDb.db.select().from(oauthRecords));
+    const secrets = [done.location.searchParams.get('code')!, tokens.body.access_token, tokens.body.refresh_token, next.body.access_token, next.body.refresh_token, done.verifier];
+    for (const secret of secrets) {
+      expect(secret.length).toBeGreaterThan(20);
+      expect(stored).not.toContain(secret);
+    }
+    // and the tokens still work
+    expect((await mcp(next.body.access_token, 'tools/list')).status).toBe(200);
+  });
 });
 
 describe('refresh tokens', () => {
@@ -813,14 +860,15 @@ describe('disconnecting', () => {
     expect(await listConnections({ userId: person.id })).toEqual([]);
   });
 
-  it('is what deactivating a user does to all of their apps, and no one else\'s', async () => {
+  it('is what deactivating a user does to all of their apps, through the real deactivation, and no one else\'s', async () => {
     const a = await makeUser(ADMIN_ROLE_ID);
     const b = await makeUser(ADMIN_ROLE_ID);
-    await connect(a);
+    const { tokens } = await connect(a);
     await connect(b);
-    expect(await disconnectAllForUser(a.id)).toBe(1);
+    await writeUserChanges(a.id, { isActive: false });
     expect(await listConnections({ userId: a.id })).toEqual([]);
     expect(await listConnections({ userId: b.id })).toHaveLength(1);
+    expect((await mcp(tokens.body.access_token, 'tools/list')).status).toBe(401);
   });
 });
 

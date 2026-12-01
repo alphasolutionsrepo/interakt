@@ -85,6 +85,10 @@ describe('next.config CORS and framing for sign-in for AI apps', () => {
     expect(frame.headers).toContainEqual({ key: 'Content-Security-Policy', value: "frame-ancestors 'none'" });
   });
 
+  it('never lets /oauth/* be cached (the consent page, the token and registration answers)', async () => {
+    expect(await cacheControlFor('/oauth/:path*')).toBe('no-store');
+  });
+
   it('keeps oidc-provider out of the server bundle', () => {
     expect(nextConfig.serverExternalPackages).toContain('oidc-provider');
   });

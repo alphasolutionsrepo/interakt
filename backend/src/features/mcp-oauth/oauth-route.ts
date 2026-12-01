@@ -10,6 +10,7 @@
 
 import 'server-only';
 
+import { PROBLEM_TEXT } from './interaction-flow';
 import { OAUTH_AREA, OAUTH_PATHS, OAUTH_RATE_LIMIT } from './oauth-config';
 import { OAuthSetupError } from './oauth-keys';
 import { isBrowserStep } from './oauth-paths';
@@ -54,7 +55,14 @@ export function overBrowserStepLimit(request: Request): { retryAfter: number } |
   return { retryAfter: retryAfter ?? 60 };
 }
 
-function tooManyResponse({ retryAfter }: { retryAfter: number }): Response {
+/** A browser (it asks for HTML) gets a plain page; an app gets the OAuth error as JSON */
+function tooManyResponse(request: Request, { retryAfter }: { retryAfter: number }): Response {
+  if (request.headers.get('accept')?.includes('text/html')) {
+    return new Response(`<!doctype html><meta charset="utf-8"><title>Too many attempts</title><h1>Too many attempts</h1><p>${PROBLEM_TEXT.busy}</p>`, {
+      status: 429,
+      headers: { ...noStore, 'Content-Type': 'text/html; charset=utf-8', 'Retry-After': String(retryAfter) },
+    });
+  }
   return Response.json({ error: 'temporarily_unavailable', error_description: 'Too many requests. Try again later.' }, { status: 429, headers: { ...noStore, 'Retry-After': String(retryAfter) } });
 }
 
@@ -62,6 +70,11 @@ function tooManyResponse({ retryAfter }: { retryAfter: number }): Response {
 function serverErrorResponse(error: unknown): Response {
   logger.error('Sign-in for AI apps failed', error instanceof Error ? error : new Error(String(error)));
   return Response.json({ error: 'server_error', error_description: 'Something went wrong on the server. Try again later.' }, { status: 500, headers: noStore });
+}
+
+/** What any failure of these routes answers: a setup problem as the 503, anything else logged and as a JSON server_error */
+export function oauthFailureResponse(error: unknown): Response {
+  return error instanceof OAuthSetupError ? setupProblemResponse(error) : serverErrorResponse(error);
 }
 
 export function oauthRoute<A extends [Request, ...unknown[]]>(handler: (...args: A) => Promise<Response>): (...args: A) => Promise<Response> {
@@ -76,14 +89,13 @@ export function oauthRoute<A extends [Request, ...unknown[]]>(handler: (...args:
         const uid = /^\/oauth\/interaction\/([^/]+)/.exec(new URL(args[0].url).pathname)?.[1];
         return uid
           ? new Response(null, { status: 303, headers: { Location: `${OAUTH_PATHS.consent(uid)}?problem=busy`, ...noStore } })
-          : tooManyResponse(over);
+          : tooManyResponse(args[0], over);
       }
     }
     try {
       return await handler(...args);
     } catch (error) {
-      if (error instanceof OAuthSetupError) return setupProblemResponse(error);
-      return serverErrorResponse(error);
+      return oauthFailureResponse(error);
     }
   };
 }

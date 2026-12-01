@@ -81,7 +81,7 @@ describe('registration checks', () => {
     expect(await checkRegistration(request(), await readRegistrationBody(withBody(big)))).toMatchObject({ status: 400, error: 'invalid_client_metadata' });
   });
 
-  it.each(['sector_identifier_uri', 'jwks_uri', 'jwks', 'request_uris', 'post_logout_redirect_uris', 'initiate_login_uri'])('refuses registration metadata that makes the server fetch or send the browser to an address of the app\'s choosing: %s', async (field) => {
+  it.each(['sector_identifier_uri', 'jwks_uri', 'jwks', 'request_uris', 'post_logout_redirect_uris', 'initiate_login_uri', 'backchannel_logout_uri', 'frontchannel_logout_uri'])('refuses registration metadata that makes the server fetch or send the browser to an address of the app\'s choosing: %s', async (field) => {
     const withField = JSON.stringify({ client_name: 'App', redirect_uris: ['http://localhost/callback'], [field]: field === 'jwks' ? { keys: [] } : ['https://evil.example/x'] });
     expect(await checkRegistration(request(), withField)).toMatchObject({ status: 400, error: 'invalid_client_metadata' });
   });
@@ -109,6 +109,12 @@ describe('registration checks', () => {
 });
 
 describe('the name an app gives itself', () => {
+  it.each(['\u061c', '\u200e', '\u200f', '\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069'])('has the direction-changing character U+%s removed', (mark) => {
+    const cleaned = cleanAppName(`Safe${mark}App`)!;
+    expect(cleaned).not.toContain(mark);
+    expect(cleaned.replace(/\s/g, '')).toBe('SafeApp');
+  });
+
   it('is trimmed, stripped of control characters and line breaks, and cut to the limit', () => {
     expect(cleanAppName('  My\u0000 app\n\u202e')).toBe('My app');
     expect(cleanAppName('x'.repeat(REGISTRATION_LIMITS.maxNameLength + 50))).toHaveLength(REGISTRATION_LIMITS.maxNameLength);

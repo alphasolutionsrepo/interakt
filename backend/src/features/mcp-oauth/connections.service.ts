@@ -108,23 +108,13 @@ export async function disconnect(grantId: string): Promise<void> {
 }
 
 /**
- * Removes every grant a person made and every token and code under them, on the given handle (the
- * database, or the transaction of a deactivation); returns how many grants went.
+ * Removes every grant a person made and every token and code under them, on the given handle: the
+ * transaction of a deactivation (so a refused or failed deactivation keeps them, and none are left
+ * to come back on reactivation). Returns how many grants went.
  */
 export async function removeConnectionsOf(handle: DbHandle, userId: string): Promise<number> {
   const theirs = and(eq(oauthRecords.kind, 'Grant'), sql`${oauthRecords.payload}->>'accountId' = ${userId}`);
   await handle.delete(oauthRecords).where(inArray(oauthRecords.grantId, handle.select({ id: oauthRecords.id }).from(oauthRecords).where(theirs)));
   const removed = await handle.delete(oauthRecords).where(theirs).returning({ id: oauthRecords.id });
   return removed.length;
-}
-
-/**
- * Disconnects every app a person connected, outside a transaction. Throws when it can't. A
- * deactivation does not call this: it removes them in its own transaction (removeConnectionsOf),
- * so a refused or failed deactivation keeps them and a deactivation never leaves them behind.
- */
-export async function disconnectAllForUser(userId: string): Promise<number> {
-  const removed = await removeConnectionsOf(db, userId);
-  if (removed) logger.info('Disconnected the AI apps of a person', { userId, grants: removed });
-  return removed;
 }

@@ -96,11 +96,10 @@ describe('before anything is read', () => {
     expect((await call(batch(MCP_RATE_LIMIT.maxRequests + 1))).status).toBe(429);
   });
 
-  it('does not count a server-side failure of the token check against anyone, and logs it as an error', async () => {
+  it('leaves a server-side failure of the token check to the layer that has its cause (it logs it once, there)', async () => {
     authenticate.mockResolvedValue(Response.json({ error: 'server_error' }, { status: 500 }));
     for (let i = 0; i < 5; i++) expect((await call(rpc('tools/list'))).status).toBe(500);
-    expect(logs.filter((l) => l.level === 'error' && l.message.includes('token check failed on the server'))).toHaveLength(5);
-    expect(logs.filter((l) => l.message === 'Admin MCP request refused')).toHaveLength(0);
+    expect(logs.filter((l) => l.level === 'error' || l.message === 'Admin MCP request refused')).toHaveLength(0);
   });
 
   it('logs a request refused at the token check, with the reason and a label for the address (never the address)', async () => {

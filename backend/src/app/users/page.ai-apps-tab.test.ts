@@ -29,6 +29,17 @@ describe('the Users page', () => {
     expect(render()).toContain('Connected AI apps');
   });
 
+  it('has no such tab for a role without users:manage, even with the switch on (the API would refuse)', () => {
+    uiAccess.hold();
+    const html = render();
+    expect(html).not.toContain('Connected AI apps');
+  });
+
+  it('has the tab for a role holding users:manage', () => {
+    uiAccess.hold('users:manage');
+    expect(render()).toContain('Connected AI apps');
+  });
+
   it('has no such tab while it is off', () => {
     uiAccess.areasOff('ai-apps-admin');
     const html = render();

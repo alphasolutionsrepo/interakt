@@ -107,6 +107,6 @@ describe('recent changes, from the jobs table', { timeout: 30_000 }, () => {
     invalidateHomeCache();
     await run('oauth-cleanup', 'failed', 0);
     const failed = await getHomeData('UTC', false);
-    expect(failed.recent.map((r) => [r.label, r.failed])).toEqual([['oauth-cleanup', true], ['Insights refresh', false]]);
+    expect(failed.recent.map((r) => [r.label, r.failed])).toEqual([['AI app sign-in cleanup', true], ['Insights refresh', false]]);
   });
 });

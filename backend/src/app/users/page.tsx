@@ -98,7 +98,9 @@ export default function UsersPage() {
   } = useUsers();
   const { roles, isLoading: rolesLoading, error: rolesError } = useRoles();
   const rolesState = rolesLoading ? 'loading' : rolesError ? 'failed' : 'ready';
-  const { access, isAdmin, isLoading: accessLoading, areaOn } = useAccess();
+  const { access, isAdmin, isLoading: accessLoading, areaOn, can } = useAccess();
+  // The list of everyone's connected AI apps needs users:manage (the API refuses without it)
+  const showAiApps = areaOn('ai-apps-admin') && can('users:manage');
   const caller = { isLoading: accessLoading, isAdmin, userId: access?.userId, permissions: access?.permissions ?? [] };
   // Every role, the ones this user can't give locked with the reason (the server checks too)
   const choices = roleChoices(caller, roles);
@@ -226,9 +228,9 @@ export default function UsersPage() {
         <TabsList>
           <TabsTrigger value="users">Users</TabsTrigger>
           <TabsTrigger value="roles">Roles</TabsTrigger>
-          {areaOn('ai-apps-admin') && <TabsTrigger value="ai-apps">Connected AI apps</TabsTrigger>}
+          {showAiApps && <TabsTrigger value="ai-apps">Connected AI apps</TabsTrigger>}
         </TabsList>
-        {areaOn('ai-apps-admin') && (
+        {showAiApps && (
           <TabsContent value="ai-apps">
             <ConnectionsList scope="all" />
           </TabsContent>

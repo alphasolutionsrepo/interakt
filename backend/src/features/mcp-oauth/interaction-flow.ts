@@ -173,7 +173,13 @@ export async function answerConsent(request: Request, uid: string, person: Perso
   if (missing.missingOIDCClaims) grant.addOIDCClaims(missing.missingOIDCClaims);
   for (const [indicator, scopes] of Object.entries(missing.missingResourceScopes ?? {})) grant.addResourceScope(indicator, scopes.join(' '));
   const grantId = await grant.save();
-  // Kept for a month after this, even if no connection is left (see deleteExpiredOAuthRecords)
-  await markOAuthClientUsed(String(details.params.client_id));
-  return finish(opened, { consent: details.grantId ? {} : { grantId } }, true);
+  try {
+    // Kept for a month after this, even if no connection is left (see deleteExpiredOAuthRecords)
+    await markOAuthClientUsed(String(details.params.client_id));
+    return await finish(opened, { consent: details.grantId ? {} : { grantId } }, true);
+  } catch (error) {
+    // A new grant that the interaction never took would be listed as a connected app that was never finished
+    if (!details.grantId) await grant.destroy().catch((cause) => logger.error('Could not remove a grant that was not finished', cause instanceof Error ? cause : new Error(String(cause)), { grantId }));
+    throw error;
+  }
 }

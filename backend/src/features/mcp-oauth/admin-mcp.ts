@@ -76,9 +76,9 @@ function logRequest(body: unknown, userId: string, clientId: string): void {
 export async function handleAdminMcp(request: Request): Promise<Response> {
   const auth = await authenticateAdminMcp(request);
   if (auth instanceof Response) {
-    // A server-side failure (the database) is not a verdict on the caller: it is logged as one
-    if (auth.status >= 500) logger.error('Admin MCP: the token check failed on the server', undefined, { status: auth.status });
-    else logger.info('Admin MCP request refused', { reason: 'token', status: auth.status, client: clientLabel(clientKey(request)) });
+    // A server-side failure (the database) is not a verdict on the caller, and the token check has
+    // already logged it with its cause: not logged again here
+    if (auth.status < 500) logger.info('Admin MCP request refused', { reason: 'token', status: auth.status, client: clientLabel(clientKey(request)) });
     return auth;
   }
   const who = { userId: auth.extra.userId, clientId: auth.clientId, httpMethod: request.method };
