@@ -423,6 +423,19 @@ describe("experience comparison: an assistant's searches by the overview's rule"
 
     expect(await agree(experience)).toMatchObject({ zeroResultRate: 1, searchesFromToolCalls: true });
   });
+
+  it('counts several assistants at once, each by its own searches', async () => {
+    const [stored, traced] = [id(), id()];
+    await testDb.db.insert(otelSpans).values([
+      ...toolTurn(stored, 0, 'api', search),
+      ...toolTurn(traced, 0, 'api', search),
+      ...toolTurn(traced, 2, 'api', search),
+    ]);
+    await testDb.db.insert(searchEvents).values(searchEvent(stored, [], 10, 'ai_tool', 'api', 'search'));
+
+    expect(await agree(stored)).toMatchObject({ zeroResultRate: 0, searchesFromToolCalls: false });
+    expect(await agree(traced)).toMatchObject({ zeroResultRate: 0.5, searchesFromToolCalls: true });
+  });
 });
 
 describe('experience comparison: an AI experience tested only', () => {

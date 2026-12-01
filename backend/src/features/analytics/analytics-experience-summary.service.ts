@@ -11,7 +11,7 @@ import 'server-only';
 
 import { sql, eq, gte, inArray, lte, and, isNotNull } from 'drizzle-orm';
 import { createLogger } from '@/shared/logger/logger';
-import { abandonedTurn, experienceSearchCounts, getDateRange, notTestTraffic, storedSearchCounts, type DateRange, type SearchCounts, type TimeRange } from './analytics-query.service';
+import { abandonedTurn, experiencesSearchCounts, getDateRange, notTestTraffic, type DateRange, type TimeRange } from './analytics-query.service';
 import { LIVE_SOURCES } from './analytics.types';
 
 const logger = createLogger('analytics-experience-summary');
@@ -79,10 +79,11 @@ export async function getExperienceSummaries(
 
     // AI experiences' searches, counted by the overview's own rule so the table and the
     // drill-down agree: stored searches, or Search tool calls when none is stored
-    const aiSearchCounts = new Map<string, SearchCounts>();
-    for (const { experienceId } of turnRows) {
-      if (experienceId) aiSearchCounts.set(experienceId, await experienceSearchCounts(range, experienceId));
-    }
+    const aiSearchCounts = await experiencesSearchCounts(
+      range,
+      turnRows.flatMap((r) => (r.experienceId ? [r.experienceId] : [])),
+      { toolCalls: true },
+    );
 
     // ── Search experiences: query searchEvents table ───────────────────
     // Candidates: experiences with tagged events in range, plus search experiences with
@@ -108,12 +109,10 @@ export async function getExperienceSummaries(
     );
 
     // Count each one with the overview's own matching rules so the table and the drill-down
-    // always agree. One at a time: each may look up the experience's indexes in the main DB.
-    const searchRows: Array<SearchCounts & { experienceId: string }> = [];
-    for (const experienceId of candidateSearchIds) {
-      const counts = await storedSearchCounts(range, experienceId);
-      if (counts.total > 0) searchRows.push({ experienceId, ...counts });
-    }
+    // always agree
+    const searchRows = [...(await experiencesSearchCounts(range, candidateSearchIds, { toolCalls: false }))]
+      .map(([experienceId, counts]) => ({ experienceId, ...counts }))
+      .filter((r) => r.total > 0);
 
     // Collect all experience IDs for name lookup
     const searchExperienceIds = searchRows

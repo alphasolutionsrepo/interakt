@@ -460,12 +460,12 @@ function toSearchCounts(row: { total?: unknown; ran?: unknown; zeroResults?: unk
   };
 }
 
-/** An experience's stored live searches in the range (lookups aren't searches). */
-export async function storedSearchCounts(range: DateRange, experienceId: string): Promise<SearchCounts> {
-  const { analyticsDB } = await import('@/db/index');
-  if (!analyticsDB) return toSearchCounts(undefined);
-  const { searchEvents, conditions } = await buildSearchConditions(range, experienceId);
-  const [row] = await analyticsDB
+type AnalyticsDb = NonNullable<typeof import('@/db/index')['analyticsDB']>;
+type Schema = typeof import('@/db/analytics-schema');
+
+/** Stored live searches matching the conditions (lookups aren't searches). */
+async function countStoredSearches(db: AnalyticsDb, searchEvents: Schema['searchEvents'], conditions: SQL[]): Promise<SearchCounts> {
+  const [row] = await db
     .select(storedSearchColumns(searchEvents, countedSearch(searchEvents)))
     .from(searchEvents)
     .where(and(...conditions));
@@ -484,7 +484,22 @@ export async function withToolCallSearches(range: DateRange, experienceId: strin
   const { analyticsDB } = await import('@/db/index');
   if (!analyticsDB) return stored;
   const { otelSpans } = await import('@/db/analytics-schema');
-  const [calls] = await analyticsDB
+  return applyToolCallRule(analyticsDB, otelSpans, range, experienceId, stored);
+}
+
+/**
+ * withToolCallSearches with the database passed in. Code that runs it for several experiences at
+ * once passes them: concurrent dynamic imports of a module that tests mock can load the real one.
+ */
+async function applyToolCallRule(
+  db: AnalyticsDb,
+  otelSpans: Schema['otelSpans'],
+  range: DateRange,
+  experienceId: string,
+  stored: SearchCounts,
+): Promise<SearchCounts> {
+  if (stored.total > 0) return stored;
+  const [calls] = await db
     .select({
       total: count(),
       ran: sql<number>`COUNT(CASE WHEN ${toolCallRan(otelSpans)} THEN 1 END)::int`,
@@ -504,9 +519,29 @@ export async function withToolCallSearches(range: DateRange, experienceId: strin
   return fromCalls.total > 0 ? { ...fromCalls, fromToolCalls: true } : stored;
 }
 
-/** An experience's searches: stored ones, or its Search tool calls when none is stored. */
-export async function experienceSearchCounts(range: DateRange, experienceId: string): Promise<SearchCounts> {
-  return withToolCallSearches(range, experienceId, await storedSearchCounts(range, experienceId));
+/**
+ * Several experiences' searches, each by the overview's rule, for a table that must agree with it.
+ * Stored searches only, or with Search tool calls when an experience has none stored (assistants).
+ * Conditions are built one at a time (each may look up the experience's indexes in the main DB,
+ * cached), then the counts run in parallel.
+ */
+export async function experiencesSearchCounts(
+  range: DateRange,
+  experienceIds: Iterable<string>,
+  { toolCalls }: { toolCalls: boolean },
+): Promise<Map<string, SearchCounts>> {
+  const { analyticsDB } = await import('@/db/index');
+  if (!analyticsDB) return new Map();
+  const { otelSpans } = await import('@/db/analytics-schema');
+  const prepared: Array<{ experienceId: string } & Awaited<ReturnType<typeof buildSearchConditions>>> = [];
+  for (const experienceId of experienceIds) {
+    prepared.push({ experienceId, ...(await buildSearchConditions(range, experienceId)) });
+  }
+  const counted = await Promise.all(prepared.map(async ({ experienceId, searchEvents, conditions }) => {
+    const stored = await countStoredSearches(analyticsDB, searchEvents, conditions);
+    return [experienceId, toolCalls ? await applyToolCallRule(analyticsDB, otelSpans, range, experienceId, stored) : stored] as const;
+  }));
+  return new Map(counted);
 }
 
 function getEmptyOverviewMetrics(): OverviewMetrics {
