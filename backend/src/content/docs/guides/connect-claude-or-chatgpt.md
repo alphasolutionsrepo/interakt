@@ -29,6 +29,8 @@ When the app asks you to sign in, Interakt opens in your browser. If you are not
 
 ## See and disconnect connected apps
 
+This page (`/account/ai-apps`) keeps working even if an Admin later switches **AI apps: admin access** off, so apps that are still connected can always be removed. Only connections that still work are listed: one not used for 30 days no longer appears.
+
 Open your user menu and choose **Connected AI apps**. Each connection shows the app, what it can do, when it was connected and when it was last active. **Disconnect** stops the app at once; it can connect again later.
 
 A person who manages users (and only such a person) also sees the connections of the people whose accounts they may manage on the Users page, under **Connected AI apps**, and can disconnect any of them. (As elsewhere, only an Admin manages an Admin.) Deactivating a user disconnects all of their apps in the same step: if the deactivation is refused (for example for the last active Admin) their apps stay connected.

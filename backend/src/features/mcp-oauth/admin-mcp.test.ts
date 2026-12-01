@@ -91,9 +91,19 @@ describe('before anything is read', () => {
     expect(over.status).toBe(429);
     expect(over.headers.get('retry-after')).toBeTruthy();
     expect(logs.find((l) => l.message === 'Admin MCP request refused' && l.context.reason === 'rate-limited')?.context).toMatchObject({ messages: 5 });
-    // A batch bigger than the whole allowance is refused outright
-    rateLimiter.clear();
-    expect((await call(batch(MCP_RATE_LIMIT.maxRequests + 1))).status).toBe(429);
+  });
+
+  it('refuses a batch bigger than the whole allowance for good (413, no Retry-After), and a refused batch uses none of the allowance', async () => {
+    const batch = (n: number) => Array.from({ length: n }, (_, i) => rpc('tools/list', {}, i + 1));
+    const tooBig = await call(batch(MCP_RATE_LIMIT.maxRequests + 1));
+    expect(tooBig.status).toBe(413);
+    expect(tooBig.headers.get('retry-after')).toBeNull();
+    expect(JSON.stringify(await tooBig.json())).toContain(`at most ${MCP_RATE_LIMIT.maxRequests} messages`);
+    // Not JSON and over-cap bodies did not count either: the whole allowance is still there
+    await call('not json');
+    await call(batch(MCP_RATE_LIMIT.maxRequests + 50));
+    for (let i = 0; i < MCP_RATE_LIMIT.maxRequests; i++) expect((await call(rpc('tools/list'))).status).toBe(200);
+    expect((await call(rpc('tools/list'))).status).toBe(429);
   });
 
   it('leaves a server-side failure of the token check to the layer that has its cause (it logs it once, there)', async () => {

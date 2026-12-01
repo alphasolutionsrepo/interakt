@@ -134,6 +134,23 @@ const clientInUse = (now: Date) => {
 
 const CLIENT_USE = 'ClientUse';
 
+/**
+ * Whether a grant (the row being looked at) still has an access or refresh token that has not
+ * expired: what makes it a connection that works. A grant outlives its tokens (a year against a
+ * 30-day refresh token), and one without a live token is not listed, and is removed by the cleanup.
+ */
+export const grantHasLiveToken = (now: Date) => {
+  const tokens = alias(oauthRecords, 'grant_tokens');
+  return exists(db.select({ one: sql`1` }).from(tokens).where(and(
+    eq(tokens.grantId, oauthRecords.id),
+    inArray(tokens.kind, ['AccessToken', 'RefreshToken']),
+    or(isNull(tokens.expiresAt), gt(tokens.expiresAt, now)),
+  )));
+};
+
+/** A grant is given this long before it must have a token (the code, and the app's token call, come within a minute) */
+const GRANT_GRACE_MS = 24 * 3_600_000;
+
 /** Called when a person allows an app: it is kept for another `usedClientDays` after this */
 export async function markOAuthClientUsed(clientId: string): Promise<void> {
   await new PostgresOAuthAdapter(CLIENT_USE).upsert(clientId, { clientId }, REGISTRATION_LIMITS.usedClientDays * 86_400);
@@ -144,7 +161,8 @@ export async function markOAuthClientUsed(clientId: string): Promise<void> {
  * registration, open to anyone) and are not in use: older than `unusedClientHours` with no live
  * connection and no use within `usedClientDays`. Registered apps have no expiry of their own, so
  * this is what frees their place under the registration cap. Apps on the allow-list are never
- * stored (the provider reads their metadata document). Returns how many records went.
+ * stored (the provider reads their metadata document). Also removes grants with no live token
+ * (see grantHasLiveToken). Returns how many records went.
  */
 export async function deleteExpiredOAuthRecords(now = new Date()): Promise<number> {
   const expired = await db.delete(oauthRecords).where(lt(oauthRecords.expiresAt, now)).returning({ id: oauthRecords.id });
@@ -156,7 +174,12 @@ export async function deleteExpiredOAuthRecords(now = new Date()): Promise<numbe
       not(clientInUse(now)),
     ))
     .returning({ id: oauthRecords.id });
-  return expired.length + unused.length;
+  // Grants whose tokens have all lapsed (the app was not used for 30 days): no connection is left, so the consent says so
+  const idle = await db
+    .delete(oauthRecords)
+    .where(and(eq(oauthRecords.kind, 'Grant'), lt(oauthRecords.createdAt, new Date(now.getTime() - GRANT_GRACE_MS)), not(grantHasLiveToken(now))))
+    .returning({ id: oauthRecords.id });
+  return expired.length + unused.length + idle.length;
 }
 
 /**

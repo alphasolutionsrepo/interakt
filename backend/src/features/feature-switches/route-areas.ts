@@ -67,7 +67,10 @@ const RULES: readonly Rule[] = [
   { pattern: under('ai-service'), area: 'playground' },
 
   // ── Connected AI apps (the apps a person signed in to Interakt) ──────────────
-  { pattern: under('ai-app-connections'), area: 'ai-apps-admin' },
+  // Always on, switch or not: listing and disconnecting only reduce access (the person must still be
+  // signed in and may only touch their own, or those they manage), and apps left connected when the
+  // switch goes off would otherwise come back, unremovable, when it is switched on again
+  { pattern: under('ai-app-connections'), area: 'core' },
 
   // ── Search and AI summaries ──────────────────────────────────────────────────
   { pattern: re('search-experiences/generate-instructions'), area: 'ai-summaries' },

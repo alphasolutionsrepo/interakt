@@ -338,6 +338,15 @@ describe('registering an app', () => {
     expect(client_name).not.toMatch(/[\u0000-\u001f]/);
   });
 
+  it('does not hold registrations from an AI service\'s shared servers to the per-address limit, only those with a loopback address', async () => {
+    const post = (uris: string[]) => oauthRoute.POST(new Request(`${ORIGIN}/oauth/register`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-test-ip': '198.51.100.60' }, body: JSON.stringify({ client_name: 'App', redirect_uris: uris }),
+    }));
+    for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests + 3; i++) expect((await post(['https://claude.ai/api/mcp/auth_callback'])).status).toBe(201);
+    for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests; i++) expect((await post([REDIRECT])).status).toBe(201);
+    expect((await post([REDIRECT])).status).toBe(429);
+  });
+
   it('has no RP-initiated logout address (a registered app could name where it sends the browser)', async () => {
     const { body } = await register();
     for (const method of ['GET', 'POST'] as const) {
@@ -601,6 +610,23 @@ describe('the consent form', () => {
     expect((grants[0].payload as { openid?: { scope?: string } }).openid?.scope).toContain('openid');
   });
 
+  it('removes a grant saved just as the person was deactivated, and refuses (it would come back on reactivation)', async () => {
+    const c = await atConsent();
+    const provider = await getOAuthProvider();
+    const save = provider.Grant.prototype.save;
+    vi.spyOn(provider.Grant.prototype, 'save').mockImplementation(async function (this: unknown, ...args: Parameters<typeof save>) {
+      const id = await save.apply(this as never, args);
+      await testDb.db.update(user).set({ isActive: false }).where(eq(user.id, c.admin.id)); // the deactivation lands after the save
+      return id;
+    });
+    const res = await post(c, { action: 'allow', csrf: c.step.kind === 'consent' ? c.step.view.csrf : '' });
+    vi.restoreAllMocks();
+    expect(res.status).toBe(303);
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant'))).toHaveLength(0);
+    const resumed = await c.browser.oauth(res.headers.get('location')!);
+    expect(resumed.headers.get('location')).toContain('error=access_denied');
+  });
+
   it('removes a new grant when the interaction can not be finished, so no half-made connection is listed', async () => {
     const c = await atConsent();
     const provider = await getOAuthProvider();
@@ -654,6 +680,20 @@ describe('the Interakt session decides every authorization', () => {
     const done = await authorize(new Browser(), { clientId: body.client_id! });
     expect(done.location.searchParams.get('error')).toBe('access_denied');
     expect(done.location.searchParams.get('code')).toBeNull();
+  });
+});
+
+describe('the admin MCP address with the switch off', () => {
+  it('answers a plain 404, as a route that does not exist: no area name and no "turned off" body, to a caller with or without a token', async () => {
+    const { tokens } = await (async () => { await switchOn(); return connect(await makeUser(ADMIN_ROLE_ID)); })();
+    await switchOn(false);
+    for (const authorization of [undefined, `Bearer ${tokens.body.access_token}`]) {
+      const res = await adminMcpRoute.POST(new NextRequest(MCP, { method: 'POST', headers: authorization ? { authorization } : {}, body: '{}' }));
+      expect(res.status).toBe(404);
+      const text = await res.text();
+      expect(text).toBe(JSON.stringify({ error: 'not_found' }));
+      expect(text).not.toMatch(/ai-apps-admin|FEATURE|turned off/i);
+    }
   });
 });
 

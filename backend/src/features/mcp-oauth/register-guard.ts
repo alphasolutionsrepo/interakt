@@ -36,6 +36,9 @@ export function isAllowedRedirectUri(value: unknown): boolean {
   return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname) && url.pathname === '/callback';
 }
 
+/** Whether a (valid) redirect address is on the loopback, as a local tool's is */
+const isLoopbackRedirectUri = (uri: string): boolean => new URL(uri).protocol === 'http:';
+
 /**
  * Registration metadata that makes the server fetch an address the app names, or send the browser
  * somewhere on its own say (oidc-provider fetches sector_identifier_uri and jwks_uri, and
@@ -53,12 +56,6 @@ export const readRegistrationBody = (request: Request): Promise<string | null> =
 
 /** Why a registration is refused, or null when it may go on to the provider. `body` is the request's JSON text (null: too large). */
 export async function checkRegistration(request: Request, body: string | null): Promise<Refusal | null> {
-  const key = clientKey(request);
-  const { maxRequests, windowMs } = REGISTRATION_LIMITS.perAddress;
-  const limited = rateLimiter.check(`oauth-register:${key.key}`, limitFor(key, maxRequests), windowMs);
-  if (!limited.allowed) {
-    return { status: 429, error: 'temporarily_unavailable', description: 'Too many registrations from this address. Try again later.', retryAfter: limited.retryAfter };
-  }
   if (body === null) {
     return { status: 400, error: 'invalid_client_metadata', description: 'The registration is too large.' };
   }
@@ -76,6 +73,19 @@ export async function checkRegistration(request: Request, body: string | null): 
   }
   if (!uris.every(isAllowedRedirectUri)) {
     return { status: 400, error: 'invalid_redirect_uri', description: 'This redirect address is not one of the AI apps Interakt allows.' };
+  }
+  // Limited per client address only when a redirect address is on the loopback (a local tool, whose
+  // address is the person's own). Registrations that all send people back to claude.ai, claude.com or
+  // chatgpt.com come from those services' shared servers, which register a new app for each fresh
+  // connection for everyone: an address limit would stop real people, so they are bounded by the
+  // total below instead (and a registration nobody allows within an hour stops counting).
+  if (uris.some(isLoopbackRedirectUri)) {
+    const key = clientKey(request);
+    const { maxRequests, windowMs } = REGISTRATION_LIMITS.perAddress;
+    const limited = rateLimiter.check(`oauth-register:${key.key}`, limitFor(key, maxRequests), windowMs);
+    if (!limited.allowed) {
+      return { status: 429, error: 'temporarily_unavailable', description: 'Too many registrations from this address. Try again later.', retryAfter: limited.retryAfter };
+    }
   }
   // The cap is approximate: registrations that arrive at the same moment are each counted before any is stored
   if ((await countRegisteredOAuthClients()) >= REGISTRATION_LIMITS.maxClients) {

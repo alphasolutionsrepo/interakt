@@ -100,9 +100,15 @@ export async function handleAdminMcp(request: Request): Promise<Response> {
     logger.info('Admin MCP request refused', { ...who, reason: 'not-json' });
     return jsonRpcError(400, -32700, 'Parse error');
   }
-  // Counted per message: a batch of N is N calls, so batching is no way round the limit
+  // Counted per message: a batch of N is N calls, so batching is no way round the limit. A batch
+  // bigger than the whole allowance could never pass: it is refused for good (no "try again"), and
+  // before anything is counted, so a refused batch never uses up the caller's allowance
   const messages = Array.isArray(body) ? Math.max(body.length, 1) : 1;
-  let allowed = messages <= MCP_RATE_LIMIT.maxRequests;
+  if (messages > MCP_RATE_LIMIT.maxRequests) {
+    logger.info('Admin MCP request refused', { ...who, reason: 'batch-too-large', messages });
+    return jsonRpcError(413, -32600, `Batch too large: at most ${MCP_RATE_LIMIT.maxRequests} messages`);
+  }
+  let allowed = true;
   let retryAfter: number | undefined;
   for (let i = 0; allowed && i < messages; i++) {
     ({ allowed, retryAfter } = rateLimiter.check(`admin-mcp:${auth.extra.userId}`, MCP_RATE_LIMIT.maxRequests, MCP_RATE_LIMIT.windowMs));

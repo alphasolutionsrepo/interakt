@@ -53,6 +53,18 @@ describe('AI apps: admin access', () => {
     expect(await isAreaOn('chat')).toBe(false);
   });
 
+  it('is off, with every other area on, while the database has not been updated yet (no features_off column)', async () => {
+    const missing = Object.assign(new Error('column "features_off" does not exist'), { code: '42703' });
+    const read = vi.spyOn(testDb.db.query.globalSearchSettings, 'findFirst').mockRejectedValue(missing);
+    try {
+      expect(await isAreaOn('ai-apps-admin')).toBe(false);
+      clearFeatureSwitchCache();
+      expect(await isAreaOn('search')).toBe(true);
+    } finally {
+      read.mockRestore();
+    }
+  });
+
   it('cannot be switched on while the deployment setting pins it off', async () => {
     process.env[FEATURES_OFF_ENV] = 'ai-apps-admin';
     await expect(setFeatureSwitches({ 'ai-apps-admin': true })).rejects.toBeInstanceOf(AppError);

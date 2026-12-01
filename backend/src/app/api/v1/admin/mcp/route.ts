@@ -11,14 +11,19 @@
 
 import { refuseIfRouteOff, publicApiRoute } from '@/features/feature-switches/gate';
 import { handleAdminMcp } from '@/features/mcp-oauth/admin-mcp';
-import { oauthFailureResponse } from '@/features/mcp-oauth/oauth-route';
+import { oauthFailureResponse, refuseIfAiAppsOff } from '@/features/mcp-oauth/oauth-route';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 async function handle(request: Request): Promise<Response> {
-  const off = await refuseIfRouteOff(request);
+  // Off is a plain 404, as for a route that does not exist (no area name, no "turned off" body), the
+  // same answer as the /oauth routes; a switch that can't be read counts as off (and is logged)
+  const off = await refuseIfAiAppsOff();
   if (off) return off;
+  // Marks the area as asked for publicApiRoute; the switch is on, so this passes
+  const stillOff = await refuseIfRouteOff(request);
+  if (stillOff) return stillOff;
   try {
     return await handleAdminMcp(request);
   } catch (error) {

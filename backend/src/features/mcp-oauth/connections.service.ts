@@ -11,7 +11,7 @@ import 'server-only';
 
 import { and, eq, inArray, max, sql } from 'drizzle-orm';
 
-import { PostgresOAuthAdapter } from './oauth-adapter';
+import { grantHasLiveToken, PostgresOAuthAdapter } from './oauth-adapter';
 import { ALLOWED_METADATA_CLIENTS, ALLOWED_METADATA_CLIENT_IDS } from './oauth-config';
 
 import { db, type DbHandle } from '@/db/index';
@@ -53,7 +53,9 @@ export async function listConnections(filter: { userId?: string } = {}): Promise
   const grants = await db
     .select({ id: oauthRecords.id, payload: oauthRecords.payload, createdAt: oauthRecords.createdAt })
     .from(oauthRecords)
-    .where(and(eq(oauthRecords.kind, 'Grant'), live, filter.userId ? sql`${oauthRecords.payload}->>'accountId' = ${filter.userId}` : undefined))
+    
+    // Only connections that work: a grant with no live access or refresh token is not one (see grantHasLiveToken)
+    .where(and(eq(oauthRecords.kind, 'Grant'), live, grantHasLiveToken(new Date()), filter.userId ? sql`${oauthRecords.payload}->>'accountId' = ${filter.userId}` : undefined))
     .orderBy(sql`${oauthRecords.createdAt} desc`);
   if (grants.length === 0) return [];
 

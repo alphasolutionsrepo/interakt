@@ -304,7 +304,9 @@ describe('every admin API route is gated', () => {
     it("tells a caller with the experience's token that the area is off", async () => {
       accessStub.session = null;
       const wrong: string[] = [];
-      for (const r of publicRoutes) {
+      // The admin MCP address is a plain 404, as if it were not there, not the "turned off" answer
+      // (an AI app has no widget to tell; mcp-oauth/oauth-flow.integration.test.ts checks it)
+      for (const r of publicRoutes.filter((route) => !/^v1\/admin\/mcp$/.test(route.route))) {
         featureSwitchesStub.off = offFor(r);
         const res = await callPublic(r, { 'X-Access-Token': PUBLIC_TOKEN });
         if (res.status !== 404 || res.code !== TURNED_OFF_CODE) wrong.push(`${r.method} /api/${r.route} -> ${res.status} ${res.code}`);

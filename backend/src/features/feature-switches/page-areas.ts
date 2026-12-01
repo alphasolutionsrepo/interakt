@@ -43,7 +43,6 @@ const RULES: ReadonlyArray<readonly [RegExp, PageAreaRule | null]> = [
   [under('/search-experiences'), { all: ['search'] }],
   [under('/experiences/ai'), { all: ['chat'] }],
   [under('/ai-experiences'), { all: ['chat'] }],
-  [under('/account/ai-apps'), { all: ['ai-apps-admin'] }],
   [under('/tools'), { all: ['chat'] }],
   [under('/mcp-connections'), { all: ['chat'] }],
   [under('/prompt-templates'), { all: ['chat'] }],

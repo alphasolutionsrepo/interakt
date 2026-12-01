@@ -10,7 +10,8 @@ import { eq, sql } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { PostgresOAuthAdapter } from './oauth-adapter';
+import { listConnections as listConnectionsDirect } from './connections.service';
+import { deleteExpiredOAuthRecords, PostgresOAuthAdapter } from './oauth-adapter';
 
 import * as oneRoute from '@/app/api/ai-app-connections/[grantId]/route';
 import * as listRoute from '@/app/api/ai-app-connections/route';
@@ -19,8 +20,19 @@ import { roles } from '@/db/schema/roles.schema';
 import { user } from '@/db/schema/users.schema';
 import { ADMIN_ROLE_ID, VIEWER_DEFAULT_PERMISSIONS } from '@/features/access/permissions';
 import { writeUserChanges } from '@/features/access/user-access.service';
+import { deleteUser } from '@/features/auth/auth.repository';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
+import type { LogLine } from '@/shared/test/log-recorder';
+
+const logs = vi.hoisted(() => [] as LogLine[]);
+vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
+const hooks = vi.hoisted(() => ({ manageFails: false }));
+// The real rule, except that it can be made to fail the way a database does
+vi.mock('@/features/access/user-access.service', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/features/access/user-access.service')>();
+  return { ...actual, assertCanManageUser: (...args: Parameters<typeof actual.assertCanManageUser>) => (hooks.manageFails ? Promise.reject(new Error('database went away')) : actual.assertCanManageUser(...args)) };
+});
 
 let testDb: AppTestDb;
 let session: { user: { id: string } } | null = null;
@@ -63,6 +75,8 @@ beforeEach(async () => {
   clearFeatureSwitchCache();
   await setFeatureSwitches({ 'ai-apps-admin': true });
   as(null);
+  hooks.manageFails = false;
+  logs.length = 0;
 });
 
 describe('GET /api/ai-app-connections', () => {
@@ -115,10 +129,77 @@ describe('GET /api/ai-app-connections', () => {
     expect((await list('?scope=all')).body.data!.map((c) => c.userId).sort()).toEqual([manager, viewer].sort());
   });
 
-  it('is 404 while the feature switch is off', async () => {
+  it('still lists and disconnects while the feature switch is off, and what was disconnected stays gone when it is switched on again', async () => {
+    const me = await makeUser(VIEWER);
+    const grant = await seedConnection(me);
     await setFeatureSwitches({ 'ai-apps-admin': false });
-    as(await makeUser(VIEWER));
-    expect((await list()).status).toBe(404);
+    as(me);
+    expect((await list()).body.data).toHaveLength(1);
+    expect((await remove(grant)).status).toBe(200);
+    await setFeatureSwitches({ 'ai-apps-admin': true });
+    expect((await list()).body.data).toEqual([]);
+    expect(await tokensOf(grant)).toBe(0);
+  });
+
+  it('still needs a signed-in user while the switch is off', async () => {
+    await setFeatureSwitches({ 'ai-apps-admin': false });
+    expect((await list()).status).toBe(401);
+  });
+});
+
+describe('what the list shows', () => {
+  it('lists only connections that work: a grant whose tokens have all lapsed is not shown, and is removed by the cleanup', async () => {
+    const me = await makeUser(VIEWER);
+    const working = await seedConnection(me, 'client-a');
+    const lapsed = await seedConnection(me, 'client-b');
+    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(oauthRecords.grantId, lapsed));
+    await testDb.db.update(oauthRecords).set({ createdAt: new Date(Date.now() - 2 * 86_400_000) }).where(eq(oauthRecords.id, lapsed));
+    as(me);
+    expect((await list()).body.data!.map((c) => c.id)).toEqual([working]);
+    await deleteExpiredOAuthRecords();
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.id, lapsed))).toHaveLength(0);
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.id, working))).toHaveLength(1);
+  });
+
+  it('says when the app was last active (its newest token)', async () => {
+    const me = await makeUser(VIEWER);
+    const grant = await seedConnection(me);
+    const when = new Date('2026-11-20T10:00:00Z');
+    await testDb.db.update(oauthRecords).set({ createdAt: when }).where(eq(oauthRecords.id, `rt-${grant}`));
+    await testDb.db.update(oauthRecords).set({ createdAt: new Date(when.getTime() + 3_600_000) }).where(eq(oauthRecords.id, `at-${grant}`));
+    const [row] = await listConnectionsDirect({ userId: me });
+    expect(row.lastActiveAt).toBe(new Date(when.getTime() + 3_600_000).toISOString());
+  });
+
+  it('leaves out a grant whose person is gone (nothing to show or act on)', async () => {
+    const me = await makeUser(VIEWER);
+    await seedConnection(me);
+    await testDb.db.insert(oauthRecords).values([
+      { kind: 'Grant', id: 'orphan', expiresAt: new Date(Date.now() + 86400_000), payload: { jti: 'orphan', accountId: '00000000-0000-4000-8000-0000000000ff', clientId: 'client-1' } },
+      { kind: 'AccessToken', id: 'orphan-token', grantId: 'orphan', expiresAt: new Date(Date.now() + 3600_000), payload: {} },
+    ]);
+    as(me);
+    expect((await listConnectionsDirect()).map((c) => c.id)).not.toContain('orphan');
+  });
+
+  it('does not hide a database failure while checking who may be managed as "not allowed": the error is passed on (list and disconnect)', async () => {
+    const admin = await makeUser(ADMIN_ROLE_ID);
+    const other = await makeUser(VIEWER);
+    const grant = await seedConnection(other);
+    as(admin);
+    hooks.manageFails = true;
+    expect((await list('?scope=all')).status).toBe(500);
+    expect((await remove(grant)).status).toBe(500);
+    expect(await tokensOf(grant)).toBe(2);
+  });
+
+  it('logs who disconnected whose app, for the record', async () => {
+    const admin = await makeUser(ADMIN_ROLE_ID);
+    const other = await makeUser(VIEWER);
+    const grant = await seedConnection(other);
+    as(admin);
+    expect((await remove(grant)).status).toBe(200);
+    expect(logs.find((l) => l.message === 'Disconnected an AI app')?.context).toMatchObject({ grantId: grant, userId: other, by: admin });
   });
 });
 
@@ -179,6 +260,34 @@ describe('disconnecting when the database fails half way', () => {
     // The grant is still there, so Disconnect can be tried again
     expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.id, grant))).toHaveLength(1);
     expect((await remove(grant)).status).toBe(200);
+  });
+});
+
+describe('deleting a user', () => {
+  it('removes their connections in the same transaction, and no one else\'s', async () => {
+    const gone = await makeUser(VIEWER);
+    const stays = await makeUser(VIEWER);
+    const goneGrant = await seedConnection(gone);
+    const staysGrant = await seedConnection(stays);
+    await deleteUser(gone);
+    expect(await tokensOf(goneGrant)).toBe(0);
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.id, goneGrant))).toHaveLength(0);
+    expect(await tokensOf(staysGrant)).toBe(2);
+    expect(await testDb.db.select().from(user).where(eq(user.id, gone))).toHaveLength(0);
+  });
+
+  it('keeps the person when their connections can\'t be removed', async () => {
+    const person = await makeUser(VIEWER);
+    const grant = await seedConnection(person);
+    await testDb.db.execute(sql`create function fail_oauth_delete2() returns trigger as $$ begin raise exception 'database went away'; end $$ language plpgsql`);
+    await testDb.db.execute(sql`create trigger fail_oauth_delete2 before delete on oauth_records for each row execute function fail_oauth_delete2()`);
+    try {
+      await expect(deleteUser(person)).rejects.toThrow();
+    } finally {
+      await testDb.db.execute(sql`drop trigger fail_oauth_delete2 on oauth_records`);
+    }
+    expect(await testDb.db.select().from(user).where(eq(user.id, person))).toHaveLength(1);
+    expect(await tokensOf(grant)).toBe(2);
   });
 });
 

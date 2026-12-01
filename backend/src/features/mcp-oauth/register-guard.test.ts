@@ -93,6 +93,17 @@ describe('registration checks', () => {
     expect(await checkRegistration(request('198.51.100.2'), ok)).toBeNull();
   });
 
+  it('does not limit registrations by address when every redirect address is an AI service\'s (their servers are shared by everyone), only by the total', async () => {
+    const hosted = body(['https://claude.ai/api/mcp/auth_callback']);
+    for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests * 3; i++) expect(await checkRegistration(request('198.51.100.50'), hosted)).toBeNull();
+    // ...but one with a loopback address in it is a local tool's, counted per address
+    const local = body(['https://claude.ai/api/mcp/auth_callback', 'http://localhost/callback']);
+    for (let i = 0; i < REGISTRATION_LIMITS.perAddress.maxRequests; i++) expect(await checkRegistration(request('198.51.100.51'), local)).toBeNull();
+    expect(await checkRegistration(request('198.51.100.51'), local)).toMatchObject({ status: 429 });
+    // Hosted registrations from the same address are still not held back by that
+    expect(await checkRegistration(request('198.51.100.51'), hosted)).toBeNull();
+  });
+
   it('stops taking registrations once the total is reached', async () => {
     const clients = new PostgresOAuthAdapter('Client');
     await testDb.db.insert(oauthRecords).values(Array.from({ length: REGISTRATION_LIMITS.maxClients }, (_, i) => ({ id: `c${i}`, kind: 'Client', payload: { client_id: `c${i}` } })));

@@ -174,6 +174,11 @@ export async function answerConsent(request: Request, uid: string, person: Perso
   for (const [indicator, scopes] of Object.entries(missing.missingResourceScopes ?? {})) grant.addResourceScope(indicator, scopes.join(' '));
   const grantId = await grant.save();
   try {
+    // Deactivated while the grant was being saved: a grant made after the deactivation's cleanup would come back on reactivation
+    if (!(await resolveAccess(person.userId))) {
+      if (!details.grantId) await grant.destroy();
+      return await refuse(opened, 'access_denied', 'This account is deactivated');
+    }
     // Kept for a month after this, even if no connection is left (see deleteExpiredOAuthRecords)
     await markOAuthClientUsed(String(details.params.client_id));
     return await finish(opened, { consent: details.grantId ? {} : { grantId } }, true);
