@@ -86,5 +86,11 @@ export async function register() {
     // ENABLE_JOBS. Runs in-process; safe across multiple replicas.
     const { startJobs } = await import('@/features/jobs');
     void startJobs();
+
+    // One owner for SIGTERM/SIGINT: stop the jobs engine, drain analytics, shut down telemetry
+    // and close providers before the process exits (needs NEXT_MANUAL_SIG_HANDLE, set by `npm run start`)
+    const { installShutdownHandlers } = await import('@/shared/setup/graceful-shutdown');
+    const { shutdownSteps } = await import('@/shared/setup/shutdown-steps');
+    installShutdownHandlers(shutdownSteps);
   }
 }

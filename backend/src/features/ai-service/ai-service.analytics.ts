@@ -22,7 +22,9 @@ const logger = createLogger('ai-service-analytics');
  * Queue for pending analytics events
  * Events are batched and written periodically
  */
-const analyticsQueue: AIUsageMetrics[] = [];
+// On globalThis so every bundled copy of this module shares one queue (see analytics-collector.ts)
+const queueRef = globalThis as typeof globalThis & { __interaktAIUsageQueue?: AIUsageMetrics[] };
+const analyticsQueue: AIUsageMetrics[] = (queueRef.__interaktAIUsageQueue ??= []);
 const BATCH_SIZE = 50;
 const FLUSH_INTERVAL_MS = 5000; // 5 seconds
 

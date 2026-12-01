@@ -67,10 +67,22 @@ let config: AnalyticsCollectorConfig = { ...DEFAULT_CONFIG };
 // EVENT QUEUES (in-memory)
 // ============================================================================
 
-const searchEventQueue: QueuedSearchEvent[] = [];
-const aiEventQueue: QueuedAIEvent[] = [];
-const toolEventQueue: QueuedToolEvent[] = [];
-const clickEventQueue: QueuedClickEvent[] = [];
+// On globalThis, not module-level: Next.js can bundle this module more than once (instrumentation.ts
+// and the route handlers each get a copy). Per-copy queues would leave the shutdown drain, which
+// runs from instrumentation, looking at an empty queue while the routes' events are still unsaved.
+interface CollectorQueues {
+  search: QueuedSearchEvent[];
+  ai: QueuedAIEvent[];
+  tool: QueuedToolEvent[];
+  click: QueuedClickEvent[];
+}
+const queueRef = globalThis as typeof globalThis & { __interaktAnalyticsQueues?: CollectorQueues };
+const queues = (queueRef.__interaktAnalyticsQueues ??= { search: [], ai: [], tool: [], click: [] });
+
+const searchEventQueue = queues.search;
+const aiEventQueue = queues.ai;
+const toolEventQueue = queues.tool;
+const clickEventQueue = queues.click;
 
 // ============================================================================
 // STATISTICS
