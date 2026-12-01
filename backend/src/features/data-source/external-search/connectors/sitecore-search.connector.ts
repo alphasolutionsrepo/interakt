@@ -178,7 +178,16 @@ export const sitecoreSearchConnector: ExternalSearchConnector = {
       const locked = new Set((fields ?? []).filter((f) => f.valueTypeLocked).map((f) => f.name));
       const entries = Object.entries(retry.changed).filter(([name]) => !locked.has(name));
       learned = entries.length > 0 ? Object.fromEntries(entries) : undefined;
-      logger.info('Sitecore filter value type learned from a retry', { fields: Object.keys(retry.changed) });
+      if (learned) logger.info('Sitecore filter value type learned from a retry', { fields: Object.keys(learned) });
+      // A hand-set type Sitecore refused costs a refused request on every search: the operator should correct it
+      const refusedByHand = Object.keys(retry.changed).filter((name) => locked.has(name));
+      if (refusedByHand.length > 0) {
+        logger.warn('Sitecore refused the value type set by hand for these fields; the other type worked. Change the field\'s value type in the data source.', {
+          widget: connection.indexName,
+          fields: refusedByHand,
+          worked: Object.fromEntries(refusedByHand.map((name) => [name, retry.changed[name]])),
+        });
+      }
     }
 
     const mapped = mapSitecoreResponse(call.json, connection.indexName, request.offset);
