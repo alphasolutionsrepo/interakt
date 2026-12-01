@@ -28,7 +28,8 @@ vi.mock('@/shared/setup/upgrade-preflight', () => ({ runUpgradePreflight: vi.fn(
 vi.mock('@/shared/setup/admin-seed', () => ({ seedAdminFromYaml: vi.fn() }));
 vi.mock('@/features/feature-switches/feature-switches.service', () => ({ isAreaOn: async () => false }));
 vi.mock('@/shared/seeders/docs/docs-search.seeder', () => ({ buildDocsSearchOnStartup: vi.fn() }));
-vi.mock('@/features/jobs', () => ({ startJobs: vi.fn() }));
+const jobs = vi.hoisted(() => ({ stop: vi.fn(async () => undefined) }));
+vi.mock('@/features/jobs', () => ({ startJobs: vi.fn(), stopJobs: jobs.stop }));
 vi.mock('@/shared/logger/logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
 }));
@@ -62,10 +63,18 @@ describe('register() and shutdown handlers', () => {
     expect(signals().sort()).toEqual(['SIGINT', 'SIGTERM']);
   });
 
-  it('leaves signals to Next.js when it is not set', async () => {
+  it('leaves signals to Next.js when it is not set, but still asks the jobs engine to stop gracefully', async () => {
     vi.stubEnv('NEXT_MANUAL_SIG_HANDLE', '');
+    const once = vi.spyOn(process, 'once').mockImplementation(() => process);
     await (await import('./instrumentation')).register();
+    // No full shutdown handler
     expect(signals()).toEqual([]);
+    // A one-off jobs stop for each signal, as before this change
+    expect(once.mock.calls.map(([signal]) => signal).sort()).toEqual(['SIGINT', 'SIGTERM']);
+    const onTerm = once.mock.calls.find(([signal]) => signal === 'SIGTERM')![1] as () => void;
+    onTerm();
+    await vi.waitFor(() => expect(jobs.stop).toHaveBeenCalledWith(10_000));
+    once.mockRestore();
   });
 });
 

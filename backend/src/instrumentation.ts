@@ -21,7 +21,13 @@ export async function register() {
     // would otherwise wait for the hard kill. The steps load their modules when a signal comes.
     const { installShutdownHandlers } = await import('@/shared/setup/graceful-shutdown');
     const { shutdownSteps } = await import('@/shared/setup/shutdown-steps');
-    installShutdownHandlers(shutdownSteps);
+    if (!installShutdownHandlers(shutdownSteps)) {
+      // Without it (`npm run dev`, a custom start command) Next.js owns the signal and exits at
+      // once; as before, the jobs engine is still asked to stop gracefully meanwhile
+      const stopJobsOnSignal = async () => (await import('@/features/jobs')).stopJobs(10_000);
+      process.once('SIGTERM', () => void stopJobsOnSignal());
+      process.once('SIGINT', () => void stopJobsOnSignal());
+    }
 
     // Dev-only: apply Drizzle migrations to both DBs before anything else
     // touches them. Production deploys are expected to run migrations
