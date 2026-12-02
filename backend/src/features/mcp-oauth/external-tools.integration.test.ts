@@ -34,6 +34,9 @@ import type { LogLine } from '@/shared/test/log-recorder';
 let testDb: AppTestDb;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; }, get analyticsDB() { return undefined; } }));
 vi.mock('./pairing', () => ({ isPaired: async () => true, currentCode: async () => ({ code: '000000', secondsLeft: 60 }), codeInstructions: () => 'Enter the code.' }));
+// Names resolve to the addresses set here (a public one when not set): no network in tests
+const dns = vi.hoisted(() => ({ answers: {} as Record<string, string[]> }));
+vi.mock('node:dns/promises', () => ({ lookup: async (host: string) => (dns.answers[host] ?? ['93.184.216.34']).map((address) => ({ address, family: 4 })) }));
 const logs = vi.hoisted(() => [] as LogLine[]);
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
 // The vault holds no real value here: the key is a known marker, so a test can look for it anywhere
@@ -60,7 +63,8 @@ const nextName = () => `Store catalog ${++n}`;
 type Seen = { method: string; host: string; path: string; headers: string };
 let seen: Seen[] = [];
 /** When set, every request that carries the key is answered with this status (the engine refusing the key) */
-const refuse: { status?: number; exceptSearch?: boolean; missingIndex?: boolean } = {};
+const refuse: { status?: number; exceptSearch?: boolean; statsOnly?: boolean; missingIndex?: boolean; searchStatus?: number } = {};
+const BODY_WORDS = 'bodyleak-5e1c';
 const isSearch = (path: string) => path.endsWith('/_search') || path.includes('/docs/search');
 // Making the answer fail on demand, for the test that a connected source is kept
 const describing = vi.hoisted(() => ({ fails: false }));
@@ -79,7 +83,9 @@ function stubEngines() {
     if (target.hostname === '127.0.0.1') return realFetch(input, init);
     const method = init?.method ?? 'GET';
     seen.push({ method, host: target.host, path: target.pathname + target.search, headers: JSON.stringify(init?.headers ?? {}) });
-    if (refuse.status && JSON.stringify(init?.headers ?? {}).includes(KEY) && !(refuse.exceptSearch && isSearch(target.pathname))) return json({ error: 'refused' }, refuse.status);
+    if (refuse.searchStatus && isSearch(target.pathname)) return new Response(`${BODY_WORDS} ${JSON.stringify(init?.headers ?? {})}`, { status: refuse.searchStatus });
+    const refusedHere = refuse.statsOnly ? target.pathname.endsWith('/stats') || target.pathname.endsWith('_stats/docs,store') : !(refuse.exceptSearch && isSearch(target.pathname));
+    if (refuse.status && JSON.stringify(init?.headers ?? {}).includes(KEY) && refusedHere) return json({ error: 'refused' }, refuse.status);
     if (refuse.missingIndex && target.pathname.length > 1) return json({ error: 'index_not_found_exception' }, 404);
     switch (target.host) {
       case 'es.example.test':
@@ -94,6 +100,12 @@ function stubEngines() {
         return json({ name: 'shop', fields: [{ name: 'id', type: 'Edm.String', key: true, retrievable: true }, { name: 'title', type: 'Edm.String', searchable: true, retrievable: true }] });
       case 'discover.example.test':
         return json(SITECORE_ANSWER);
+      case 'leaky.example.test':
+        if (target.pathname === '/') return json({});
+        if (target.pathname.endsWith('/_mapping')) return new Response(`<html>${BODY_WORDS}</html>`, { status: 200 });
+        return json({ hits: { total: { value: 0 }, hits: [] } });
+      case 'leaky-discover.example.test':
+        return new Response(BODY_WORDS, { status: 500 });
       case 'degraded.example.test':
         if (target.pathname === '/') return json({}, 500);
         return json({ hits: { total: { value: 1 }, hits: [{ _id: '1', _source: { title: 'Linen shirt' } }] } });
@@ -123,7 +135,7 @@ beforeAll(async () => {
   ]);
 }, 60_000);
 afterAll(async () => { await testDb.close(); });
-beforeEach(() => { seen = []; logs.length = 0; refuse.status = undefined; refuse.exceptSearch = false; refuse.missingIndex = false; describing.fails = false; stubEngines(); });
+beforeEach(() => { seen = []; logs.length = 0; refuse.status = undefined; refuse.exceptSearch = false; refuse.missingIndex = false; refuse.statsOnly = false; refuse.searchStatus = undefined; dns.answers = {}; describing.fails = false; stubEngines(); });
 afterEach(() => vi.unstubAllGlobals());
 
 describe.each(ENGINES)('connecting $label', ({ provider, url, indexName, label, extra }) => {
@@ -234,6 +246,72 @@ describe.each(ENGINES.filter((e) => e.provider !== 'sitecore_search'))('$label w
     expect((await rows()).filter((r) => r.name === name)).toEqual([]);
     expect((await testDb.db.select().from(demoItems)).some((r) => r.demoName === name)).toBe(false);
     expect(indexName).toBeTruthy();
+  });
+});
+
+describe('what an answer says about the engine', () => {
+  it('keeps what the engine\'s own answer said out of the answer, on a kept source and on a removed one', async () => {
+    const kept = await connect({ name: nextName(), provider: 'elasticsearch', url: 'https://leaky.example.test', indexName: 'shop', authType: 'none' });
+    expect(String(kept.data.message)).toContain('schema discovery failed');
+    expect(JSON.stringify(kept)).not.toContain(BODY_WORDS);
+    const removed = await connect({ name: nextName(), provider: 'sitecore_search', url: 'https://leaky-discover.example.test/discover/v2/1', indexName: 'rfk_x', authType: 'none' });
+    expect(removed.outcome).toBe('failed');
+    expect(String(removed.data.note)).toContain('HTTP 500');
+    expect(JSON.stringify(removed)).not.toContain(BODY_WORDS);
+  });
+});
+
+describe('the note about a key that cannot read fields', () => {
+  it('is left out when fields were found, though statistics were refused', async () => {
+    refuse.status = 403;
+    refuse.statsOnly = true;
+    const out = await connect({ name: nextName(), provider: 'elasticsearch', url: 'https://es.example.test', indexName: 'shop', secretName: 'marked_key' });
+    expect(out.outcome).toBeUndefined();
+    expect((out.data.fields as unknown[]).length).toBeGreaterThan(0);
+    expect(out.data.note).toBeUndefined();
+  });
+
+  it('is left out when the test search failed for another reason, which is logged without the key or what the engine said', async () => {
+    refuse.searchStatus = 500;
+    const out = await connect({ name: nextName(), provider: 'elasticsearch', url: 'https://es.example.test', indexName: 'shop', secretName: 'marked_key' });
+    expect(out.outcome).toBeUndefined();
+    expect(out.data.note).toBeUndefined();
+    const line = logs.find((l) => l.message === 'The test search of an AI app data source failed');
+    expect(line?.context).toMatchObject({ provider: 'elasticsearch', status: 500 });
+    expect(JSON.stringify(logs)).not.toContain(KEY);
+    expect(JSON.stringify(logs)).not.toContain(BODY_WORDS);
+  });
+});
+
+describe('the address', () => {
+  const at = (url: string) => ({ name: nextName(), provider: 'elasticsearch', url, indexName: 'shop', authType: 'none' });
+  const PRIVATE = 'That address is inside a private network. Ask someone who manages secrets to connect it.';
+
+  it('refuses a private address to a role that does not manage secrets, written as an address or as a name that resolves to one', async () => {
+    dns.answers.localhost = ['127.0.0.1'];
+    dns.answers['internal.example.test'] = ['10.1.2.3'];
+    dns.answers['mixed.example.test'] = ['93.184.216.34', '192.168.0.4'];
+    const before = (await rows()).length;
+    for (const url of ['http://127.0.0.1:9200', 'http://localhost:9200', 'http://10.0.0.5', 'http://[::1]:9200', 'http://internal.example.test', 'http://mixed.example.test']) {
+      await expect(connect(at(url), builder), url).rejects.toThrow(PRIVATE);
+      await expect(connect(at(url), editor), url).rejects.toThrow(PRIVATE);
+    }
+    expect((await rows()).length).toBe(before);
+  });
+
+  it('refuses a cloud service address to everyone, a manager and an Admin included', async () => {
+    dns.answers['sneaky.example.test'] = ['169.254.169.254'];
+    const before = (await rows()).length;
+    for (const url of ['http://169.254.169.254/latest', 'http://metadata.google.internal', 'http://sneaky.example.test', 'http://[fd00:ec2::254]']) {
+      for (const who of [builder, manager, admin]) await expect(connect(at(url), who), url).rejects.toThrow("That address can't be used.");
+    }
+    expect((await rows()).length).toBe(before);
+  });
+
+  it('lets a role that manages secrets use a private address (local testing)', async () => {
+    dns.answers['internal.example.test'] = ['10.1.2.3'];
+    const out = await connect({ ...at('http://internal.example.test'), provider: 'elasticsearch' }, manager);
+    expect(out.data.dataSourceId).toBeDefined();
   });
 });
 

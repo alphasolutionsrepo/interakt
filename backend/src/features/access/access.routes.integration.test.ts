@@ -45,6 +45,8 @@ import { user } from '@/db/schema/users.schema';
 import { forPickers } from '@/features/access/picker-reads';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 
+// Names resolve to a public address, so only addresses written as such are classified (no network in tests)
+vi.mock('node:dns/promises', () => ({ lookup: async (host: string) => [{ address: host === 'localhost' ? '127.0.0.1' : '93.184.216.34', family: 4 }] }));
 let testDb: AppTestDb;
 let session: { user: { id: string } } | null = null;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; } }));
@@ -487,6 +489,29 @@ describe('a role with secrets:use', () => {
     expect((await call(dataSourceRoute.PUT, 'PUT', `/api/data-sources/${adminMade.id}`, { name: 'Moved' }, { id: adminMade.id })).status).toBe(403);
   });
 
+  it('is refused a data source at an address inside a private network or a cloud service address, a role that manages secrets only the latter', async () => {
+    const at = (slug: string, url: string) => {
+      const body = sourceWith(slug, 'demo_key');
+      (body.config.connection as { url: string }).url = url;
+      return body;
+    };
+    as(builder);
+    for (const url of ['http://127.0.0.1:9200', 'http://localhost:9200', 'http://10.0.0.5', 'http://169.254.169.254']) {
+      const res = await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', at(`private-${n}`, url));
+      expect(res.status, url).toBe(403);
+    }
+    const created = await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', at(`public-${n}`, 'https://es.example.test'));
+    const id = (created.body?.data as { id: string }).id;
+    // Moving an existing source to a private address is refused too
+    expect((await call(dataSourceRoute.PUT, 'PUT', `/api/data-sources/${id}`, { config: at('x', 'http://192.168.0.9').config }, { id })).status).toBe(403);
+    // A keyless source is as before
+    const keyless = { name: 'Local', slug: `keyless-${n}`, type: 'search_index_external', config: { provider: 'elasticsearch', connection: { url: 'http://127.0.0.1:9200', authType: 'none', indexName: 'p' }, searchDefaults: { searchType: 'lexical' }, healthCheck: { enabled: false } } };
+    expect((await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', keyless)).status).toBe(201);
+    as(await makeUser(await makeRole(`Keepers private ${n}`, ['secrets:manage', 'data-sources:edit'])));
+    expect((await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', at(`private-ok-${n}`, 'http://127.0.0.1:9200'))).status).toBe(201);
+    expect((await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', at(`meta-${n}`, 'http://169.254.169.254'))).status).toBe(201);
+  });
+
   it('is still refused a marked key in a tool, an MCP connection and an AI provider key', async () => {
     as(builder);
     const tool = { name: `t-${n}`, slug: `t-${n}`, aiDescription: 'Looks things up over HTTP', executorType: 'http', executorConfig: { baseUrl: 'https://api.example.test/x', method: 'GET', responseMapping: { resultsPath: '$.r' }, authentication: { type: 'header', key: 'X-Key', valueRef: 'demo_key' } } };
@@ -516,8 +541,12 @@ describe('a role with secrets:use', () => {
     expect(JSON.stringify(marked.body)).not.toContain('encrypted');
     const list = await call(secretsRoute.GET, 'GET', '/api/secrets');
     expect((list.body?.data as Array<{ name: string; usableForDemos: boolean }>).find((x) => x.name === 'private_key')?.usableForDemos).toBe(true);
-    // Unmarked again, so the cases above hold in any order
-    expect((await call(secretRoute.PUT, 'PUT', `/api/secrets/${row.id}`, { usableForDemos: false }, { id: row.id })).status).toBe(200);
+    // Unmarked again, so the cases above hold in any order; a data source already using the key is named, not stopped
+    await testDb.db.insert(dataSources).values({ name: 'Uses private key', slug: `uses-private-${n}`, type: 'search_index_external', config: sourceWith('x', 'private_key').config as never });
+    const off = await call(secretRoute.PUT, 'PUT', `/api/secrets/${row.id}`, { usableForDemos: false }, { id: row.id });
+    expect(off.status).toBe(200);
+    expect(off.body?.data).toMatchObject({ usableForDemos: false });
+    expect((off.body?.data as { dataSourcesStillUsing: Array<{ name: string }> }).dataSourcesStillUsing.map((d) => d.name)).toContain('Uses private key');
   });
 
   it('gives the Demo builder role only to someone who holds everything it grants', async () => {

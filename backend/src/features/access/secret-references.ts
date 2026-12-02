@@ -18,6 +18,7 @@ import { checkAccess, SIGNED_IN } from './route-guard';
 import { can, type UserAccess } from './user-access';
 
 import { SECRET_REFERENCE_FIELDS, SECRET_TEMPLATE_PATTERN } from '@/features/secrets/secret-template';
+import { addressRefusal } from '@/shared/http/address-class';
 import { secretDemoUse } from '@/features/secrets/secrets.service';
 
 const SECRET_FIELDS: ReadonlySet<string> = new Set(SECRET_REFERENCE_FIELDS);
@@ -70,9 +71,22 @@ export async function assertMayUseSecretsAs(access: UserAccess, kind: SecretUseK
     for (const name of found.names) {
       if (!(await secretDemoUse(name)).usableForDemos) throw new AccessDeniedError(DEMO_KEY_REFUSAL(name));
     }
+    // A marked key is sent to the address the data source names: for this role that is never one inside a private network
+    for (const config of configs) {
+      const url = addressOf(config);
+      const refusal = url ? await addressRefusal(url, false) : null;
+      if (refusal) throw new AccessDeniedError(refusal);
+    }
     return;
   }
   throw new AccessDeniedError('This uses a secret from the vault. Only a role that can manage secrets can set it up or change it.');
+}
+
+/** The address of a data source's connection, in the data source as stored or as sent (its config alone, or with it) */
+function addressOf(config: unknown): string | null {
+  const c = config as { connection?: { url?: unknown }; config?: { connection?: { url?: unknown } } } | null;
+  const url = c?.config?.connection?.url ?? c?.connection?.url;
+  return typeof url === 'string' ? url : null;
 }
 
 /** assertMayUseSecretsAs for the signed-in person of the current request (the API handlers) */
