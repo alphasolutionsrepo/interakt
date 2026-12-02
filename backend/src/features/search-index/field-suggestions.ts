@@ -10,7 +10,7 @@
 import { EMBEDDING_FIELD_NAME } from '@/shared/constants/embedding.constants';
 
 /** Field names the system keeps for itself: a field made from a data file never takes one */
-export const SYSTEM_FIELD_NAMES = ['uniqueId', 'additionalData', 'customFields', 'language', 'createdAt', 'updatedAt'] as const;
+const SYSTEM_FIELD_NAMES = ['uniqueId', 'additionalData', 'customFields', 'language', 'createdAt', 'updatedAt'] as const;
 
 /**
  * Names a field made from a data file never takes: the system fields, the vector field every index
@@ -18,6 +18,9 @@ export const SYSTEM_FIELD_NAMES = ['uniqueId', 'additionalData', 'customFields',
  * be refused there).
  */
 const RESERVED_NAMES: ReadonlySet<string> = new Set([...SYSTEM_FIELD_NAMES, EMBEDDING_FIELD_NAME, 'id'].map((n) => n.toLowerCase()));
+
+/** Whether a field may not take this name (any letter case) */
+export const isReservedFieldName = (name: string): boolean => RESERVED_NAMES.has(name.toLowerCase());
 
 /**
  * Whether a newly created field of this type should default to searchable.

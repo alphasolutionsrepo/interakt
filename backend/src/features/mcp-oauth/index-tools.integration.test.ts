@@ -393,6 +393,8 @@ describe('an id Azure AI Search cannot hold as a key', () => {
     const azure = await call('create_index', { name: nextName(), idPath: 'sku', fields });
     await expect(call('load_documents', { indexId: azure.data.indexId, documents: docs })).rejects.toThrow(/1 of 2 documents have an id with characters Azure AI Search does not allow/);
     expect(memoryEngines.of('azure-ai-search').indexes.size).toBe(0);
+    // A number key is sent as text ("12.5"), so it is refused the same way
+    await expect(call('load_documents', { indexId: azure.data.indexId, documents: [{ sku: 12.5, title: 'Red' }] })).rejects.toThrow(/1 of 1 documents have an id/);
     engine.current = 'elasticsearch';
     const es = await call('create_index', { name: nextName(), idPath: 'sku', fields });
     expect((await call('load_documents', { indexId: es.data.indexId, documents: docs })).data).toMatchObject({ indexed: 2 });
@@ -456,6 +458,7 @@ describe('who may do what', () => {
   it('refuses fields that cannot be made before creating anything', async () => {
     const before = (await testDb.db.select().from(searchIndex)).length;
     await expect(call('create_index', { name: nextName(), fields: [{ name: 'language', path: 'l', type: 'keyword' }] })).rejects.toThrow(/keeps for itself/);
+    await expect(call('create_index', { name: nextName(), fields: [{ name: 'id', path: 'i', type: 'keyword' }] })).rejects.toThrow(/"id" is a name Interakt keeps for itself/);
     await expect(call('create_index', { name: nextName(), fields: [{ name: 'a', path: 'p', type: 'keyword' }, { name: 'a', path: 'q', type: 'keyword' }] })).rejects.toThrow(/more than one field/);
     expect((await testDb.db.select().from(searchIndex)).length).toBe(before);
   });

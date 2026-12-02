@@ -23,6 +23,7 @@
 import 'server-only';
 
 import { demoInfo, tagDemo, untagDemo } from './demo-tag';
+import { documentIdRefusal } from './document-id-check';
 import { UPLOAD_LINK } from './oauth-config';
 import { requireAll, requireArea, requireChangeable, requireIndex } from './tool-guards';
 import { ToolRefusal, type ReadTool, type SetupTool, type SetupToolResult, type ToolContext } from './tool-types';
@@ -35,7 +36,7 @@ import { transformDocuments } from '@/features/document-indexing/document-transf
 import { uploadDocuments } from '@/features/document-indexing/upload-documents';
 import { getSearchEngineProvider, type SearchProviderType } from '@/features/search/providers';
 import { AZURE_DOCUMENT_KEY } from '@/features/search/providers/azure-ai-search/azure-constants';
-import { defaultIsSearchableForType, suggestFields, SYSTEM_FIELD_NAMES } from '@/features/search-index/field-suggestions';
+import { defaultIsSearchableForType, isReservedFieldName, suggestFields } from '@/features/search-index/field-suggestions';
 import {
   applyFieldEntries,
   changeFieldType,
@@ -69,7 +70,6 @@ function readTool<S extends z.ZodObject>(spec: Omit<ReadTool, 'run' | 'inputSche
 
 const record = z.record(z.string(), z.unknown());
 const indexId = z.string().uuid().describe('The id of the index (from the overview tool)');
-const isSystemName = (name: string) => (SYSTEM_FIELD_NAMES as readonly string[]).some((s) => s.toLowerCase() === name.toLowerCase());
 const present = (v: unknown) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0);
 const cut = (text: string, max = 200) => (text.length > max ? `${text.slice(0, max)}…` : text);
 
@@ -137,7 +137,7 @@ function checkFieldSpecs(fields: Array<z.infer<typeof fieldSpec>>): void {
   const names = new Set<string>();
   const paths = new Set<string>();
   for (const f of fields) {
-    if (isSystemName(f.name)) problems.push(`"${f.name}" is a name Interakt keeps for itself`);
+    if (isReservedFieldName(f.name)) problems.push(`"${f.name}" is a name Interakt keeps for itself and cannot be used for a field`);
     else if (names.has(f.name)) problems.push(`"${f.name}" is used for more than one field`);
     names.add(f.name);
     if (paths.has(f.path)) problems.push(`"${f.path}" is read by more than one field`);
@@ -304,11 +304,8 @@ const loadDocumentsTool = setupTool({
 
     const fields = await getFieldsBySearchIndexId(id);
     const transformed = transformDocuments(documents, fields, { provider: index.searchProvider as SearchProviderType });
-    // Azure AI Search keys hold only letters, digits, _, - and =, and nothing here encodes an id: say so before sending, not as one error per document
-    if (index.searchProvider === 'azure-ai-search') {
-      const bad = transformed.filter((t) => typeof t.document.uniqueId === 'string' && t.document.uniqueId !== '' && !AZURE_DOCUMENT_KEY.test(t.document.uniqueId)).length;
-      if (bad > 0) throw new ToolRefusal(`${bad} of ${documents.length} documents have an id with characters Azure AI Search does not allow (only letters, digits, _, - and = can be used). Make the index again with an idPath whose values are plain, or without an idPath.`);
-    }
+    const idRefusal = documentIdRefusal(index.searchProvider, transformed);
+    if (idRefusal) throw new ToolRefusal(idRefusal);
     const emptyFields = emptyFieldsOf(fields, documents, transformed);
     const { result, outcome } = await uploadDocuments({
       searchIndexId: id,

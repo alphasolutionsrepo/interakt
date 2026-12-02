@@ -29,7 +29,7 @@ import { ADMIN_ROLE_ID, ALL_PERMISSIONS, effectivePermissions, VIEWER_DEFAULT_PE
 import type { UserAccess } from '@/features/access/user-access';
 import { TURNED_OFF_CODE } from '@/features/feature-switches/areas';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
-import { applyFieldEntries } from '@/features/search-index/search-index-fields.service';
+import { applyFieldEntries, getFieldsBySearchIndexId, updateField } from '@/features/search-index/search-index-fields.service';
 import { createSearchIndex, getSearchIndexById } from '@/features/search-index/search-index.service';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import { memoryEngines } from '@/shared/test/memory-search-engine';
@@ -306,6 +306,26 @@ describe('a file that can not be read leaves the link unused', () => {
     expect(tooBig.status).toBe(400);
     expect((await json(tooBig)).message).toContain('too large');
     expect((await call('GET', token)).status).toBe(200);
+  });
+
+  it('refuses an id the index engine cannot hold (Azure AI Search), leaves the link usable, and does not touch Elasticsearch', async () => {
+    const azure = await createSearchIndex({ name: `links-${++n}`, displayName: `Links ${n}`, searchType: 'lexical', searchProvider: 'azure-ai-search', providerSettings: {} } as never, adminId);
+    const uniqueId = (await getFieldsBySearchIndexId(azure.id)).find((f) => f.fieldName === 'uniqueId')!;
+    await updateField(uniqueId.id, { mappingConfig: { mode: 'source', transform: 'none' }, sourceFieldName: 'sku', sourceFieldPath: 'sku' } as Parameters<typeof updateField>[1], adminId);
+    const { token } = await linkFor(editorId, azure.id, true);
+    for (const bad of [{ sku: 'a/1' }, { sku: 12.5 }]) {
+      const refused = await call('POST', token, JSON.stringify([{ sku: 'ok_1' }, bad]));
+      expect(refused.status).toBe(400);
+      expect((await json(refused)).message).toContain('1 of 2 documents have an id with characters Azure AI Search does not allow');
+    }
+    expect((await call('GET', token)).status).toBe(200);
+    expect(await testDb.db.select().from(aiAppActivity)).toHaveLength(0);
+    // Plain ids go through on the same link
+    expect((await call('POST', token, JSON.stringify([{ sku: 'ok_1' }, { sku: 7 }]))).status).toBe(200);
+
+    const es = await indexWithField();
+    const esLink = await linkFor(editorId, es.id);
+    expect((await call('POST', esLink.token, JSON.stringify([{ title: 'a/1', sku: 'a/1' }]))).status).toBe(200);
   });
 
   it('refuses text that is not JSON, and JSON that is not a list of documents, in plain words', async () => {

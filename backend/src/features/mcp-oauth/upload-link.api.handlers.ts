@@ -9,7 +9,7 @@
  * admin access off, a link does not work either (usableIndex). A link that is not live, is for someone else, is used, or whose connection can
  * no longer change things (disconnected, write access revoked, an index the person may not change)
  * all answer the same 404, so nothing tells them apart. The file is read, size-checked and parsed
- * BEFORE the link is used, so a file that can not be read leaves the link for another try. Once it is used it stays used: if the
+ * BEFORE the link is used (so is its check that every document id can be held by the index's engine), so a file that can not be read leaves the link for another try. Once it is used it stays used: if the
  * upload then fails as a whole (thrown), the change record says so and the answer is UPLOAD_NOT_FINISHED (ask for a new link).
  * The POST is the same upload as the admin upload page (uploadDocuments), as the person.
  */
@@ -20,6 +20,7 @@ import type { NextRequest } from 'next/server';
 
 import { recordChange } from './change-record';
 import { appNameOf } from './connections.service';
+import { documentIdRefusal } from './document-id-check';
 import { OAUTH_AREA, UPLOAD_NOT_FINISHED } from './oauth-config';
 import { isPaired } from './pairing';
 import { consumeUploadLink, peekUploadLink, type UploadLink } from './upload-link';
@@ -29,8 +30,11 @@ import { assertMayChangeAs } from '@/features/access/built-in';
 import { checkAccess } from '@/features/access/route-guard';
 import type { UserAccess } from '@/features/access/user-access';
 import { indexDocumentsRequestSchema } from '@/features/document-indexing/document-indexing.types';
+import { transformDocuments } from '@/features/document-indexing/document-transformer.service';
 import { uploadDocuments } from '@/features/document-indexing/upload-documents';
 import { isAreaOn } from '@/features/feature-switches/feature-switches.service';
+import type { SearchProviderType } from '@/features/search/providers';
+import { getFieldsBySearchIndexId } from '@/features/search-index/search-index-fields.service';
 import { getSearchIndexById } from '@/features/search-index/search-index.service';
 import { readCappedText } from '@/shared/api/read-capped-text';
 import { apiResponse } from '@/shared/api/response';
@@ -54,6 +58,15 @@ async function usableIndex(link: UploadLink, access: UserAccess) {
     return null;
   }
   return index;
+}
+
+/** Why the file's ids cannot be loaded into the link's index, or null (also when the link is not live: the use of it answers that) */
+async function idRefusalOfLink(token: string, access: UserAccess, documents: Record<string, unknown>[]): Promise<string | null> {
+  const link = await peekUploadLink(token, access.userId);
+  const index = link && await usableIndex(link, access);
+  if (!index) return null;
+  const fields = await getFieldsBySearchIndexId(index.id);
+  return documentIdRefusal(index.searchProvider, transformDocuments(documents, fields, { provider: index.searchProvider as SearchProviderType }));
 }
 
 export async function handleUploadLinkInfo(_request: NextRequest, token: string) {
@@ -96,6 +109,10 @@ export async function handleUploadViaLink(request: NextRequest, token: string) {
     if (!valid.success) {
       return apiResponse.badRequest(`The file must hold a list of 1 to ${elasticsearchConfig.indexing.maxDocumentsPerUpload.toLocaleString('en-US')} documents (objects).`);
     }
+
+    // An id the engine cannot hold is refused here too, while the link is still usable (the same check as load_documents)
+    const idRefusal = await idRefusalOfLink(token, access, valid.data.documents);
+    if (idRefusal) return apiResponse.badRequest(idRefusal);
 
     // From here the link is used up, whatever happens next
     const link = await consumeUploadLink(token, access.userId);
