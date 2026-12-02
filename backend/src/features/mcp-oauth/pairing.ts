@@ -1,0 +1,125 @@
+// src/features/mcp-oauth/pairing.ts
+
+/**
+ * Pairing: an AI app's connection can only look until the person it acts as types a short code,
+ * which the AI app showed them, into Interakt. Someone who started a sign-in in their own AI app
+ * and sent the link to a colleague gets a connection that acts as the colleague; but the code is
+ * shown inside the AI app that holds the connection, so only the person looking at that app has
+ * it, and a colleague who never saw that app can not enter it.
+ *
+ * Two records per connection, next to its grant (their grant_id column names it, so Disconnect,
+ * deactivating a person, a password change and deleting a person remove them like its tokens):
+ *  - PairingCode: the live code, ten minutes, with a count of wrong tries. The code is stored
+ *    encrypted (Secrets Vault key), never in the clear: it must be shown again while it is live,
+ *    so a one-way hash would not do. Compared in constant time.
+ *  - GrantPairing: that the person entered the right code, and when. No expiry; it goes with the grant.
+ */
+
+import 'server-only';
+
+import { timingSafeEqual, randomInt } from 'node:crypto';
+
+import { and, eq, inArray, sql } from 'drizzle-orm';
+
+import { PostgresOAuthAdapter } from './oauth-adapter';
+import { PAIRING } from './oauth-config';
+
+import { db } from '@/db/index';
+import { oauthRecords } from '@/db/schema/oauth-records.schema';
+import { decrypt, encrypt } from '@/features/secrets/secrets.encryption';
+
+export const PAIRING_CODE = 'PairingCode';
+export const GRANT_PAIRING = 'GrantPairing';
+
+export type ChangeState = { state: 'look-only' | 'waiting' | 'allowed'; since: string | null };
+
+/** 482913 → "482-913" */
+export const showCode = (code: string): string => `${code.slice(0, 3)}-${code.slice(3)}`;
+
+/** What a person typed → the 6 digits, or null when it is not a code ("482-913", "482 913" and "482913" all are) */
+export function readCode(typed: unknown): string | null {
+  if (typeof typed !== 'string') return null;
+  const digits = typed.replace(/[\s-]/g, '');
+  return /^\d{6}$/.test(digits) ? digits : null;
+}
+
+const same = (a: string, b: string): boolean => {
+  const x = Buffer.from(a);
+  const y = Buffer.from(b);
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+
+const livePayload = async (kind: string, grantId: string) => new PostgresOAuthAdapter(kind).find(grantId);
+
+export async function isPaired(grantId: string): Promise<boolean> {
+  return (await livePayload(GRANT_PAIRING, grantId)) !== undefined;
+}
+
+/** The connection's live code (made if there is none: reused while valid) and how long it still works, in whole seconds */
+export async function currentCode(grantId: string): Promise<{ code: string; secondsLeft: number }> {
+  const adapter = new PostgresOAuthAdapter(PAIRING_CODE);
+  const [row] = await db.select({ payload: oauthRecords.payload, expiresAt: oauthRecords.expiresAt }).from(oauthRecords)
+    .where(and(eq(oauthRecords.kind, PAIRING_CODE), eq(oauthRecords.id, grantId), sql`(${oauthRecords.expiresAt} is null or ${oauthRecords.expiresAt} > now())`)).limit(1);
+  if (row && typeof row.payload.encrypted === 'string' && row.expiresAt) {
+    return { code: decrypt(row.payload.encrypted), secondsLeft: Math.max(1, Math.ceil((row.expiresAt.getTime() - Date.now()) / 1000)) };
+  }
+  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+  await adapter.upsert(grantId, { grantId, encrypted: encrypt(code), attempts: 0 }, PAIRING.codeMinutes * 60);
+  return { code, secondsLeft: PAIRING.codeMinutes * 60 };
+}
+
+export type PairResult = 'paired' | 'wrong' | 'too-many' | 'no-code';
+
+/**
+ * Checks a code the person typed. Every try is counted before it is compared (one statement, so
+ * tries made at the same moment can't get past the count); the last wrong try voids the code, and
+ * a right one uses it up.
+ */
+export async function tryCode(grantId: string, typed: string, by: string): Promise<PairResult> {
+  const [row] = await db.update(oauthRecords)
+    .set({ payload: sql`jsonb_set(${oauthRecords.payload}, '{attempts}', to_jsonb(coalesce((${oauthRecords.payload}->>'attempts')::int, 0) + 1))` })
+    .where(and(eq(oauthRecords.kind, PAIRING_CODE), eq(oauthRecords.id, grantId), sql`(${oauthRecords.expiresAt} is null or ${oauthRecords.expiresAt} > now())`))
+    .returning({ payload: oauthRecords.payload });
+  if (!row) return 'no-code';
+  const attempts = Number(row.payload.attempts);
+  if (attempts > PAIRING.maxWrongCodes) return 'too-many';
+  const expected = typeof row.payload.encrypted === 'string' ? decrypt(row.payload.encrypted) : '';
+  if (!same(expected, typed)) {
+    if (attempts >= PAIRING.maxWrongCodes) {
+      await new PostgresOAuthAdapter(PAIRING_CODE).destroy(grantId);
+      return 'too-many';
+    }
+    return 'wrong';
+  }
+  await new PostgresOAuthAdapter(GRANT_PAIRING).upsert(grantId, { grantId, by, pairedAt: new Date().toISOString() }, 0);
+  await new PostgresOAuthAdapter(PAIRING_CODE).destroy(grantId);
+  return 'paired';
+}
+
+/** Back to look-only: the next change needs a new code */
+export async function unpair(grantId: string): Promise<void> {
+  await new PostgresOAuthAdapter(GRANT_PAIRING).destroy(grantId);
+  await new PostgresOAuthAdapter(PAIRING_CODE).destroy(grantId);
+}
+
+/** What each of these connections may do, by grant id (one that is not in the map only looks) */
+export async function pairingStates(grantIds: string[]): Promise<Map<string, ChangeState>> {
+  const states = new Map<string, ChangeState>();
+  if (grantIds.length === 0) return states;
+  const rows = await db.select({ id: oauthRecords.id, kind: oauthRecords.kind, payload: oauthRecords.payload })
+    .from(oauthRecords)
+    .where(and(inArray(oauthRecords.kind, [PAIRING_CODE, GRANT_PAIRING]), inArray(oauthRecords.id, grantIds), sql`(${oauthRecords.expiresAt} is null or ${oauthRecords.expiresAt} > now())`));
+  for (const row of rows) {
+    if (row.kind === GRANT_PAIRING) states.set(row.id, { state: 'allowed', since: typeof row.payload.pairedAt === 'string' ? row.payload.pairedAt : null });
+    else if (!states.has(row.id)) states.set(row.id, { state: 'waiting', since: null });
+  }
+  return states;
+}
+
+/** The words a refused change (and allow_changes) gives the AI app to pass on: where the code is typed, and for how long it works */
+export function codeInstructions(appName: string, email: string | null, code: string, secondsLeft: number): string {
+  const minutes = Math.ceil(secondsLeft / 60);
+  const works = minutes >= PAIRING.codeMinutes ? `${PAIRING.codeMinutes} minutes` : `${minutes} more minute${minutes === 1 ? '' : 's'}`;
+  const who = email ? `the person signed in (${email})` : 'the person signed in';
+  return `To let ${appName} make changes, ${who} enters this code in Interakt under Connected AI apps (My account): ${showCode(code)}. The code works for ${works}.`;
+}

@@ -23,7 +23,7 @@ const logger = createLogger('admin-mcp');
 
 const invalid = (message: string) => new OAuthError(OAuthErrorCode.InvalidToken, message);
 
-export type AdminAuthInfo = AuthInfo & { extra: { userId: string; access: UserAccess } };
+export type AdminAuthInfo = AuthInfo & { extra: { userId: string; access: UserAccess; grantId: string } };
 
 /** Opaque token → who and what, or throws invalid_token */
 export async function verifyAccessToken(token: string): Promise<AdminAuthInfo> {
@@ -57,7 +57,7 @@ async function readToken(token: string): Promise<AdminAuthInfo> {
     expiresAt: stored.exp,
     // The address the token is bound to; requireBearerAuth (expectedResource) refuses any other
     resource: audience ? new URL(audience) : undefined,
-    extra: { userId: stored.accountId, access },
+    extra: { userId: stored.accountId, access, grantId: stored.grantId! },
   };
 }
 

@@ -6,18 +6,27 @@
  * Disconnect, so every row listed can be disconnected). DELETE /api/ai-app-connections/[grantId]
  * disconnects one: your own, or another person's when you may manage their account
  * (access/user-access.service.ts). Routes gate these with withPermission(SIGNED_IN).
+ *
+ * Allowing changes (pairing.ts): POST /api/ai-app-connections/[grantId]/pair { code } and DELETE
+ * (back to look-only) are for the connection's own person ONLY, not for a user manager: the code
+ * proves the person who allowed the connection is the one looking at that AI app. GET .../activity
+ * lists the connection's change record, for its person or a user manager.
  */
 
 import 'server-only';
 
 import type { NextRequest } from 'next/server';
 
-import { disconnect, grantOwner, listConnections } from './connections.service';
+import { recordChange, recentChanges } from './change-record';
+import { appNameOf, disconnect, grantOwner, listConnections } from './connections.service';
+import { PAIRING } from './oauth-config';
+import { readCode, tryCode, unpair } from './pairing';
 
 import { AccessDeniedError } from '@/features/access/access-policy';
 import { checkAccess, SIGNED_IN } from '@/features/access/route-guard';
 import { can, type UserAccess } from '@/features/access/user-access';
 import { assertCanManageUser } from '@/features/access/user-access.service';
+import { rateLimiter } from '@/shared/api/rate-limit';
 import { apiResponse } from '@/shared/api/response';
 import { NotFoundError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
@@ -66,5 +75,76 @@ export async function handleDisconnect(_request: NextRequest, grantId: string) {
     return apiResponse.success({ disconnected: true });
   } catch (error) {
     return apiResponse.error(error, undefined, { operation: 'disconnectAiApp' });
+  }
+}
+
+const PAIR_MESSAGES = {
+  wrong: (app: string) => `That code doesn't match. Check the code ${app} showed you.`,
+  'too-many': (app: string) => `Too many wrong codes. Ask ${app} for a new code.`,
+  'no-code': (app: string) => `There is no code waiting. Ask ${app} for a new code.`,
+} as const;
+
+/** The grant's id when it is the caller's own; otherwise the response to send (404 for no such connection, 403 for someone else's) */
+async function ownConnection(access: UserAccess, grantId: string): Promise<{ clientId: string } | Response> {
+  const owner = await grantOwner(grantId);
+  if (!owner) return apiResponse.notFound('That connection was not found');
+  if (owner !== access.userId) return apiResponse.forbidden('Only the person who signed in can allow changes for this connection.');
+  const mine = (await listConnections({ userId: access.userId })).find((c) => c.id === grantId);
+  if (!mine) return apiResponse.notFound('That connection was not found');
+  return { clientId: mine.clientId };
+}
+
+/** A route on the caller's own connection: signed in, the grant is theirs (or the answer), errors as API errors */
+async function onOwnConnection(
+  grantId: string,
+  operation: string,
+  run: (access: UserAccess, own: { clientId: string }) => Promise<Response>,
+): Promise<Response> {
+  try {
+    const { access, response } = await checkAccess(SIGNED_IN);
+    if (response) return response;
+    const own = await ownConnection(access, grantId);
+    if (own instanceof Response) return own;
+    return await run(access, own);
+  } catch (error) {
+    return apiResponse.error(error, undefined, { operation });
+  }
+}
+
+export async function handlePair(request: NextRequest, grantId: string) {
+  return onOwnConnection(grantId, 'pairAiApp', async (access, own) => {
+    const limit = rateLimiter.check(`ai-app-pair:${access.userId}`, PAIRING.attemptsPerMinute, 60_000);
+    if (!limit.allowed) return apiResponse.tooManyRequests(limit.retryAfter ?? 60, 'Too many tries. Wait a minute, then enter the code again.');
+    const body = await request.json().catch(() => null) as { code?: unknown } | null;
+    const code = readCode(body?.code);
+    if (!code) return apiResponse.badRequest('Enter the 6-digit code.');
+    const appName = await appNameOf(own.clientId);
+    const result = await tryCode(grantId, code, access.userId);
+    if (result !== 'paired') {
+      logger.info('An AI app code was not accepted', { grantId, userId: access.userId, result });
+      return apiResponse.badRequest(PAIR_MESSAGES[result](appName));
+    }
+    await recordChange({ userId: access.userId, clientId: own.clientId, grantId, appName, tool: 'allow_changes', outcome: 'done', summary: 'Allowed changes' });
+    return apiResponse.success({ paired: true });
+  });
+}
+
+export async function handleUnpair(_request: NextRequest, grantId: string) {
+  return onOwnConnection(grantId, 'unpairAiApp', async (access, own) => {
+    await unpair(grantId);
+    await recordChange({ userId: access.userId, clientId: own.clientId, grantId, appName: await appNameOf(own.clientId), tool: 'back_to_look_only', outcome: 'done', summary: 'Went back to look-only' });
+    return apiResponse.success({ paired: false });
+  });
+}
+
+export async function handleActivity(_request: NextRequest, grantId: string) {
+  try {
+    const { access, response } = await checkAccess(SIGNED_IN);
+    if (response) return response;
+    const owner = await grantOwner(grantId);
+    if (!owner || !(await mayManage(access, owner))) return apiResponse.notFound('That connection was not found');
+    return apiResponse.success(await recentChanges(grantId));
+  } catch (error) {
+    return apiResponse.error(error, undefined, { operation: 'aiAppActivity' });
   }
 }

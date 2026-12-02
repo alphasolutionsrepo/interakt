@@ -2,7 +2,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useDisconnect } from './useConnections';
+import { usePair, useUnpair, useDisconnect } from './useConnections';
 
 import { ApiError } from '@/shared/api/api-error';
 
@@ -34,5 +34,31 @@ describe('useDisconnect', () => {
     h.options.onError(new ApiError('That connection was not found', 404));
     expect(h.error).toHaveBeenCalledWith('That connection was not found');
     expect(h.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['ai-app-connections'] });
+  });
+});
+
+describe('usePair and useUnpair', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it('after a right code: toasts and reads the list again, so the row says it can make changes', () => {
+    usePair();
+    h.options.onSuccess();
+    expect(h.success).toHaveBeenCalledWith('Changes allowed');
+    expect(h.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['ai-app-connections'] });
+  });
+
+  it('after a wrong or void code: reads the list again (a void code changes the row) and leaves the words to the form, with no toast', () => {
+    usePair();
+    h.options.onError(new ApiError('That code doesn\'t match.', 400));
+    expect(h.error).not.toHaveBeenCalled();
+    expect(h.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['ai-app-connections'] });
+  });
+
+  it('going back to look-only: toasts and reads the list again; a failure says why', () => {
+    useUnpair();
+    h.options.onSuccess();
+    expect(h.success).toHaveBeenCalledWith('Back to look-only');
+    h.options.onError(new ApiError('That connection was not found', 404));
+    expect(h.error).toHaveBeenCalledWith('That connection was not found');
   });
 });

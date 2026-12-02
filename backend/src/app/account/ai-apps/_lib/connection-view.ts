@@ -4,7 +4,7 @@
 
 import type { AiAppConnection } from './api-client';
 
-export const connectionKeys = { all: ['ai-app-connections'] as const, scope: (scope: string) => ['ai-app-connections', scope] as const };
+export const connectionKeys = { all: ['ai-app-connections'] as const, scope: (scope: string) => ['ai-app-connections', scope] as const, records: (grantId: string) => ['ai-app-connections', 'records', grantId] as const };
 
 const SCOPE_WORDS: Record<string, string> = {
   'mcp:admin': 'Use Interakt\'s admin tools as you, within your role',
@@ -32,3 +32,20 @@ export async function confirmDisconnect(grantId: string | undefined, disconnect:
   await disconnect(grantId);
   close();
 }
+
+/** What an app may do now, in everyday words (the sentence says why, and where to change it, in changesHint) */
+export const changesStatus = (c: Pick<AiAppConnection, 'changes'>, when: (iso: string) => string): string =>
+  c.changes.state === 'allowed' ? `Can make changes${c.changes.since ? ` (since ${when(c.changes.since)})` : ''}` : c.changes.state === 'waiting' ? 'Waiting for a code' : 'Can only look';
+
+/** Under the status, for the connection's own person: what to do next */
+export const changesHint = (c: Pick<AiAppConnection, 'appName' | 'changes'>): string =>
+  c.changes.state === 'allowed'
+    ? 'Changes it makes are listed under Recent changes.'
+    : c.changes.state === 'waiting'
+      ? `Type the code ${c.appName} showed you.`
+      : `To let it make changes, ask ${c.appName} to allow changes, then type the code it shows.`;
+
+/** Under the status, for someone looking at another person's connection: they can't allow changes for them */
+export const changesHintForOthers = 'Only the person who signed in can allow changes.';
+
+export const outcomeWords: Record<string, string> = { done: 'Done', refused: 'Refused', failed: 'Failed' };

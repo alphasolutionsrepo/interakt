@@ -10,10 +10,11 @@
 
 import { createHash, randomBytes } from 'node:crypto';
 
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
 
 const ORIGIN = vi.hoisted(() => {
   process.env.NEXT_PUBLIC_APP_URL = 'http://localhost:3000';
@@ -26,19 +27,22 @@ const ORIGIN = vi.hoisted(() => {
 import { listConnections } from './connections.service';
 import { consentCsrfToken } from './consent-csrf';
 import { answerConsent, beginInteraction, isProblem, PROBLEM_TEXT, showConsent } from './interaction-flow';
-import { PostgresOAuthAdapter } from './oauth-adapter';
+import { deleteExpiredOAuthRecords, PostgresOAuthAdapter } from './oauth-adapter';
 import { NEUTRAL_APP_NAME, CONNECTION_LIFETIME_TEXT, CONNECTION_LIFETIME_TEXT_NO_REFRESH, OAUTH_MAX_BODY_BYTES, OAUTH_MAX_FORM_BYTES, OAUTH_PATHS, OAUTH_RATE_LIMIT, REGISTRATION_LIMITS } from './oauth-config';
 import { getOAuthProvider } from './oauth-provider';
 
 import * as aasRoute from '@/app/.well-known/oauth-authorization-server/route';
 import * as prmRoute from '@/app/.well-known/oauth-protected-resource/[[...path]]/route';
 import * as oidcRoute from '@/app/.well-known/openid-configuration/route';
+import * as activityRoute from '@/app/api/ai-app-connections/[grantId]/activity/route';
+import * as pairRoute from '@/app/api/ai-app-connections/[grantId]/pair/route';
 import * as passwordRoute from '@/app/api/users/[id]/change-password/route';
 import * as adminMcpRoute from '@/app/api/v1/admin/mcp/route';
 import * as oauthRoute from '@/app/oauth/[...path]/route';
 import * as consentPage from '@/app/oauth/interaction/[uid]/consent/page';
 import * as decisionRoute from '@/app/oauth/interaction/[uid]/decision/route';
 import * as interactionRoute from '@/app/oauth/interaction/[uid]/route';
+import { aiAppActivity } from '@/db/schema/ai-app-activity.schema';
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { roles } from '@/db/schema/roles.schema';
 import { user } from '@/db/schema/users.schema';
@@ -48,6 +52,7 @@ import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-
 import { rateLimiter } from '@/shared/api/rate-limit';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import { hashPassword } from '@/shared/utils/auth-utils';
+import { z } from '@/shared/validation/zod';
 
 let testDb: AppTestDb;
 let session: { user: { id: string; email: string } } | null = null;
@@ -56,6 +61,10 @@ const stubs = vi.hoisted(() => ({ authFails: false, pageCookie: '', pageIp: '' }
 vi.mock('@/features/auth/auth.api.handlers', () => ({ auth: async () => { if (stubs.authFails) throw new Error('database went away'); return session; } }));
 // The consent page reads the browser's cookies from the request headers
 vi.mock('next/headers', () => ({ headers: async () => new Headers({ host: 'localhost:3000', ...(stubs.pageCookie ? { cookie: stubs.pageCookie } : {}), ...(stubs.pageIp ? { 'x-test-ip': stubs.pageIp } : {}) }) }));
+
+// The change tools come later; a stand-in (made by the pairing tests, empty otherwise) shows the gate on the real route
+const setupStub = vi.hoisted(() => ({ tools: [] as unknown[], effects: [] as string[] }));
+vi.mock('./setup-tools', () => ({ SETUP_TOOLS: setupStub.tools }));
 
 const MCP = `${ORIGIN}/api/v1/admin/mcp`;
 const REDIRECT = 'http://localhost:33418/callback';
@@ -537,7 +546,7 @@ describe('signing in', () => {
     expect(tokens.body.access_token).not.toMatch(/^eyJ/); // opaque, not a JWT
 
     const list = await mcp(tokens.body.access_token, 'tools/list');
-    expect(list.json?.result?.tools?.map((t) => t.name)).toEqual(['overview']);
+    expect(list.json?.result?.tools?.map((t) => t.name)).toEqual(['overview', 'allow_changes']);
     const overview = await mcp(tokens.body.access_token, 'tools/call', { name: 'overview', arguments: {} });
     expect(overview.json?.result?.structuredContent).toMatchObject({ you: { userId: admin.id, role: 'Admin' } });
     expect(clientId).toBeTruthy();
@@ -716,6 +725,10 @@ describe('the consent form', () => {
     const { view, text } = await viewFor(client!, CLAUDE);
     expect(view).toMatchObject({ appName: 'Claude', verified: true });
     expect(text).not.toContain('Not verified');
+    // Said to every app, verified or not, by its own name when it is verified
+    expect(text).toContain('Only continue if you started this from your own Claude just now.');
+    expect(text).toContain('If someone sent you this link, choose Cancel.');
+    expect(text).toContain('Claude can only look until you enter a code it shows you.');
     // and in the connections list, once connected
   });
 
@@ -742,6 +755,10 @@ describe('the consent form', () => {
     expect(text).toContain('Not verified');
     expect(text).toContain('Signs in to:');
     expect(text).toContain('Only continue if you started this from your own AI app just now.');
+    expect(text).toContain('If someone sent you this link, choose Cancel.');
+    expect(text).toContain('can only look until you enter a code it shows you.');
+    // Once, not also in the list of what it may do
+    expect(text.split('a year has passed').length - 1).toBe(1);
   });
 
   it('accepts a ChatGPT-named connector registration and shows it as not verified, with its destination (ChatGPT has no range to verify against)', async () => {
@@ -1633,5 +1650,296 @@ describe('the sign-in entry address, further failures and look-alike inputs', ()
     expect(await res.json()).toMatchObject({ error: 'invalid_client_metadata' });
     expect(fetched).not.toHaveBeenCalled();
     expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Client'))).toHaveLength(0);
+  });
+});
+
+// ── pairing: look-only until the person types the AI app's code ─────────────
+
+describe('an AI app can only look until its person enters the code it shows', () => {
+  beforeEach(async () => {
+    await switchOn();
+    await testDb.db.delete(aiAppActivity);
+    setupStub.effects.length = 0;
+    setupStub.tools.splice(0, setupStub.tools.length, {
+      name: 'make_thing',
+      title: 'Make a thing',
+      description: 'Makes a thing.',
+      inputSchema: z.object({ name: z.string() }),
+      run: async (args: { name: string }) => { setupStub.effects.push(args.name); return { data: { made: args.name }, summary: `Created thing ${args.name}`, target: { type: 'thing', name: args.name } }; },
+    });
+  });
+  afterEach(() => { setupStub.tools.length = 0; });
+
+  type ToolResult = { content: Array<{ text: string }>; isError?: boolean };
+  const tool = async (accessToken: string, name: string, args: Record<string, unknown> = {}) => {
+    const res = await mcp(accessToken, 'tools/call', { name, arguments: args });
+    return (res.json as unknown as { result: ToolResult }).result;
+  };
+  const codeIn = (result: ToolResult) => result.content[0].text.match(/(\d{3})-(\d{3})/)!.slice(1).join('');
+  const grantOf = async (person: { id: string }) => (await listConnections({ userId: person.id }))[0].id;
+  const pair = (person: { id: string; email: string } | null, grantId: string, code: unknown) => {
+    as(person);
+    return pairRoute.POST(new NextRequest(`${ORIGIN}/api/ai-app-connections/${grantId}/pair`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code }) }), { params: Promise.resolve({ grantId }) });
+  };
+  const unpair = (person: { id: string; email: string }, grantId: string) => {
+    as(person);
+    return pairRoute.DELETE(new NextRequest(`${ORIGIN}/api/ai-app-connections/${grantId}/pair`, { method: 'DELETE' }), { params: Promise.resolve({ grantId }) });
+  };
+  const message = async (res: Response) => ((await res.json()) as { message?: string }).message;
+  const rowsOf = async (grantId: string) => (await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.grantId, grantId))).filter((r) => r.kind === 'PairingCode' || r.kind === 'GrantPairing');
+
+  /** A connected person who has asked for a code */
+  async function waiting(roleId = ADMIN_ROLE_ID) {
+    const person = await makeUser(roleId);
+    const { tokens } = await connect(person);
+    const accessToken = tokens.body.access_token;
+    const shown = await tool(accessToken, 'allow_changes');
+    return { person, accessToken, grantId: await grantOf(person), shown, code: codeIn(shown) };
+  }
+
+  it('starts look-only: overview works, allow_changes lists in tools, and the connection says it can only look', async () => {
+    const person = await makeUser(ADMIN_ROLE_ID);
+    const { tokens } = await connect(person);
+    expect((await tool(tokens.body.access_token, 'overview')).isError).toBeUndefined();
+    const listed = (await mcp(tokens.body.access_token, 'tools/list')).json!.result!.tools!.map((t) => t.name);
+    expect(listed).toEqual(expect.arrayContaining(['overview', 'allow_changes', 'make_thing']));
+    expect((await listConnections({ userId: person.id }))[0].changes).toEqual({ state: 'look-only', since: null });
+  });
+
+  it('allow_changes gives a code in the words the person is to pass on, the same code while it is live, and the connection then says it is waiting', async () => {
+    const { person, accessToken, shown, code } = await waiting();
+    expect(shown.isError).toBeUndefined();
+    expect(shown.content[0].text).toMatch(new RegExp(`^To let Test app make changes, the person signed in \\(${person.email.replace('.', '\\.')}\\) enters this code in Interakt under Connected AI apps \\(My account\\): \\d{3}-\\d{3}\\. The code works for 10 minutes\\.$`));
+    expect(codeIn(await tool(accessToken, 'allow_changes'))).toBe(code);
+    expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('waiting');
+  });
+
+  it('refuses a change before the code is entered: plain words with the code, nothing changed, and it is written to the record', async () => {
+    const { accessToken, grantId, code } = await waiting();
+    const refused = await tool(accessToken, 'make_thing', { name: 'A' });
+    expect(refused.isError).toBe(true);
+    expect(refused.content[0].text).toContain('This connection can only look at Interakt so far.');
+    expect(refused.content[0].text).toContain('Nothing was changed.');
+    expect(codeIn(refused)).toBe(code);
+    expect(setupStub.effects).toEqual([]);
+    const rows = await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.grantId, grantId));
+    expect(rows).toMatchObject([{ tool: 'make_thing', outcome: 'refused', appName: 'Test app', summary: 'Refused "Make a thing": the connection could only look' }]);
+  });
+
+  it('refuses a change on a connection nobody asked a code for, and gives it one', async () => {
+    const person = await makeUser(ADMIN_ROLE_ID);
+    const { tokens } = await connect(person);
+    const refused = await tool(tokens.body.access_token, 'make_thing', { name: 'A' });
+    expect(refused.isError).toBe(true);
+    expect(codeIn(refused)).toMatch(/^\d{6}$/);
+    expect(setupStub.effects).toEqual([]);
+  });
+
+  it('a wrong code is refused and counted; the right one allows changes, and then the change runs, is recorded, and allow_changes says so', async () => {
+    const { person, accessToken, grantId, code } = await waiting();
+    const wrong = code === '000000' ? '111111' : '000000';
+    const bad = await pair(person, grantId, wrong);
+    expect(bad.status).toBe(400);
+    expect(await message(bad)).toBe('That code doesn\'t match. Check the code Test app showed you.');
+    expect((await tool(accessToken, 'make_thing', { name: 'A' })).isError).toBe(true);
+    const [stored] = await rowsOf(grantId);
+    expect(stored.payload.attempts).toBe(1);
+
+    expect((await pair(person, grantId, `${code.slice(0, 3)}-${code.slice(3)}`)).status).toBe(200);
+    expect(await rowsOf(grantId).then((r) => r.map((x) => x.kind))).toEqual(['GrantPairing']);
+    expect((await listConnections({ userId: person.id }))[0].changes).toMatchObject({ state: 'allowed' });
+    expect((await tool(accessToken, 'allow_changes')).content[0].text).toBe('Changes are already allowed for this connection.');
+    const done = await tool(accessToken, 'make_thing', { name: 'B' });
+    expect(done.isError).toBeUndefined();
+    expect(setupStub.effects).toEqual(['B']);
+    const rows = await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.grantId, grantId));
+    expect(rows.map((r) => `${r.outcome}:${r.summary}`).sort()).toEqual(['done:Allowed changes', 'done:Created thing B', 'refused:Refused "Make a thing": the connection could only look'].sort());
+    expect(rows.find((r) => r.summary === 'Created thing B')?.target).toEqual({ type: 'thing', name: 'B' });
+  });
+
+  it('refuses a code that is not 6 digits without counting it', async () => {
+    const { person, grantId } = await waiting();
+    for (const typed of ['12345', 'abcdef', '', 123456, null]) expect((await pair(person, grantId, typed)).status).toBe(400);
+    expect((await rowsOf(grantId))[0].payload.attempts).toBe(0);
+  });
+
+  it('only the connection\'s own person can allow changes: another signed-in person, even an Admin who may manage them, gets 403, and nothing is allowed', async () => {
+    const { grantId, code } = await waiting();
+    const other = await makeUser(ADMIN_ROLE_ID);
+    const viewer = await makeUser(VIEWER);
+    for (const who of [other, viewer]) {
+      const res = await pair(who, grantId, code);
+      expect(res.status).toBe(403);
+      expect((await unpair(who, grantId)).status).toBe(403);
+    }
+    expect((await rowsOf(grantId)).map((r) => r.kind)).toEqual(['PairingCode']);
+    expect((await rowsOf(grantId))[0].payload.attempts).toBe(0);
+    expect((await pair(null, grantId, code)).status).toBe(401);
+    expect((await pair(other, 'no-such-grant', code)).status).toBe(404);
+  });
+
+  it('an expired code is refused, and the next allow_changes makes a new one', async () => {
+    const { person, accessToken, grantId, code } = await waiting();
+    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(and(eq(oauthRecords.kind, 'PairingCode'), eq(oauthRecords.id, grantId)));
+    const res = await pair(person, grantId, code);
+    expect(res.status).toBe(400);
+    expect(await message(res)).toBe('There is no code waiting. Ask Test app for a new code.');
+    expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('look-only');
+    const fresh = await tool(accessToken, 'allow_changes');
+    expect(fresh.content[0].text).toContain('The code works for 10 minutes.');
+    expect((await pair(person, grantId, codeIn(fresh))).status).toBe(200);
+  });
+
+  it('five wrong codes void the code, even the right one then; the next allow_changes makes a new one', async () => {
+    const { person, accessToken, grantId, code } = await waiting();
+    const wrong = code === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 4; i++) expect(await message(await pair(person, grantId, wrong))).toContain('doesn\'t match');
+    const fifth = await pair(person, grantId, wrong);
+    expect(await message(fifth)).toBe('Too many wrong codes. Ask Test app for a new code.');
+    const after = await pair(person, grantId, code);
+    expect(after.status).toBe(400);
+    expect(await message(after)).toBe('There is no code waiting. Ask Test app for a new code.');
+    expect(await rowsOf(grantId)).toEqual([]);
+    expect((await pair(person, grantId, codeIn(await tool(accessToken, 'allow_changes')))).status).toBe(200);
+  });
+
+  it('counts a right code on the fifth try as right, not as too many', async () => {
+    const { person, grantId, code } = await waiting();
+    const wrong = code === '000000' ? '111111' : '000000';
+    for (let i = 0; i < 4; i++) await pair(person, grantId, wrong);
+    expect((await pair(person, grantId, code)).status).toBe(200);
+  });
+
+  it('limits the tries per person: the 11th in a minute is a 429, whatever the code', async () => {
+    const { person, grantId, code } = await waiting();
+    for (let i = 0; i < 10; i++) await pair(person, grantId, '000000');
+    const res = await pair(person, grantId, code);
+    expect(res.status).toBe(429);
+    expect(res.headers.get('retry-after')).toBeTruthy();
+  });
+
+  it('back to look-only: the next change is refused again and needs a new code; it is recorded', async () => {
+    const { person, accessToken, grantId, code } = await waiting();
+    await pair(person, grantId, code);
+    expect((await tool(accessToken, 'make_thing', { name: 'A' })).isError).toBeUndefined();
+    expect((await unpair(person, grantId)).status).toBe(200);
+    const refused = await tool(accessToken, 'make_thing', { name: 'B' });
+    expect(refused.isError).toBe(true);
+    expect(codeIn(refused)).not.toBe('');
+    expect(setupStub.effects).toEqual(['A']);
+    const rows = await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.grantId, grantId));
+    expect(rows.map((r) => r.summary)).toContain('Went back to look-only');
+    expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('waiting');
+  });
+
+  it('a pairing does not carry to another connection of the same person', async () => {
+    const { person, grantId, code } = await waiting();
+    await pair(person, grantId, code);
+    const second = await connect(person);
+    const refused = await tool(second.tokens.body.access_token, 'make_thing', { name: 'A' });
+    expect(refused.isError).toBe(true);
+    expect(setupStub.effects).toEqual([]);
+  });
+
+  describe('goes with the connection', () => {
+    it('disconnecting removes the code and the pairing', async () => {
+      const { person, grantId, code } = await waiting();
+      await pair(person, grantId, code);
+      await tool((await connect(person)).tokens.body.access_token, 'allow_changes');
+      const { disconnect } = await import('./connections.service');
+      await disconnect(grantId);
+      expect(await rowsOf(grantId)).toEqual([]);
+    });
+
+    it('a code waiting is removed with the connection too', async () => {
+      const { grantId } = await waiting();
+      expect(await rowsOf(grantId)).toHaveLength(1);
+      const { disconnect } = await import('./connections.service');
+      await disconnect(grantId);
+      expect(await rowsOf(grantId)).toEqual([]);
+    });
+
+    it('changing the password removes them', async () => {
+      const { person, grantId, code } = await waiting();
+      await pair(person, grantId, code);
+      await testDb.db.update(user).set({ password: await hashPassword('Old-Passw0rd!') }).where(eq(user.id, person.id));
+      as(person);
+      const changed = await passwordRoute.POST(new NextRequest(`${ORIGIN}/api/users/${person.id}/change-password`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ currentPassword: 'Old-Passw0rd!', newPassword: 'New-Passw0rd!x', confirmPassword: 'New-Passw0rd!x' }),
+      }), { params: Promise.resolve({ id: person.id }) });
+      expect(changed.status).toBe(200);
+      expect(await rowsOf(grantId)).toEqual([]);
+    });
+
+    it('deactivating the person removes them', async () => {
+      const { person, grantId } = await waiting();
+      await writeUserChanges(person.id, { isActive: false });
+      expect(await rowsOf(grantId)).toEqual([]);
+    });
+
+    it('the hourly cleanup removes ones whose connection is gone', async () => {
+      const orphan = 'grant-that-is-gone';
+      await new PostgresOAuthAdapter('GrantPairing').upsert(orphan, { grantId: orphan, by: 'x', pairedAt: new Date().toISOString() }, 0);
+      await new PostgresOAuthAdapter('PairingCode').upsert(orphan, { grantId: orphan, encrypted: 'x', attempts: 0 }, 600);
+      expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.id, orphan))).toHaveLength(2);
+      await deleteExpiredOAuthRecords();
+      expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.id, orphan))).toEqual([]);
+    });
+  });
+
+  it('never stores the code in the clear, in any row', async () => {
+    const { grantId, code } = await waiting();
+    const all = JSON.stringify(await testDb.db.select().from(oauthRecords));
+    expect(all).not.toContain(code);
+    expect(all).not.toContain(`${code.slice(0, 3)}-${code.slice(3)}`);
+    expect(await rowsOf(grantId)).toHaveLength(1);
+  });
+
+  describe('the change record', () => {
+    it('is read by the connection\'s person and by a user manager, not by anyone else, and holds no code or token', async () => {
+      const { person, accessToken, grantId, code } = await waiting();
+      await tool(accessToken, 'make_thing', { name: 'A' });
+      await pair(person, grantId, code);
+      await tool(accessToken, 'make_thing', { name: 'B' });
+      const read = async (who: { id: string; email: string }) => {
+        as(who);
+        const res = await activityRoute.GET(new NextRequest(`${ORIGIN}/api/ai-app-connections/${grantId}/activity`), { params: Promise.resolve({ grantId }) });
+        return { status: res.status, body: (await res.json()) as { data?: Array<{ summary: string; outcome: string }> } };
+      };
+      const own = await read(person);
+      expect(own.status).toBe(200);
+      expect(own.body.data!.map((r) => r.summary)).toEqual(['Created thing B', 'Allowed changes', 'Refused "Make a thing": the connection could only look']);
+      expect((await read(await makeUser(ADMIN_ROLE_ID))).status).toBe(200);
+      expect((await read(await makeUser(VIEWER))).status).toBe(404);
+      const text = JSON.stringify(own.body) + JSON.stringify(await testDb.db.select().from(aiAppActivity));
+      expect(text).not.toContain(code);
+      expect(text).not.toContain(accessToken);
+    });
+
+    it('keeps its rows when the connection is disconnected, and the cleanup removes them after a year', async () => {
+      const { accessToken, grantId } = await waiting();
+      await tool(accessToken, 'make_thing', { name: 'A' });
+      const { disconnect } = await import('./connections.service');
+      await disconnect(grantId);
+      expect(await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.grantId, grantId))).toHaveLength(1);
+      await deleteExpiredOAuthRecords();
+      expect(await testDb.db.select().from(aiAppActivity)).toHaveLength(1);
+      await testDb.db.update(aiAppActivity).set({ createdAt: new Date(Date.now() - 366 * 86_400_000) });
+      await deleteExpiredOAuthRecords();
+      expect(await testDb.db.select().from(aiAppActivity)).toEqual([]);
+    });
+
+    it('records a change that failed, with no detail of the failure', async () => {
+      setupStub.tools.splice(0, 1, { name: 'break_thing', title: 'Break a thing', description: 'x', run: async () => { throw new Error('secret detail: password=hunter2'); } });
+      const { person, accessToken, grantId, code } = await waiting();
+      await pair(person, grantId, code);
+      const failed = await tool(accessToken, 'break_thing');
+      expect(failed).toMatchObject({ isError: true });
+      expect(failed.content[0].text).toBe('That change could not be made. Try again shortly.');
+      const rows = await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.tool, 'break_thing'));
+      expect(rows).toMatchObject([{ outcome: 'failed', summary: '"Break a thing" failed' }]);
+      expect(JSON.stringify(rows)).not.toContain('hunter2');
+    });
   });
 });

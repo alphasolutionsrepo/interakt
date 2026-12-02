@@ -2,8 +2,9 @@
 
 /**
  * The admin MCP endpoint (/api/v1/admin/mcp): an MCP server for AI apps signed in as a person.
- * Every call runs as that person within their role. This release has one read-only tool,
- * `overview`; setup tools come later. Every request is logged with the person, the app, the MCP
+ * Every call runs as that person within their role. A connection starts out able only to look
+ * (the read tool `overview`); the tools that change something (setup-tools.ts) work once the
+ * person has typed the code `allow_changes` gives (pairing.ts). Every request is logged with the person, the app, the MCP
  * method and, for a tool call, the tool; one refused after sign-in (limit, method, body) is logged
  * with why. A caller who is not signed in has no person to log: those are counted per address.
  */
@@ -13,8 +14,10 @@ import 'server-only';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 
 import { authenticateAdminMcp } from './admin-mcp-auth';
+import { registerAllowChanges, registerSetupTool } from './admin-mcp-tools';
 import { buildOverview } from './admin-overview';
 import { MCP_RATE_LIMIT } from './oauth-config';
+import { SETUP_TOOLS } from './setup-tools';
 
 import type { UserAccess } from '@/features/access/user-access';
 import { clientKey, clientLabel } from '@/shared/api/client-ip';
@@ -26,7 +29,7 @@ const logger = createLogger('admin-mcp');
 
 const answer = (data: Record<string, unknown>) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: data });
 
-export function createAdminMcpServer(access: UserAccess, clientId: string): McpServer {
+export function createAdminMcpServer(access: UserAccess, clientId: string, grantId: string): McpServer {
   const server = new McpServer({ name: 'interakt-admin', version: '1.0.0' });
   server.registerTool(
     'overview',
@@ -45,6 +48,9 @@ export function createAdminMcpServer(access: UserAccess, clientId: string): McpS
       }
     },
   );
+  const connection = { access, clientId, grantId };
+  registerAllowChanges(server, connection);
+  for (const tool of SETUP_TOOLS) registerSetupTool(server, connection, tool);
   return server;
 }
 
@@ -118,7 +124,7 @@ export async function handleAdminMcp(request: Request): Promise<Response> {
   for (let i = 0; i < messages; i++) rateLimiter.check(key, MCP_RATE_LIMIT.maxRequests, MCP_RATE_LIMIT.windowMs);
   logRequest(body, auth.extra.userId, auth.clientId);
 
-  const response = await createMcpHandler(() => createAdminMcpServer(auth.extra.access, auth.clientId)).fetch(request, { authInfo: auth, parsedBody: body });
+  const response = await createMcpHandler(() => createAdminMcpServer(auth.extra.access, auth.clientId, auth.extra.grantId)).fetch(request, { authInfo: auth, parsedBody: body });
   response.headers.set('Cache-Control', 'no-store');
   return response;
 }

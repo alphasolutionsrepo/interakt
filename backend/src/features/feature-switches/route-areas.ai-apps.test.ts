@@ -15,7 +15,7 @@ describe('routes of sign-in for AI apps', () => {
     expect(routeArea('/api/v1/mcp/admin', 'POST')).toMatchObject({ areas: ['search', 'ai-apps'], experience: true });
   });
 
-  it.each([['GET', '/api/ai-app-connections'], ['DELETE', '/api/ai-app-connections/abc']])('%s %s is always on: it only reduces access', (method, path) => {
+  it.each([['GET', '/api/ai-app-connections'], ['DELETE', '/api/ai-app-connections/abc'], ['POST', '/api/ai-app-connections/abc/pair'], ['DELETE', '/api/ai-app-connections/abc/pair'], ['GET', '/api/ai-app-connections/abc/activity']])('%s %s is always on: it only reduces access', (method, path) => {
     expect(routeArea(path, method)?.areas).toEqual([]);
   });
 });

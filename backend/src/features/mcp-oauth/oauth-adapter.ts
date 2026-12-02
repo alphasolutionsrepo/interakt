@@ -22,9 +22,10 @@ import { and, count, eq, exists, not, gt, inArray, isNull, lt, or, sql, type SQL
 import { alias } from 'drizzle-orm/pg-core';
 import type { Adapter, AdapterPayload } from 'oidc-provider';
 
-import { REGISTRATION_LIMITS } from './oauth-config';
+import { ACTIVITY_KEPT_DAYS, REGISTRATION_LIMITS } from './oauth-config';
 
 import { db } from '@/db/index';
+import { aiAppActivity } from '@/db/schema/ai-app-activity.schema';
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
 
 
@@ -33,7 +34,7 @@ const notExpired = (): SQL => or(isNull(oauthRecords.expiresAt), gt(oauthRecords
 const text = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
 
 /** Kinds whose ids are references or configuration, not credentials (see the header) */
-const PLAIN_ID_KINDS: ReadonlySet<string> = new Set(['Grant', 'Client', 'ClientUse', 'VerifiedClient', 'SigningKeys', 'GrantDevice', 'InteractionDone']);
+const PLAIN_ID_KINDS: ReadonlySet<string> = new Set(['Grant', 'Client', 'ClientUse', 'VerifiedClient', 'SigningKeys', 'GrantDevice', 'InteractionDone', 'PairingCode', 'GrantPairing']);
 /** Stands for the record's own id inside a stored payload (see withoutOwnId) */
 const OWN_ID = '__interakt_own_id__';
 const escaped = (text: string): string => JSON.stringify(text).slice(1, -1);
@@ -223,6 +224,13 @@ export async function deleteExpiredOAuthRecords(now = new Date()): Promise<numbe
     eq(oauthRecords.kind, 'GrantDevice'),
     sql`not exists (select 1 from ${oauthRecords} as g where g.kind = 'Grant' and g.id = ${oauthRecords.id})`,
   ));
+  // Pairing codes and pairings of grants that are gone (see pairing.ts)
+  await db.delete(oauthRecords).where(and(
+    inArray(oauthRecords.kind, ['PairingCode', 'GrantPairing']),
+    sql`not exists (select 1 from ${oauthRecords} as g where g.kind = 'Grant' and g.id = ${oauthRecords.id})`,
+  ));
+  // The change record is kept a year
+  await db.delete(aiAppActivity).where(lt(aiAppActivity.createdAt, new Date(now.getTime() - ACTIVITY_KEPT_DAYS * 86_400_000)));
   return expired.length + unused.length + idle.length;
 }
 

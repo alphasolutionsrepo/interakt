@@ -4,11 +4,14 @@
 
 import { formatDistanceToNow } from 'date-fns';
 import { Bot, ShieldAlert } from 'lucide-react';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 
 import type { AiAppConnection, ConnectionScope } from '../_lib/api-client';
 import { confirmDisconnect, confirmText, ownerLabel, scopeWords } from '../_lib/connection-view';
 import { useConnections, useDisconnect } from '../_lib/hooks/useConnections';
+
+import { ChangeRecords } from './ChangeRecords';
+import { ChangesCell } from './ChangesCell';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -26,6 +29,7 @@ export function ConnectionsList({ scope }: { scope: ConnectionScope }) {
   const disconnect = useDisconnect();
   const { access } = useAccess();
   const [asking, setAsking] = useState<AiAppConnection | null>(null);
+  const [showing, setShowing] = useState<string | null>(null);
 
   if (isLoading) return <Skeleton className="h-40 w-full rounded-2xl" />;
   if (isError) {
@@ -58,6 +62,7 @@ export function ConnectionsList({ scope }: { scope: ConnectionScope }) {
               <TableHead className="font-bold">App</TableHead>
               {showOwner && <TableHead className="font-bold">Signed in as</TableHead>}
               <TableHead className="font-bold">Can</TableHead>
+              <TableHead className="font-bold">Changes</TableHead>
               <TableHead className="font-bold">Connected</TableHead>
               <TableHead className="font-bold">Last active</TableHead>
               <TableHead className="text-right font-bold">Actions</TableHead>
@@ -65,7 +70,8 @@ export function ConnectionsList({ scope }: { scope: ConnectionScope }) {
           </TableHeader>
           <TableBody>
             {data.map((c) => (
-              <TableRow key={c.id}>
+              <Fragment key={c.id}>
+              <TableRow>
                 <TableCell>
                   <div className="flex items-center gap-2 font-semibold">
                     {c.appName}
@@ -75,12 +81,20 @@ export function ConnectionsList({ scope }: { scope: ConnectionScope }) {
                 </TableCell>
                 {showOwner && <TableCell className="text-sm">{ownerLabel(c)}</TableCell>}
                 <TableCell className="text-sm text-muted-foreground">{c.scopes.map(scopeWords).join(', ')}</TableCell>
+                <TableCell><ChangesCell connection={c} own={scope === 'mine'} /></TableCell>
                 <TableCell className="text-sm text-muted-foreground">{when(c.connectedAt)}</TableCell>
                 <TableCell className="text-sm text-muted-foreground">{when(c.lastActiveAt)}</TableCell>
-                <TableCell className="text-right">
+                <TableCell className="space-x-2 text-right">
+                  <Button variant="ghost" size="sm" className="rounded-xl" aria-expanded={showing === c.id} onClick={() => setShowing(showing === c.id ? null : c.id)}>Recent changes</Button>
                   <Button variant="outline" size="sm" className="rounded-xl" onClick={() => { disconnect.reset(); setAsking(c); }}>Disconnect</Button>
                 </TableCell>
               </TableRow>
+              {showing === c.id && (
+                <TableRow className="hover:bg-transparent">
+                  <TableCell colSpan={showOwner ? 7 : 6} className="bg-muted/30"><ChangeRecords grantId={c.id} /></TableCell>
+                </TableRow>
+              )}
+              </Fragment>
             ))}
           </TableBody>
         </Table>

@@ -23,7 +23,7 @@ const overview = vi.hoisted(() => vi.fn());
 vi.mock('./admin-overview', () => ({ buildOverview: overview }));
 
 const access = { userId: 'u1', roleId: ADMIN_ROLE_ID, roleName: 'Admin', isAdmin: true, permissions: new Set(ALL_PERMISSIONS) };
-const signedIn = { token: 't', clientId: 'app-1', scopes: ['mcp:admin'], extra: { userId: 'u1', access } };
+const signedIn = { token: 't', clientId: 'app-1', scopes: ['mcp:admin'], extra: { userId: 'u1', access, grantId: 'g1' } };
 
 beforeEach(() => {
   logs.length = 0;
