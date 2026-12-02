@@ -17,7 +17,6 @@ import {
     actorAuditColumns,
 } from './document-actor';
 import {
-    indexDocuments,
     getIndexingProgress,
     listBatches,
     cancelBatch,
@@ -49,13 +48,11 @@ import {
     type DocumentWriteOperation,
     type DocumentWriteResult,
 } from './document-writer.service';
-import { uploadOutcome } from './upload-outcome';
+import { uploadDocuments } from './upload-documents';
 import { partialWriteHint, writeFailure } from './write-failure';
 
 import { SearchError, type FilterClause } from '@/features/search/search.types';
-import { jobError, recordLastJob } from '@/features/search-index/search-index.service';
 import { apiResponse } from '@/shared/api/response';
-import { EMBEDDING_FIELD_NAME } from '@/shared/constants/search-index.constants';
 import { writeFailureLevel } from '@/shared/errors/to-app-error';
 import { createLogger } from '@/shared/logger/logger';
 // Session resolution now happens inside resolveDocumentActor, which handles both
@@ -132,31 +129,15 @@ async function runDocumentIndexing(
 
     const { documents, sourceFileName } = validation.data;
 
-    logger.info('Starting document indexing', {
+    const sourceSizeBytes = contentLength ? parseInt(contentLength, 10) : undefined;
+    const { result, outcome } = await uploadDocuments({
         searchIndexId,
-        documentCount: documents.length,
+        documents,
         sourceFileName,
-        ...attribution.log,
+        sourceSizeBytes,
+        audit: attribution.audit,
+        log: attribution.log,
     });
-
-    // Index documents. The outcome is kept on the index so its page can show it later
-    const startedAt = new Date().toISOString();
-    await recordLastJob(searchIndexId, { kind: 'upload', status: 'running', startedAt });
-    let result: Awaited<ReturnType<typeof indexDocuments>>;
-    try {
-        result = await indexDocuments({
-            searchIndexId,
-            documents,
-            sourceFileName,
-            sourceSizeBytes: contentLength ? parseInt(contentLength, 10) : undefined,
-            ...attribution.audit,
-        });
-    } catch (error) {
-        await recordLastJob(searchIndexId, { kind: 'upload', status: 'failed', startedAt, finishedAt: new Date().toISOString(), error: jobError(error) });
-        throw error;
-    }
-    const outcome = uploadOutcome(result, startedAt, sourceFileName);
-    await recordLastJob(searchIndexId, outcome);
 
     // Build response message
     let message = result.success
@@ -196,25 +177,6 @@ async function runDocumentIndexing(
     if (result.warnings.length > 0) {
         response.warnings = result.warnings.slice(0, 50);
     }
-
-    // A failed or partial upload is a warning (an error when the search service failed or
-    // blocked writes), so a log filtered by level still shows it
-    const firstRejection = result.errors.find((e) => e.field !== EMBEDDING_FIELD_NAME);
-    const level = outcome.status === 'succeeded' ? 'info' : writeFailureLevel(result.writeError, result.errors.map((e) => e.error));
-    logger[level]('Document indexing completed', {
-        searchIndexId,
-        // A failed upload's id, shown on the index page, so support can find this line
-        ...(outcome.error?.requestId && { requestId: outcome.error.requestId }),
-        // What went wrong: the write as a whole (the indexer leaves logging it to here), or the first document
-        ...(result.writeError !== undefined && { err: result.writeError }),
-        // Embedding errors are on documents still indexed (without a vector), so not a reason
-        ...(firstRejection && { firstError: firstRejection.error }),
-        batchId: result.batchId,
-        indexed: result.indexedDocuments,
-        failed: result.failedDocuments,
-        embeddingsGenerated: result.embeddingStats?.generated ?? 0,
-        durationMs: result.durationMs,
-    });
 
     return apiResponse.success(response, result.success ? 200 : 207); // 207 = Multi-Status
 }

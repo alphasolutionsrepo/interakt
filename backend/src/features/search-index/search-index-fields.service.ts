@@ -9,18 +9,14 @@
  * UPDATED: Supports new FieldMappingConfig with modes (static, generated, collect)
  */
 
-import { createLogger } from '@/shared/logger/logger';
-import { isFullTextSearchableFieldType } from '@/shared/constants/field-types';
-import * as repository from './search-index-fields.repository';
-import * as searchIndexRepository from './search-index.repository';
-import { clearIndexCache } from './search-index.cache';
-import { getDependencySources } from './field-dependents.repository';
 import {
     findFieldDependents,
     type FieldDependent,
     type FieldDependentsResult,
 } from './field-dependents';
-import type { SearchIndexField, NewSearchIndexField } from '@/db/schema/search-index-fields.schema';
+import { getDependencySources } from './field-dependents.repository';
+import { defaultIsSearchableForType, displayNameOf, inferFieldType } from './field-suggestions';
+import * as repository from './search-index-fields.repository';
 import type {
     UpdateSearchIndexFieldDTO,
     BulkUpdateFieldMappingsDTO,
@@ -28,33 +24,29 @@ import type {
     MappingValidationResult,
     FieldMappingValidationError,
 } from './search-index-fields.types';
+import { clearIndexCache } from './search-index.cache';
+import * as searchIndexRepository from './search-index.repository';
+
+import type { SearchIndexField, NewSearchIndexField } from '@/db/schema/search-index-fields.schema';
+import { FIELD_TYPES, isFullTextSearchableFieldType } from '@/shared/constants/field-types';
 import {
     type FieldMappingConfig,
     type MappingMode,
     DEFAULT_MAPPING_CONFIG,
     SYSTEM_FIELD_MAPPING_CONFIGS,
     getFieldMappingConfig,
+    isAutocompleteCompatibleFieldType,
 } from '@/shared/constants/search-index.constants';
+import { NotFoundError, ValidationError } from '@/shared/errors/app-error';
+import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('search-index-fields-service');
+
+export { defaultIsSearchableForType };
 
 // ============================================================================
 // HELPER FUNCTIONS
 // ============================================================================
-
-/**
- * Whether a newly created field of this type should default to searchable.
- *
- * Deliberately narrower than isFullTextSearchableFieldType. That list is what
- * the engine *can* full-text search (it also admits url, email, image_url and
- * array, which are strings in the index); this is what is *sensible* to search
- * by default. A URL or image path matched against every query adds noise, so a
- * user opts those in explicitly. Defaulting a numeric, date or boolean field to
- * searchable used to produce queries the search engine rejects outright.
- */
-export function defaultIsSearchableForType(fieldType: string): boolean {
-    return ['text', 'keyword'].includes(fieldType);
-}
 
 /**
  * Never store `isSearchable: true` on a field type the engines cannot full-text
@@ -383,6 +375,78 @@ export interface MappingEntryInput {
 }
 
 /**
+ * The mapping config of a mapping entry's mapping section: only the keys that apply to the
+ * chosen mode.
+ */
+export function mappingConfigOf(mapping: MappingEntryInput['mapping']): FieldMappingConfig {
+    const mappingConfig: FieldMappingConfig = {
+        mode: mapping.mode as MappingMode,
+        transform: (mapping.transform ?? 'none') as FieldMappingConfig['transform'],
+    };
+    if (mapping.staticValue !== undefined) {
+        mappingConfig.staticValue = mapping.staticValue;
+    }
+    if (mapping.generator) {
+        mappingConfig.generator = mapping.generator as FieldMappingConfig['generator'];
+    }
+    if (mapping.computed) {
+        mappingConfig.computed = mapping.computed as FieldMappingConfig['computed'];
+    }
+    if (mapping.collectFields && mapping.collectFields.length > 0) {
+        mappingConfig.collectFields = mapping.collectFields;
+    }
+    if (mapping.sourceFromField) {
+        mappingConfig.sourceFromField = mapping.sourceFromField;
+    }
+    return mappingConfig;
+}
+
+/**
+ * Reconcile an index's fields with a list of field entries (a field-mapping export, or fields
+ * chosen by a person): a field that exists already (the system fields every index starts with)
+ * is updated in place, the rest are created. Keyed by fieldName. Failed creations are returned,
+ * not thrown, as in createFieldsFromMappingEntries.
+ */
+export async function applyFieldEntries(
+    searchIndexId: string,
+    entries: MappingEntryInput[],
+    userId: string,
+): Promise<{ updated: number; created: SearchIndexField[]; errors: Array<{ fieldName: string; error: string }> }> {
+    const existing = await getFieldsBySearchIndexId(searchIndexId);
+    const byName = new Map(existing.map((f) => [f.fieldName, f]));
+
+    const toCreate: MappingEntryInput[] = [];
+    let updated = 0;
+
+    for (const entry of entries) {
+        const current = byName.get(entry.fieldName);
+        if (!current) {
+            toCreate.push(entry);
+            continue;
+        }
+        // Update the existing (system) field to match the entry.
+        await updateFieldMappingConfig(current.id, mappingConfigOf(entry.mapping), userId);
+        await updateField(
+            current.id,
+            {
+                isSearchable: entry.attributes.isSearchable,
+                isFacetable: entry.attributes.isFacetable,
+                includeInResponse: entry.attributes.includeInResponse,
+                boostValue: entry.attributes.boostValue,
+                isVectorSource: entry.attributes.isVectorSource,
+                isAutocomplete: entry.attributes.isAutocomplete ?? false,
+            },
+            userId,
+        );
+        updated++;
+    }
+
+    const { created, errors } = await createFieldsFromMappingEntries(searchIndexId, toCreate, userId);
+    logger.info('Applied field entries', { searchIndexId, updated, created: created.length, errors: errors.length });
+    return { updated, created, errors };
+}
+
+/**
  * Create fields in bulk from exported field-mapping JSON entries.
  *
  * Used by the "Import Field Mappings" dialog when entries in the JSON have
@@ -403,27 +467,7 @@ export async function createFieldsFromMappingEntries(
 
     for (const entry of entries) {
         try {
-            // Build the mapping config from the entry's mapping section.
-            // Only include keys that apply to the chosen mode.
-            const mappingConfig: FieldMappingConfig = {
-                mode: entry.mapping.mode as MappingMode,
-                transform: (entry.mapping.transform ?? 'none') as FieldMappingConfig['transform'],
-            };
-            if (entry.mapping.staticValue !== undefined) {
-                mappingConfig.staticValue = entry.mapping.staticValue;
-            }
-            if (entry.mapping.generator) {
-                mappingConfig.generator = entry.mapping.generator as FieldMappingConfig['generator'];
-            }
-            if (entry.mapping.computed) {
-                mappingConfig.computed = entry.mapping.computed as FieldMappingConfig['computed'];
-            }
-            if (entry.mapping.collectFields && entry.mapping.collectFields.length > 0) {
-                mappingConfig.collectFields = entry.mapping.collectFields;
-            }
-            if (entry.mapping.sourceFromField) {
-                mappingConfig.sourceFromField = entry.mapping.sourceFromField;
-            }
+            const mappingConfig = mappingConfigOf(entry.mapping);
 
             const field = await createField(
                 searchIndexId,
@@ -460,51 +504,6 @@ export async function createFieldsFromMappingEntries(
     });
 
     return { created, errors };
-}
-
-/**
- * Infer a field type from a JSON value
- */
-function inferFieldType(value: unknown): string {
-    if (value === null || value === undefined) return 'keyword';
-    if (typeof value === 'boolean') return 'boolean';
-    if (typeof value === 'number') return 'number';
-    if (typeof value === 'string') {
-        // Check for date/datetime patterns
-        if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) return 'datetime';
-        if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return 'date';
-        // Check for URL
-        if (/^https?:\/\//.test(value)) {
-            if (/\.(jpg|jpeg|png|gif|webp|svg|bmp|ico)(\?|$)/i.test(value)) return 'image_url';
-            return 'url';
-        }
-        // Check for email
-        if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return 'email';
-        // Short strings → keyword, long strings → text
-        return value.length > 100 ? 'text' : 'keyword';
-    }
-    if (Array.isArray(value)) {
-        // Distinguish arrays of primitives (keyword) from arrays of objects (json)
-        if (value.length > 0 && typeof value[0] === 'object' && value[0] !== null) {
-            return 'json'; // Array of objects → store as json/nested
-        }
-        return 'array'; // Array of primitives → ES handles as keyword array
-    }
-    if (typeof value === 'object') return 'json';
-    return 'keyword';
-}
-
-/**
- * Generate a display name from a field name/path.
- * e.g. "product_name" → "Product Name", "metadata.sku" → "Metadata Sku"
- */
-function generateDisplayName(fieldName: string): string {
-    // Take the last segment if it's a dot-path
-    const last = fieldName.includes('.') ? fieldName.split('.').pop()! : fieldName;
-    return last
-        .replace(/([a-z])([A-Z])/g, '$1 $2')  // camelCase → camel Case
-        .replace(/[_-]+/g, ' ')                  // snake_case/kebab → spaces
-        .replace(/\b\w/g, c => c.toUpperCase()); // capitalize words
 }
 
 /**
@@ -552,7 +551,7 @@ export async function createFieldsFromJson(
                 fieldsToCreate.push({
                     fieldName,
                     fieldType: inferFieldType(value),
-                    displayName: generateDisplayName(fieldName),
+                    displayName: displayNameOf(fieldName),
                     sampleValue: value,
                 });
 
@@ -1004,6 +1003,39 @@ export async function updateField(
         logger.error('Failed to update field', error as Error, { fieldId });
         throw error;
     }
+}
+
+/**
+ * Change the type of a custom field in place. System fields keep their type, and so does any
+ * field when the type is not one of FIELD_TYPES. The flags that the new type cannot carry are
+ * turned off (searchable on a number, autocomplete on anything but text), as when a field is
+ * created. The stored documents still hold the old type's values: the index must be rebuilt
+ * (triggerReindex) for the engine to take the new type, and this marks it as requiring that.
+ */
+export async function changeFieldType(
+    searchIndexId: string,
+    fieldId: number,
+    fieldType: string,
+    userId: string,
+): Promise<SearchIndexField> {
+    const field = await repository.getFieldById(fieldId);
+    if (!field || field.searchIndexId !== searchIndexId) {
+        throw new NotFoundError(`Field with ID ${fieldId} not found`);
+    }
+    if (field.isSystemField) {
+        throw new ValidationError('The type of a system field cannot be changed');
+    }
+    if (!(FIELD_TYPES as readonly string[]).includes(fieldType)) {
+        throw new ValidationError(`"${fieldType}" is not a field type`);
+    }
+    const searchProvider = (await searchIndexRepository.getSearchProviderById(searchIndexId)) ?? undefined;
+    const isSearchable = normalizeIsSearchable(field.fieldName, fieldType, field.isSearchable, searchProvider) ?? false;
+    const isAutocomplete = field.isAutocomplete && isAutocompleteCompatibleFieldType(fieldType);
+
+    const updated = await repository.updateField(fieldId, { fieldType, isSearchable, isAutocomplete });
+    await markSchemaChanged(searchIndexId);
+    logger.info('Changed field type', { fieldId, searchIndexId, from: field.fieldType, to: fieldType, changedBy: userId });
+    return updated;
 }
 
 /**

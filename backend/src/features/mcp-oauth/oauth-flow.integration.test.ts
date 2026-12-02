@@ -65,7 +65,7 @@ vi.mock('next/headers', () => ({ headers: async () => new Headers({ host: 'local
 
 // The change tools come later; a stand-in (made by the pairing tests, empty otherwise) shows the gate on the real route
 const setupStub = vi.hoisted(() => ({ tools: [] as unknown[], effects: [] as string[] }));
-vi.mock('./setup-tools', () => ({ SETUP_TOOLS: setupStub.tools }));
+vi.mock('./setup-tools', () => ({ SETUP_TOOLS: setupStub.tools, READ_TOOLS: [] }));
 
 const MCP = `${ORIGIN}/api/v1/admin/mcp`;
 const REDIRECT = 'http://localhost:33418/callback';

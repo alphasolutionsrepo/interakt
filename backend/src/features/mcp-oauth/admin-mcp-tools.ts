@@ -6,7 +6,15 @@
  *    through it, and then runs only on a paired connection (pairing.ts); on one that is not, it
  *    changes nothing, says so with the code to enter, and the refusal is written to the change
  *    record. A done change and a failed one are written there too.
+ *  - registerReadTool: a tool that only looks. No pairing, no change record; its errors are
+ *    told the same way.
  *  - request_write_access: starts pairing, or says it is done.
+ *
+ * How a tool's error is told (answerFor): a refusal the tool threw on purpose (ToolRefusal) or an
+ * AppError below 500 (a bad name, a missing index) is told as it is, because those messages are
+ * written for the person; the role's refusal is told as a refusal; anything else is "could not be
+ * made, try again" and its cause goes to the log. The change record gets only a generic line for
+ * any of them, never the message, which could carry a name or a document's words.
  */
 
 import 'server-only';
@@ -16,10 +24,11 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { recordChange } from './change-record';
 import { appNameOf } from './connections.service';
 import { codeInstructions, currentCode, isPaired } from './pairing';
-import type { SetupTool } from './setup-tools';
+import { ToolRefusal, type ReadTool, type SetupTool } from './tool-types';
 
 import { AccessDeniedError } from '@/features/access/access-policy';
 import type { UserAccess } from '@/features/access/user-access';
+import { AppError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('admin-mcp');
@@ -34,6 +43,21 @@ async function notAllowedYet(connection: McpConnection): Promise<string> {
   const appName = await appNameOf(connection.clientId);
   return `${codeInstructions(appName, code, secondsLeft)} Nothing was changed.`;
 }
+
+type Answer = { outcome: 'refused' | 'failed'; message: string };
+
+/** What the AI app is told about an error a tool threw, and how the change record files it */
+function answerFor(error: unknown, kind: 'change' | 'read'): Answer {
+  if (error instanceof AccessDeniedError) {
+    return { outcome: 'refused', message: kind === 'change' ? 'Your role does not allow this change. Nothing was changed.' : 'Your role does not allow this.' };
+  }
+  if (error instanceof ToolRefusal) return { outcome: 'refused', message: kind === 'change' ? `${error.message} Nothing was changed.` : error.message };
+  if (error instanceof AppError && error.status < 500) return { outcome: 'failed', message: error.message };
+  return { outcome: 'failed', message: kind === 'change' ? 'That change could not be made. Try again shortly.' : 'That could not be read. Try again shortly.' };
+}
+
+/** Whether the error was told as it is, so it is expected: not logged as a failure of ours */
+const expected = (error: unknown) => error instanceof AccessDeniedError || error instanceof ToolRefusal || (error instanceof AppError && error.status < 500);
 
 export function registerSetupTool(server: McpServer, connection: McpConnection, tool: SetupTool): void {
   const who = { userId: connection.access.userId, clientId: connection.clientId, grantId: connection.grantId, tool: tool.name };
@@ -54,19 +78,41 @@ export function registerSetupTool(server: McpServer, connection: McpConnection, 
           await note('refused', `Refused: write access not granted (${tool.title.toLowerCase()})`);
           return text(message, true);
         }
-        const result = await tool.run(args, { access: connection.access });
-        await note('done', result.summary, result.target);
-        return { content: [{ type: 'text' as const, text: JSON.stringify(result.data) }], structuredContent: result.data };
+        const result = await tool.run(args, connection);
+        await note(result.outcome ?? 'done', result.summary, result.target);
+        return { content: [{ type: 'text' as const, text: JSON.stringify(result.data) }], structuredContent: result.data, ...(result.outcome === 'failed' && { isError: true as const }) };
       } catch (error) {
-        // The person's role does not allow it: a refusal to pass on as it is, not a failure to retry
-        if (error instanceof AccessDeniedError) {
-          logger.info('Admin MCP: a change was refused by the role', who);
-          await note('refused', `Refused: your role can't ${tool.title.toLowerCase()}`);
-          return text('Your role does not allow this change. Nothing was changed.', true);
-        }
-        logger.error('Admin MCP: a change failed', error instanceof Error ? error : new Error(String(error)), who);
-        await note('failed', `Failed: ${tool.title.toLowerCase()}`);
-        return text('That change could not be made. Try again shortly.', true);
+        const answer = answerFor(error, 'change');
+        if (expected(error)) logger.info('Admin MCP: a change was not made', { ...who, outcome: answer.outcome });
+        else logger.error('Admin MCP: a change failed', error instanceof Error ? error : new Error(String(error)), who);
+        await note(answer.outcome, answer.outcome === 'refused'
+          ? (error instanceof AccessDeniedError ? `Refused: your role can't ${tool.title.toLowerCase()}` : `Refused: ${tool.title.toLowerCase()}`)
+          : `Failed: ${tool.title.toLowerCase()}`);
+        return text(answer.message, true);
+      }
+    }) as never,
+  );
+}
+
+/** A tool that only looks: registered as read-only, runs on any connection, writes no change record */
+export function registerReadTool(server: McpServer, connection: McpConnection, tool: ReadTool): void {
+  const who = { userId: connection.access.userId, clientId: connection.clientId, tool: tool.name };
+  server.registerTool(
+    tool.name,
+    {
+      title: tool.title,
+      description: tool.description,
+      ...(tool.inputSchema && { inputSchema: tool.inputSchema as never }),
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    },
+    (async (args: Record<string, unknown> = {}) => {
+      try {
+        const { data } = await tool.run(args, connection);
+        return { content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: data };
+      } catch (error) {
+        if (expected(error)) logger.info('Admin MCP: a read was refused', who);
+        else logger.error('Admin MCP: a read failed', error instanceof Error ? error : new Error(String(error)), who);
+        return text(answerFor(error, 'read').message, true);
       }
     }) as never,
   );

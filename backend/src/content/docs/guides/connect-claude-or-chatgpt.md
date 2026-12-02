@@ -10,7 +10,17 @@ This is **off by default**. An Admin turns it on under Settings, Features, as **
 
 ## What the AI app can do
 
-For now it only reads. **Overview** lists the search indexes, search experiences, data sources and chat experiences your role may see, with their names and state. It never returns connection settings, keys, prompts or document contents. **Request write access** gives you a code so that the app may make changes once there are tools that make them (see "Granting write access" below). More tools, for setting things up, come later.
+**Overview** lists the search indexes, search experiences, data sources and chat experiences your role may see, with their names and state. It never returns connection settings, keys, prompts or document contents. **Request write access** gives you a code so that the app may make changes (see "Granting write access" below).
+
+With these tools an AI app can build an index from a data file, within your role and only while **Managed indexes** is on in Settings, Features:
+
+- **Suggest fields** (reads only) looks at some sample documents and suggests the fields, with a type and the reason for each. It saves nothing.
+- **Create index** makes a keyword index with the fields you chose, each linked to the place its value is read from in your documents, so the fields are filled when documents are loaded. It is marked as a demo made by that app, so it can be found and cleaned up later. It needs the permission to edit search indexes.
+- **Load documents** adds documents to an index, up to 500 at a time, and says which fields came out empty. It works on any index your role may change, and needs the permission to upload documents.
+- **Check index** shows how many documents an index holds, how full each field is, a sample document and whether a reindex is due. It only reads.
+- **Change field** changes a field's type, whether it is searched, a filter or shown, or where its value is read from. It works on any index your role may change, and needs both the permission to edit search indexes and to upload documents. Changing a type or a search setting rebuilds the whole index.
+
+The built-in help's index stays Admin-only, as in Interakt itself. Every change is written to the activity record, with counts and names but never what a document says.
 
 ## Before you start
 
@@ -33,7 +43,7 @@ Apps sign in as public clients with PKCE: Interakt never issues or stores a clie
 
 Every connection starts out read-only: the app can view your Interakt setup but can't change anything. This protects you from a link someone else sends you: if a colleague started a connection in their own AI app and sent you the sign-in link, clicking **Allow** would connect their app as you. So a connection that wants to change something needs a 6-digit code that only the AI app that holds it can show, and that you enter in Interakt:
 
-1. In the AI app, ask it to request write access (it calls the **Request write access** tool), or ask it to make a change. It shows a code such as `482-913` and says where to enter it. The code expires in 10 minutes.
+1. In the AI app, ask it to request write access (it calls the **Request write access** tool), or ask it to do something that changes Interakt, such as creating an index from a data file. It shows a code such as `482-913` and says where to enter it. The code expires in 10 minutes.
 2. In Interakt, open **Connected AI apps** (My account). The connection says **Read-only · code pending**. Enter the code under **Code from** the app and choose **Grant write access**.
 3. The connection now says **Write access**, with when it was granted. A wrong code is refused; after 5 wrong codes the code is void and the app has to show a new one.
 

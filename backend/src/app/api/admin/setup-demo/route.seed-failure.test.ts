@@ -87,9 +87,7 @@ vi.mock('@/features/search-index/search-index.service', () => ({
 const fields = vi.hoisted(() => [] as unknown[]);
 vi.mock('@/features/search-index/search-index-fields.service', () => ({
   getFieldsBySearchIndexId: async () => fields,
-  createFieldsFromMappingEntries: async () => ({ created: [], errors: [] }),
-  updateFieldMappingConfig: vi.fn(),
-  updateField: vi.fn(),
+  applyFieldEntries: async () => ({ updated: 0, created: [], errors: [] }),
 }));
 vi.mock('@/features/search-index/search-index-fields.repository', () => ({ getVectorSourceFields: async () => [] }));
 // The steps after the products: the data source, its tools and the experiences

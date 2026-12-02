@@ -1,0 +1,340 @@
+// src/features/mcp-oauth/index-tools.integration.test.ts
+
+/**
+ * The index tools of the admin MCP endpoint on the real services, a real database (PGlite) and an
+ * in-memory search engine (never a server on this machine: CI has none): suggest, create, load,
+ * check and change a field, on Elasticsearch and on Azure AI Search settings, with the role, the
+ * area switch, the built-in rows, the change record and the demo tag.
+ */
+
+import { eq } from 'drizzle-orm';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { registerSetupTool, type McpConnection } from './admin-mcp-tools';
+import { demoInfo } from './demo-tag';
+import { INDEX_READ_TOOLS, INDEX_SETUP_TOOLS } from './index-tools';
+import { ToolRefusal, type ToolContext } from './tool-types';
+
+import { aiAppActivity } from '@/db/schema/ai-app-activity.schema';
+import { demoItems } from '@/db/schema/demo-items.schema';
+import { searchIndex } from '@/db/schema/search-index.schema';
+import { user } from '@/db/schema/users.schema';
+import { AccessDeniedError } from '@/features/access/access-policy';
+import { ADMIN_ROLE_ID, ALL_PERMISSIONS, effectivePermissions, VIEWER_DEFAULT_PERMISSIONS, type Permission } from '@/features/access/permissions';
+import type { UserAccess } from '@/features/access/user-access';
+import { uploadDocuments } from '@/features/document-indexing/upload-documents';
+import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
+import { createFieldsFromJson, getFieldsBySearchIndexId } from '@/features/search-index/search-index-fields.service';
+import { createSearchIndex, getSearchIndexById } from '@/features/search-index/search-index.service';
+import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
+import { memoryEngines } from '@/shared/test/memory-search-engine';
+
+let testDb: AppTestDb;
+vi.mock('@/db/index', () => ({ get db() { return testDb.db; }, get analyticsDB() { return undefined; } }));
+vi.mock('@/features/search/providers', async (original) => (await import('@/shared/test/memory-search-engine')).providersWithMemoryEngine(original));
+const engine = vi.hoisted(() => ({ current: 'elasticsearch' as 'elasticsearch' | 'azure-ai-search' }));
+vi.mock('@/config/search-provider.config', async (original) =>
+  Object.defineProperty({ ...((await original()) as object) }, 'selectedSearchProvider', { get: () => engine.current, enumerable: true }));
+// Access to the connection: paired, so the wrapper lets a change through (the pairing itself is in oauth-flow.integration.test.ts)
+vi.mock('./pairing', () => ({ isPaired: async () => true, currentCode: async () => ({ code: '000000', secondsLeft: 60 }), codeInstructions: () => 'Enter the code.' }));
+// A field failure on demand, for the test that the demo tag survives one
+const fieldFailure = vi.hoisted(() => ({ on: false }));
+vi.mock('@/features/search-index/search-index-fields.service', async (original) => {
+  const real = (await original()) as typeof import('@/features/search-index/search-index-fields.service');
+  return { ...real, applyFieldEntries: (...args: Parameters<typeof real.applyFieldEntries>) => (fieldFailure.on ? Promise.reject(new Error('fields broke')) : real.applyFieldEntries(...args)) };
+});
+
+const USER = '00000000-0000-4000-8000-0000000000a1';
+const admin: UserAccess = { userId: USER, roleId: ADMIN_ROLE_ID, roleName: 'Admin', isAdmin: true, permissions: new Set(ALL_PERMISSIONS) };
+const role = (permissions: readonly Permission[]): UserAccess => ({ userId: USER, roleId: 'r1', roleName: 'Role', isAdmin: false, permissions: new Set(effectivePermissions([...permissions])) });
+const editor = role(['search-indexes:edit', 'documents:edit']);
+const viewer = role(VIEWER_DEFAULT_PERMISSIONS);
+
+const ctx = (access: UserAccess): ToolContext => ({ access, clientId: 'app-1', grantId: 'g1' });
+const tool = (name: string) => [...INDEX_SETUP_TOOLS, ...INDEX_READ_TOOLS].find((t) => t.name === name)!;
+async function call(name: string, args: Record<string, unknown>, access: UserAccess = admin) {
+  const result = await tool(name).run(args, ctx(access));
+  return result as { data: Record<string, unknown> & { indexId?: string; indexName?: string; fields?: unknown; idPath?: string; emptyFields?: unknown; note?: string; reindex?: unknown; after?: unknown; reindexDue?: boolean; sampleDocument?: unknown; fill?: unknown }; summary?: string; outcome?: string };
+}
+
+beforeAll(async () => {
+  testDb = await createAppTestDb();
+  await testDb.db.insert(user).values({ id: USER, email: 'maker@x.test', roleId: ADMIN_ROLE_ID, isActive: true });
+}, 60_000);
+afterAll(async () => { await testDb.close(); });
+beforeEach(async () => {
+  engine.current = 'elasticsearch';
+  fieldFailure.on = false;
+  memoryEngines.reset();
+  clearFeatureSwitchCache();
+  await setFeatureSwitches({ 'managed-indexes': true });
+});
+
+let n = 0;
+const nextName = () => `Shop ${++n}`;
+
+const SAMPLE = [
+  { sku: 'A1', title: 'Red jacket', price: 10, metadata: { sku: 'm1', color: 'red' } },
+  { sku: 'A2', title: 'Blue jacket', price: 20, metadata: { sku: 'm2', color: 'blue' } },
+  { sku: 'A3', title: 'Green jacket', price: 30, metadata: { sku: 'm3' } },
+];
+
+async function makeIndex(name = nextName()) {
+  const suggested = (await call('suggest_fields', { sample: SAMPLE })).data;
+  const fields = (suggested.fields as Array<Record<string, unknown>>).filter((f) => f.path !== 'sku').map(({ reasons: _r, ...f }) => f);
+  const made = await call('create_index', { name, idPath: suggested.idPath, fields });
+  return { name, id: made.data.indexId as string, made, suggested };
+}
+
+describe.each(['elasticsearch', 'azure-ai-search'] as const)('suggest, create, load, check on %s', (type) => {
+  beforeEach(() => { engine.current = type; });
+
+  it('fills a nested path, lists only a field that is missing, and loading again with an id adds no copies', async () => {
+    const { id, made, suggested } = await makeIndex();
+    expect(suggested.idPath).toBe('sku');
+    expect(made.data).toMatchObject({ engine: type, searchType: 'lexical', demo: true, fieldErrors: [] });
+    expect(made.data.indexName).toMatch(/^shop-\d+$/);
+    expect(made.summary).toMatch(/^Created index "Shop \d+" with \d+ fields$/);
+
+    // Linked to the data: the safe name reads from the dotted path
+    const fields = await getFieldsBySearchIndexId(id);
+    expect(fields.find((f) => f.fieldName === 'metadata_sku')).toMatchObject({ sourceFieldPath: 'metadata.sku', isMapped: true });
+    expect(fields.find((f) => f.fieldName === 'uniqueId')).toMatchObject({ sourceFieldPath: 'sku' });
+    expect(fields.some((f) => f.fieldName.includes('.'))).toBe(false);
+
+    const loaded = await call('load_documents', { indexId: id, documents: SAMPLE });
+    expect(loaded.data).toMatchObject({ total: 3, indexed: 3, failed: 0, outcome: { status: 'succeeded' } });
+    expect(loaded.data.emptyFields).toEqual([{ field: 'metadata_color', path: 'metadata.color', emptyIn: 1, of: 3 }]);
+    expect(loaded.summary).toMatch(/^Loaded 3 of 3 documents into "Shop \d+"$/);
+
+    const indexName = made.data.indexName as string;
+    const stored = [...memoryEngines.of(type).indexes.get(indexName)!.docs.values()];
+    expect(stored).toHaveLength(3);
+    expect(stored.map((d) => d.metadata_sku).sort()).toEqual(['m1', 'm2', 'm3']);
+    expect(stored.every((d) => !('metadata' in d))).toBe(true);
+
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    expect(memoryEngines.of(type).indexes.get(indexName)!.docs.size).toBe(3);
+  });
+
+  it('makes the mapping with the dotless names the tool chose, and no object mapping', async () => {
+    const { made } = await makeIndex();
+    await call('load_documents', { indexId: made.data.indexId, documents: SAMPLE });
+    const mappings = JSON.stringify(memoryEngines.of(type).indexes.get(made.data.indexName as string)!.mappings);
+    expect(mappings).toContain('metadata_sku');
+    expect(mappings).not.toContain('metadata.sku');
+  });
+
+  it('checks an index: how full each field is, one cut-down sample document, a rebuild due, the last job and the demo', async () => {
+    const { id } = await makeIndex();
+    const empty = (await call('check_index', { indexId: id })).data;
+    expect(empty).toMatchObject({ documentCount: 0, isDemo: true, demo: { by: expect.any(String) } });
+    expect(empty.note).toContain('no documents');
+
+    await call('load_documents', { indexId: id, documents: [...SAMPLE, { sku: 'A4', title: 'x'.repeat(500), price: 1, metadata: { sku: 'm4' } }] });
+    const out = (await call('check_index', { indexId: id })).data;
+    expect(out).toMatchObject({ documentCount: 4, sampled: 4, engine: type, searchType: 'lexical', lastJob: { kind: 'upload', status: 'succeeded' } });
+    expect(out.fill).toEqual(expect.arrayContaining([
+      { field: 'price', path: 'price', type: 'number', filledPct: 100 },
+      { field: 'metadata_color', path: 'metadata.color', type: 'keyword', filledPct: 50 },
+    ]));
+    const sample = JSON.stringify(out.sampleDocument);
+    expect(sample.length).toBeLessThan(4200);
+    expect(sample).not.toContain('x'.repeat(201));
+    // The flag latches when fields are made and only a reindex clears it, as on the index page
+    expect(out.reindexDue).toBe(true);
+  });
+
+  it('changes a flag and a type on an index this app did not make (not demo-tagged), and rebuilds it', async () => {
+    // Made through the services, as an admin would, so it has no demo tag
+    const plain = await createSearchIndex({ name: `plain-${type}`, displayName: 'Plain', searchType: 'lexical', searchProvider: type, providerSettings: {} } as never, USER);
+    const made = await call('create_index', { name: nextName(), fields: [{ name: 'price', path: 'price', type: 'keyword' }] });
+    // The plain index gets a field and a document through the same tools
+    const { applyFieldEntries } = await import('@/features/search-index/search-index-fields.service');
+    await applyFieldEntries(plain.id, [{ fieldName: 'price', fieldType: 'keyword', mapping: { mode: 'source', sourceField: 'price' }, attributes: { isSearchable: true, isFacetable: false, includeInResponse: true, boostValue: 1, isVectorSource: false } }], USER);
+    expect((await demoInfo('search-index', [plain.id])).size).toBe(0);
+    await call('load_documents', { indexId: plain.id, documents: [{ price: '12' }, { price: '30' }] });
+
+    const flags = await call('change_field', { indexId: plain.id, field: 'price', filter: true, searchable: false });
+    expect(flags.data).toMatchObject({ before: { filter: false, searchable: true }, after: { filter: true, searchable: false }, reindex: { ran: true, documents: 2 } });
+
+    const typed = await call('change_field', { indexId: plain.id, field: 'price', type: 'number' });
+    expect(typed.data).toMatchObject({ before: { type: 'keyword' }, after: { type: 'number' }, reindex: { ran: true, documents: 2 } });
+    const mapping = JSON.stringify(memoryEngines.of(type).indexes.get(`plain-${type}`)!.mappings);
+    expect(mapping).toMatch(type === 'elasticsearch' ? /"price":\{"type":"(long|double|float|integer)"/ : /"name":"price"[^}]*"type":"Edm\.(Double|Int64|Int32)"/);
+    expect((await getSearchIndexById(plain.id))?.requiresReindex).toBe(false);
+    expect((await call('check_index', { indexId: plain.id })).data.reindexDue).toBe(false);
+    expect(made.data.indexId).not.toBe(plain.id);
+  });
+});
+
+describe('a field made by the old upload path', () => {
+  it('comes out empty (the bug the tools avoid), while the tools fill it', async () => {
+    const old = await createSearchIndex({ name: 'old-path', displayName: 'Old path', searchType: 'lexical', searchProvider: 'elasticsearch', providerSettings: {} } as never, USER);
+    await createFieldsFromJson(old.id, { title: 'Red jacket' }, USER);
+    await uploadDocuments({ searchIndexId: old.id, documents: [{ title: 'Red jacket' }], audit: { createdBy: USER } });
+    const [doc] = [...memoryEngines.of('elasticsearch').indexes.get('old-path')!.docs.values()];
+    expect(doc.title).toBeUndefined();
+
+    const { id, made } = await makeIndex();
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    const [filled] = [...memoryEngines.of('elasticsearch').indexes.get(made.data.indexName as string)!.docs.values()];
+    expect(filled.title).toBe('Red jacket');
+  });
+});
+
+describe('change_field', () => {
+  it('changes where a value is read from, rebuilds nothing, and says to load the documents again', async () => {
+    const { id } = await makeIndex();
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    const out = await call('change_field', { indexId: id, field: 'metadata_color', path: 'metadata.colour' });
+    expect(out.data).toMatchObject({ before: { path: 'metadata.color' }, after: { path: 'metadata.colour' }, reindex: { ran: false } });
+    expect(out.data.note).toContain('load_documents');
+  });
+
+  it('refuses a system field, a field that is not there, a path another field reads and a call that changes nothing, in plain words', async () => {
+    const { id } = await makeIndex();
+    await expect(call('change_field', { indexId: id, field: 'uniqueId', type: 'text' })).rejects.toThrow(/system field/);
+    await expect(call('change_field', { indexId: id, field: 'nope', type: 'text' })).rejects.toThrow(/no field named "nope"/);
+    await expect(call('change_field', { indexId: id, field: 'price', path: 'metadata.color' })).rejects.toThrow(/already reads/);
+    await expect(call('change_field', { indexId: id, field: 'price' })).rejects.toThrow(/Nothing to change/);
+  });
+
+  it('says the rebuild is due, with the change kept, when another rebuild is running', async () => {
+    const { id } = await makeIndex();
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    await testDb.db.update(searchIndex).set({ status: 'indexing', lastJob: { kind: 'reindex', status: 'running', startedAt: new Date().toISOString() } }).where(eq(searchIndex.id, id));
+    clearFeatureSwitchCache();
+    const { clearIndexCacheById } = await import('@/features/search-index/search-index.cache');
+    await clearIndexCacheById(id);
+    const out = await call('change_field', { indexId: id, field: 'price', filter: false });
+    expect(out.data.reindex).toBe('due');
+    expect(out.data.after).toMatchObject({ filter: false });
+  });
+});
+
+describe('who may do what', () => {
+  it('lets a Viewer suggest and check but create, load and change nothing', async () => {
+    const { id } = await makeIndex();
+    await expect(call('suggest_fields', { sample: SAMPLE }, viewer)).resolves.toBeDefined();
+    await expect(call('check_index', { indexId: id }, viewer)).resolves.toBeDefined();
+    const before = await testDb.db.select().from(searchIndex);
+    await expect(call('create_index', { name: 'Viewer made', fields: [{ name: 'a', path: 'a', type: 'keyword' }] }, viewer)).rejects.toBeInstanceOf(AccessDeniedError);
+    await expect(call('load_documents', { indexId: id, documents: SAMPLE }, viewer)).rejects.toBeInstanceOf(AccessDeniedError);
+    await expect(call('change_field', { indexId: id, field: 'price', filter: true }, viewer)).rejects.toBeInstanceOf(AccessDeniedError);
+    expect(await testDb.db.select().from(searchIndex)).toHaveLength(before.length);
+  });
+
+  it('needs the edit permission of the index as well as the documents one to change a field', async () => {
+    const { id } = await makeIndex();
+    await expect(call('change_field', { indexId: id, field: 'price', filter: true }, role(['documents:edit']))).rejects.toBeInstanceOf(AccessDeniedError);
+    await expect(call('create_index', { name: 'No docs', fields: [{ name: 'a', path: 'a', type: 'keyword' }] }, role(['documents:edit']))).rejects.toBeInstanceOf(AccessDeniedError);
+  });
+
+  it('refuses the built-in help\'s index to an Editor and allows an Admin', async () => {
+    const { id } = await makeIndex();
+    await testDb.db.update(searchIndex).set({ isBuiltIn: true }).where(eq(searchIndex.id, id));
+    await expect(call('load_documents', { indexId: id, documents: SAMPLE }, editor)).rejects.toBeInstanceOf(AccessDeniedError);
+    await expect(call('change_field', { indexId: id, field: 'price', filter: true }, editor)).rejects.toBeInstanceOf(AccessDeniedError);
+    await expect(call('load_documents', { indexId: id, documents: SAMPLE }, admin)).resolves.toBeDefined();
+  });
+
+  it('works for an Editor on an ordinary index, tagged or not', async () => {
+    const { id } = await makeIndex();
+    await expect(call('load_documents', { indexId: id, documents: SAMPLE }, editor)).resolves.toBeDefined();
+  });
+
+  it('says "turned off" for every tool when Managed indexes is off', async () => {
+    const { id } = await makeIndex();
+    await setFeatureSwitches({ 'managed-indexes': false });
+    clearFeatureSwitchCache();
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['suggest_fields', { sample: SAMPLE }],
+      ['create_index', { name: 'Off', fields: [{ name: 'a', path: 'a', type: 'keyword' }] }],
+      ['load_documents', { indexId: id, documents: SAMPLE }],
+      ['check_index', { indexId: id }],
+      ['change_field', { indexId: id, field: 'price', filter: true }],
+    ];
+    for (const [name, args] of calls) {
+      await expect(call(name, args)).rejects.toThrow('Managed indexes are turned off. An admin can turn them on in Settings → Features.');
+    }
+  });
+
+  it('answers an unknown index in plain words, and a name that is taken or unusable', async () => {
+    await expect(call('check_index', { indexId: '00000000-0000-4000-8000-00000000ffff' })).rejects.toBeInstanceOf(ToolRefusal);
+    const { name } = await makeIndex();
+    await expect(call('create_index', { name, fields: [{ name: 'a', path: 'a', type: 'keyword' }] })).rejects.toThrow(/already exists/);
+    await expect(call('create_index', { name: '!!', fields: [{ name: 'a', path: 'a', type: 'keyword' }] })).rejects.toThrow(/no letters or digits/);
+  });
+
+  it('refuses fields that cannot be made before creating anything', async () => {
+    const before = (await testDb.db.select().from(searchIndex)).length;
+    await expect(call('create_index', { name: nextName(), fields: [{ name: 'language', path: 'l', type: 'keyword' }] })).rejects.toThrow(/keeps for itself/);
+    await expect(call('create_index', { name: nextName(), fields: [{ name: 'a', path: 'p', type: 'keyword' }, { name: 'a', path: 'q', type: 'keyword' }] })).rejects.toThrow(/more than one field/);
+    await expect(call('create_index', { name: nextName(), idPath: 'p', fields: [{ name: 'a', path: 'p', type: 'keyword' }] })).rejects.toThrow(/id of each document/);
+    expect((await testDb.db.select().from(searchIndex)).length).toBe(before);
+  });
+});
+
+describe('the demo tag', () => {
+  it('records the person, the app and the connection, once per index', async () => {
+    const { id } = await makeIndex();
+    const [row] = await testDb.db.select().from(demoItems).where(eq(demoItems.itemId, id));
+    expect(row).toMatchObject({ kind: 'search-index', userId: USER, clientId: 'app-1', grantId: 'g1' });
+    expect(row.demoName).toMatch(/^Shop \d+$/);
+    const labelled = await call('create_index', { name: nextName(), demo: 'Spring launch', fields: [{ name: 'a', path: 'a', type: 'keyword' }] });
+    expect((await demoInfo('search-index', [labelled.data.indexId as string])).get(labelled.data.indexId as string)?.demoName).toBe('Spring launch');
+  });
+
+  it('survives a failure while the fields are made: the index stays and is tagged', async () => {
+    fieldFailure.on = true;
+    const name = nextName();
+    await expect(call('create_index', { name, fields: [{ name: 'a', path: 'a', type: 'keyword' }] })).rejects.toThrow('fields broke');
+    const [index] = await testDb.db.select().from(searchIndex).where(eq(searchIndex.displayName, name));
+    expect(index).toBeDefined();
+    expect((await demoInfo('search-index', [index.id])).has(index.id)).toBe(true);
+  });
+});
+
+describe('the change record', () => {
+  const CANARY = 'canary-7f3a-document-words';
+  const server = { registerTool: (name: string, _config: unknown, handler: (a: Record<string, unknown>) => Promise<unknown>) => { handlers.set(name, handler); } };
+  const handlers = new Map<string, (a: Record<string, unknown>) => Promise<unknown>>();
+  const connection = (access: UserAccess): McpConnection => ({ access, clientId: 'app-1', grantId: 'g1' });
+  const mcp = async (access: UserAccess, name: string, args: Record<string, unknown>) => {
+    handlers.clear();
+    registerSetupTool(server as never, connection(access), tool(name) as never);
+    return (await handlers.get(name)!(args)) as { isError?: boolean; content: Array<{ text: string }> };
+  };
+
+  it('has one row per write with counts and names, and never a document\'s words, a file name or engine text', async () => {
+    await testDb.db.delete(aiAppActivity);
+    const name = nextName();
+    const created = await mcp(admin, 'create_index', { name, fields: [{ name: 'title', path: 'title', type: 'keyword' }, { name: 'bad', path: 'bad', type: 'number' }] });
+    const id = JSON.parse(created.content[0].text).indexId as string;
+    // The second document's number is not a number: it fails, with the canary in the engine's reason
+    await mcp(admin, 'load_documents', { indexId: id, sourceName: `${CANARY}.json`, documents: [{ title: CANARY, bad: 1 }, { title: 'x', bad: CANARY }] });
+    await mcp(admin, 'change_field', { indexId: id, field: 'title', filter: false });
+    await mcp(viewer, 'load_documents', { indexId: id, documents: [{ title: CANARY }] });
+
+    const rows = await testDb.db.select().from(aiAppActivity).orderBy(aiAppActivity.createdAt);
+    expect(rows.map((r) => [r.tool, r.outcome])).toEqual([['create_index', 'done'], ['load_documents', 'done'], ['change_field', 'done'], ['load_documents', 'refused']]);
+    expect(rows[0].summary).toBe(`Created index "${name}" with 2 fields`);
+    expect(rows[1].summary).toMatch(/^Loaded \d of 2 documents into "Shop \d+"/);
+    expect(rows[2].summary).toMatch(/^Changed field "title" \(filter\) on /);
+    expect(rows[0]).toMatchObject({ userId: USER, clientId: 'app-1', grantId: 'g1', target: { type: 'search-index', id } });
+    expect(JSON.stringify(rows)).not.toContain(CANARY);
+  });
+
+  it('records a refusal as refused with a generic line, and the same index twice a minute once', async () => {
+    await testDb.db.delete(aiAppActivity);
+    await setFeatureSwitches({ 'managed-indexes': false });
+    clearFeatureSwitchCache();
+    const res = await mcp(admin, 'create_index', { name: 'Off', fields: [{ name: 'a', path: 'a', type: 'keyword' }] });
+    expect(res.content[0].text).toContain('turned off');
+    await mcp(admin, 'create_index', { name: 'Off', fields: [{ name: 'a', path: 'a', type: 'keyword' }] });
+    const rows = await testDb.db.select().from(aiAppActivity);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ outcome: 'refused', summary: 'Refused: create index' });
+  });
+});

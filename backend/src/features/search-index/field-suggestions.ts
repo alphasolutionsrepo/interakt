@@ -1,0 +1,197 @@
+// src/features/search-index/field-suggestions.ts
+
+/**
+ * Guessing an index's fields from sample documents, in one place: the type of a value, a display
+ * name, a safe field name for a path, and the suggested fields with the rule behind each choice.
+ * Pure (no database, no server-only), so the admin screens, the field service and the AI app
+ * tools all guess the same way.
+ */
+
+/** Field names the system keeps for itself: a field made from a data file never takes one */
+export const SYSTEM_FIELD_NAMES = ['uniqueId', 'additionalData', 'customFields', 'language', 'createdAt', 'updatedAt'] as const;
+
+/**
+ * Whether a newly created field of this type should default to searchable.
+ *
+ * Deliberately narrower than isFullTextSearchableFieldType. That list is what
+ * the engine *can* full-text search (it also admits url, email, image_url and
+ * array, which are strings in the index); this is what is *sensible* to search
+ * by default. A URL or image path matched against every query adds noise, so a
+ * user opts those in explicitly. Defaulting a numeric, date or boolean field to
+ * searchable used to produce queries the search engine rejects outright.
+ */
+export function defaultIsSearchableForType(fieldType: string): boolean {
+  return ['text', 'keyword'].includes(fieldType);
+}
+
+/** Infer a field type from a JSON value */
+export function inferFieldType(value: unknown): string {
+  if (value === null || value === undefined) return 'keyword';
+  if (typeof value === 'boolean') return 'boolean';
+  if (typeof value === 'number') return 'number';
+  if (typeof value === 'string') {
+    if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) return 'datetime';
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return 'date';
+    if (/^https?:\/\//.test(value)) {
+      if (/\.(jpg|jpeg|png|gif|webp|svg|bmp|ico)(\?|$)/i.test(value)) return 'image_url';
+      return 'url';
+    }
+    if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return 'email';
+    // Short strings are keywords, long strings are text
+    return value.length > 100 ? 'text' : 'keyword';
+  }
+  if (Array.isArray(value)) {
+    // Arrays of objects are stored as json, arrays of plain values as a keyword array
+    if (value.length > 0 && typeof value[0] === 'object' && value[0] !== null) return 'json';
+    return 'array';
+  }
+  if (typeof value === 'object') return 'json';
+  return 'keyword';
+}
+
+/** A display name from a field name or path: "product_name" becomes "Product Name", "metadata.sku" "Sku" */
+export function displayNameOf(fieldName: string): string {
+  const last = fieldName.includes('.') ? fieldName.split('.').pop()! : fieldName;
+  return last
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+const SAFE_NAME = /^[a-z][a-z0-9_]*$/;
+
+/**
+ * A field name that is safe on every engine for a path: lowercase letters, digits and
+ * underscores, starting with a letter ("metadata.sku" becomes "metadata_sku", "Price (USD)"
+ * "price_usd"). A dot would make an object mapping on Elasticsearch and is refused on Azure.
+ * Never a system field name and never one in `taken` (de-duplicated with a number).
+ */
+export function safeFieldName(path: string, taken: ReadonlySet<string> = new Set()): string {
+  const system = new Set<string>(SYSTEM_FIELD_NAMES.map((n) => n.toLowerCase()));
+  let base = path
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!base) base = 'field';
+  if (!/^[a-z]/.test(base)) base = `f_${base}`;
+  base = base.slice(0, 60);
+  const free = (name: string) => SAFE_NAME.test(name) && !system.has(name.toLowerCase()) && !taken.has(name);
+  if (free(base)) return base;
+  for (let n = 2; ; n++) {
+    const next = `${base}_${n}`;
+    if (free(next)) return next;
+  }
+}
+
+export type SamplePath = { path: string; values: unknown[] };
+
+/**
+ * Every path in the sample documents with the values found there. Objects are walked into up to
+ * `maxDepth` levels (the path is dotted); deeper objects, and arrays, are one path.
+ */
+export function walkSample(docs: readonly Record<string, unknown>[], maxDepth = 2): SamplePath[] {
+  const found = new Map<string, unknown[]>();
+  const visit = (obj: Record<string, unknown>, prefix: string, depth: number) => {
+    for (const [key, value] of Object.entries(obj)) {
+      const path = prefix ? `${prefix}.${key}` : key;
+      if (value !== null && typeof value === 'object' && !Array.isArray(value) && depth < maxDepth) {
+        visit(value as Record<string, unknown>, path, depth + 1);
+        continue;
+      }
+      const values = found.get(path) ?? [];
+      values.push(value);
+      found.set(path, values);
+    }
+  };
+  for (const doc of docs) visit(doc, '', 0);
+  return [...found].map(([path, values]) => ({ path, values }));
+}
+
+export type SuggestedField = {
+  name: string;
+  path: string;
+  type: string;
+  searchable: boolean;
+  filter: boolean;
+  shown: boolean;
+  /** Why each choice was made, in plain words */
+  reasons: string[];
+};
+
+export type FieldSuggestions = {
+  fields: SuggestedField[];
+  /** A path that looks like each document's own id, when one does */
+  idPath?: string;
+  /** Paths left out, with why */
+  skipped: Array<{ path: string; why: string }>;
+};
+
+const MAX_FILTER_CHOICES = 12;
+const ID_PATHS = ['id', '_id', 'uuid', 'sku', 'productid', 'product_id', 'key', 'slug'];
+
+/** The type of a path across the sample: the most common guess among its values */
+function typeOfValues(values: unknown[]): string {
+  const present = values.filter((v) => v !== null && v !== undefined);
+  if (present.length === 0) return 'keyword';
+  const counts = new Map<string, number>();
+  for (const v of present) {
+    const t = inferFieldType(v);
+    counts.set(t, (counts.get(t) ?? 0) + 1);
+  }
+  // Text beats keyword when any value is long: one long description makes the field text
+  if (counts.has('text')) return 'text';
+  return [...counts].sort((a, b) => b[1] - a[1])[0][0];
+}
+
+export function suggestFields(docs: readonly Record<string, unknown>[], maxDepth = 2): FieldSuggestions {
+  const taken = new Set<string>();
+  const fields: SuggestedField[] = [];
+  const skipped: FieldSuggestions['skipped'] = [];
+  const paths = walkSample(docs, maxDepth);
+
+  for (const { path, values } of paths) {
+    const present = values.filter((v) => v !== null && v !== undefined);
+    if (present.length === 0) {
+      skipped.push({ path, why: 'empty in every sample document, so its type cannot be guessed' });
+      continue;
+    }
+    const type = typeOfValues(values);
+    const reasons: string[] = [`type ${type}: guessed from the sample values`];
+    const name = safeFieldName(path, taken);
+    taken.add(name);
+    if (name !== path) reasons.push(`named "${name}" because "${path}" is not a safe field name; the value is still read from "${path}"`);
+
+    const searchable = defaultIsSearchableForType(type);
+    reasons.push(searchable ? 'searchable: text and keyword fields are searched by default' : `not searchable: ${type} fields are not searched by default`);
+
+    let filter = ['keyword', 'number', 'boolean'].includes(type);
+    if (filter) {
+      reasons.push(`filter: ${type} fields can be used as filters`);
+    } else if (type === 'array' && docs.length > 1) {
+      const distinct = new Set(present.flatMap((v) => (Array.isArray(v) ? v.map(String) : [String(v)])));
+      if (distinct.size <= MAX_FILTER_CHOICES) {
+        filter = true;
+        reasons.push(`filter: only ${distinct.size} different values across the sample, so it works as a filter`);
+      }
+    }
+    if (type === 'keyword' && docs.length > 1) {
+      const distinct = new Set(present.map(String));
+      if (distinct.size > MAX_FILTER_CHOICES && distinct.size === present.length) {
+        filter = false;
+        reasons.push('not a filter: every value is different, so it identifies a document more than it groups them');
+      }
+    }
+    if (type === 'url' || type === 'image_url') reasons.push('shown with each result, not searched: a link or picture address adds noise to a search');
+
+    fields.push({ name, path, type, searchable, filter, shown: true, reasons });
+  }
+
+  const allPaths = paths.map((p) => p.path);
+  const idPath = ID_PATHS.map((c) => allPaths.find((p) => p.toLowerCase() === c)).find((p): p is string => {
+    if (!p) return false;
+    const values = paths.find((x) => x.path === p)!.values.filter((v) => v !== null && v !== undefined);
+    return values.length === docs.length && new Set(values.map(String)).size === values.length;
+  });
+  return { fields, ...(idPath && { idPath }), skipped };
+}
