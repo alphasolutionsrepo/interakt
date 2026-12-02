@@ -49,11 +49,15 @@ export const TTL_SECONDS = {
 
 /**
  * The AI apps allowed to sign in without registering: client id (a client metadata document
- * URL) -> the name shown for it. Add the claude.ai and ChatGPT ids here once they are confirmed;
- * nothing else is ever fetched or accepted as a metadata-document client.
+ * URL) -> the name shown for it. Each document is served by the app's own domain and names the
+ * only callbacks a code may go to (claude.ai: its auth_callback; Claude Code: loopback), so the
+ * app is who it says it is. Add ChatGPT's id here once it is published; nothing else is ever
+ * fetched or accepted as a metadata-document client.
  */
 export const ALLOWED_METADATA_CLIENTS: Readonly<Record<string, string>> = {
   'https://claude.ai/oauth/claude-code-client-metadata': 'Claude Code',
+  // claude.ai's default ("Use Claude's published identity"), checked 2 Dec 2026
+  'https://claude.ai/oauth/mcp-oauth-client-metadata': 'Claude',
 };
 export const ALLOWED_METADATA_CLIENT_IDS: ReadonlySet<string> = new Set(Object.keys(ALLOWED_METADATA_CLIENTS));
 

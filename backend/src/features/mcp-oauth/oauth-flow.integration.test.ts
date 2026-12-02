@@ -1448,6 +1448,27 @@ describe('an app on the allow-list (client metadata document), such as Claude Co
     return vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => (String(input) === CIMD ? Response.json(doc as object) : real(input, init)));
   }
 
+  it("signs in claude.ai by its published identity: its own callback, consent as Claude (verified), token, overview", async () => {
+    const CLAUDE_AI = 'https://claude.ai/oauth/mcp-oauth-client-metadata';
+    const callback = 'https://claude.ai/api/mcp/auth_callback';
+    // What claude.ai serves at that address (fetched 2 Dec 2026)
+    const doc = { client_id: CLAUDE_AI, client_name: 'Claude', client_uri: 'https://claude.ai', redirect_uris: [callback],
+      grant_types: ['authorization_code', 'refresh_token', 'urn:ietf:params:oauth:grant-type:jwt-bearer'], response_types: ['code'], token_endpoint_auth_method: 'none' };
+    const real = globalThis.fetch;
+    const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => (String(input) === CLAUDE_AI ? Response.json(doc) : real(input, init)));
+    const person = await makeUser(ADMIN_ROLE_ID);
+    as(person);
+    const done = await authorize(new Browser(), { clientId: CLAUDE_AI, redirectUri: callback });
+    expect(done.consent).toMatchObject({ kind: 'consent', view: { appName: 'Claude', verified: true, destination: null } });
+    expect(done.location.href.startsWith(callback)).toBe(true);
+    const tokens = await token({ grant_type: 'authorization_code', code: done.location.searchParams.get('code')!, redirect_uri: callback, code_verifier: done.verifier, client_id: CLAUDE_AI, resource: MCP });
+    expect(tokens.status).toBe(200);
+    const overview = await mcp(tokens.body.access_token, 'tools/call', { name: 'overview', arguments: {} });
+    expect(overview.json?.result?.structuredContent).toMatchObject({ you: { userId: person.id } });
+    expect(fetched).toHaveBeenCalledWith(CLAUDE_AI, expect.anything());
+    expect(await listConnections({ userId: person.id })).toMatchObject([{ appName: 'Claude', verified: true }]);
+  });
+
   it('signs in through the real routes with a loopback callback on a random port: consent (verified), token, and the overview works', async () => {
     const fetched = serve(document());
     const redirectUri = `http://localhost:${20000 + Math.floor(Math.random() * 30000)}/callback`;
