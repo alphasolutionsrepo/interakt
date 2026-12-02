@@ -196,7 +196,9 @@ export async function buildSearchConditions(
   } else if (sourceFilter !== 'all') {
     conditions.push(eq(searchEvents.source, sourceFilter));
   }
-  return { searchEvents, conditions };
+  // The same conditions for the time before the range, to ask whether storing began before it
+  const beforeRange = [lt(searchEvents.timestamp, range.from), ...conditions.slice(2)];
+  return { searchEvents, conditions, beforeRange };
 }
 
 /**
@@ -303,10 +305,7 @@ export async function getOverviewMetrics(
     const counted = countedSearch(searchEvents);
     const searchMetrics = await analyticsDB
       .select({
-        total: count(sql`CASE WHEN ${counted} THEN 1 END`),
-        ran: count(sql`CASE WHEN ${searchEvents.success} AND ${counted} THEN 1 END`),
-        zeroResults: count(sql`CASE WHEN ${searchEvents.isZeroResult} = true AND ${counted} THEN 1 END`),
-        avgDuration: sql<number | null>`AVG(CASE WHEN ${counted} THEN ${searchEvents.durationMs} END)`,
+        ...storedSearchColumns(searchEvents, counted),
         userSearches: count(sql`CASE WHEN ${searchEvents.triggerType} = 'user' AND ${counted} THEN 1 END`),
         aiToolSearches: count(sql`CASE WHEN ${searchEvents.triggerType} = 'ai_tool' AND ${counted} THEN 1 END`),
         lookups: count(sql`CASE WHEN NOT ${counted} THEN 1 END`),
@@ -359,45 +358,9 @@ export async function getOverviewMetrics(
 
     const metrics = searchMetrics[0];
     const uniqueQueries = uniqueQueriesResult[0]?.uniqueQueries ?? 0;
-    let totalSearches = Number(metrics?.total ?? 0);
-    let ranSearches = Number(metrics?.ran ?? 0);
-    let zeroResults = Number(metrics?.zeroResults ?? 0);
-    let avgSearchDurationMs = Number(metrics?.avgDuration ?? 0);
-    let searchesFromToolCalls = false;
-
-    // Searches an experience made before its searches were stored (file-store searches weren't,
-    // before) are counted from its Search tool calls: those traced before its first stored search,
-    // of any source. Calls after it are stored, so nothing is counted twice. Only Search tool
-    // calls count, by the same rule as stored searches.
-    const firstStored = experienceId ? await firstStoredSearchAt(range, experienceId) : null;
-    if (experienceId && (!firstStored || firstStored > range.from)) {
-      const { otelSpans } = await import('@/db/analytics-schema');
-      const toolSpanRows = await analyticsDB
-        .select({
-          total: count(),
-          ran: sql<number>`COUNT(CASE WHEN ${toolCallRan(otelSpans)} THEN 1 END)::int`,
-          zeroResults: sql<number>`COUNT(CASE WHEN (${otelSpans.attributes}->>'alpha.v2.step.result_count')::int = 0 THEN 1 END)::int`,
-          avgDuration: sql<number>`COALESCE(AVG((${otelSpans.attributes}->>'alpha.v2.action_step.duration_ms')::int), 0)`,
-        })
-        .from(otelSpans)
-        .where(and(
-          eq(otelSpans.experienceId, experienceId),
-          eq(otelSpans.operationName, 'pipeline.v2.action.tool_execution'),
-          gte(otelSpans.startTime, range.from),
-          firstStored ? lt(otelSpans.startTime, firstStored) : lte(otelSpans.startTime, range.to),
-          notTestTraffic(otelSpans),
-          searchToolCall(otelSpans),
-        ));
-      const otelSearch = toolSpanRows[0];
-      const fromCalls = Number(otelSearch?.total ?? 0);
-      if (fromCalls > 0) {
-        avgSearchDurationMs = (avgSearchDurationMs * totalSearches + Number(otelSearch.avgDuration) * fromCalls) / (totalSearches + fromCalls);
-        totalSearches += fromCalls;
-        ranSearches += Number(otelSearch.ran);
-        zeroResults += Number(otelSearch.zeroResults);
-        searchesFromToolCalls = true;
-      }
-    }
+    const stored = toSearchCounts(metrics);
+    const searches = experienceId ? await withToolCallSearches(range, experienceId, stored) : stored;
+    const { total: totalSearches, ran: ranSearches, zeroResults, avgDurationMs: avgSearchDurationMs, fromToolCalls: searchesFromToolCalls } = searches;
 
     return {
       totalSearches,
@@ -463,16 +426,161 @@ export function toolCallRan(otelSpans: typeof import('@/db/analytics-schema').ot
   return sql`COALESCE(${otelSpans.attributes}->>'alpha.v2.step.tool_success', 'true') <> 'false'`;
 }
 
-/** When an experience's first counted search was stored, of any source, up to the range's end. */
-async function firstStoredSearchAt(range: DateRange, experienceId: string): Promise<Date | null> {
-  const { analyticsDB } = await import('@/db/index');
-  if (!analyticsDB) return null;
-  const { searchEvents, conditions } = await buildSearchConditions({ from: new Date(0), to: range.to }, experienceId, 'all');
-  const [row] = await analyticsDB
-    .select({ first: sql<string | null>`MIN(${searchEvents.timestamp})` })
+/** Tool calls that ran and found nothing: the zero-result count, over the calls that ran. */
+export function toolCallFoundNothing(otelSpans: typeof import('@/db/analytics-schema').otelSpans): SQL {
+  return sql`(${toolCallRan(otelSpans)} AND (${otelSpans.attributes}->>'alpha.v2.step.result_count')::int = 0)`;
+}
+
+/** An experience's searches as every report counts them. */
+export interface SearchCounts {
+  total: number;
+  /** Searches that ran: a failed search found nothing because it didn't run */
+  ran: number;
+  zeroResults: number;
+  avgDurationMs: number;
+  /** Counted from the experience's Search tool calls, as it had no stored search in the range */
+  fromToolCalls: boolean;
+  /** When the first stored live search in the range was recorded; null when there is none */
+  firstStoredAt: Date | null;
+}
+
+/** The stored-search counts the overview and the experience comparison both select. */
+export function storedSearchColumns(searchEvents: typeof import('@/db/analytics-schema').searchEvents, counted: SQL) {
+  return {
+    total: count(sql`CASE WHEN ${counted} THEN 1 END`),
+    ran: count(sql`CASE WHEN ${searchEvents.success} AND ${counted} THEN 1 END`),
+    zeroResults: count(sql`CASE WHEN ${searchEvents.isZeroResult} = true AND ${counted} THEN 1 END`),
+    avgDuration: sql<number | null>`AVG(CASE WHEN ${counted} THEN ${searchEvents.durationMs} END)`,
+    // The first stored live search in the range: tool calls before it were never stored
+    firstStoredAt: sql<Date | null>`MIN(CASE WHEN ${counted} THEN ${searchEvents.timestamp} END)`.mapWith(searchEvents.timestamp),
+  };
+}
+
+function toSearchCounts(
+  row: { total?: unknown; ran?: unknown; zeroResults?: unknown; avgDuration?: unknown; firstStoredAt?: unknown } | undefined,
+): SearchCounts {
+  return {
+    total: Number(row?.total ?? 0),
+    ran: Number(row?.ran ?? 0),
+    zeroResults: Number(row?.zeroResults ?? 0),
+    avgDurationMs: Number(row?.avgDuration ?? 0),
+    fromToolCalls: false,
+    firstStoredAt: row?.firstStoredAt instanceof Date ? row.firstStoredAt : null,
+  };
+}
+
+type AnalyticsDb = NonNullable<typeof import('@/db/index')['analyticsDB']>;
+type Schema = typeof import('@/db/analytics-schema');
+
+/** Stored live searches matching the conditions (lookups aren't searches). */
+async function countStoredSearches(db: AnalyticsDb, searchEvents: Schema['searchEvents'], conditions: SQL[]): Promise<SearchCounts> {
+  const [row] = await db
+    .select(storedSearchColumns(searchEvents, countedSearch(searchEvents)))
     .from(searchEvents)
-    .where(and(...conditions, countedSearch(searchEvents)));
-  return row?.first ? new Date(row.first) : null;
+    .where(and(...conditions));
+  return toSearchCounts(row);
+}
+
+/**
+ * The one rule for an experience's searches. Searches of an assistant (file stores, external
+ * sources) were traced as Search tool calls before they were stored, so a range can hold both:
+ * stored searches count from the stored rows, and Search tool calls that ended before the first
+ * stored live search in the range are added. The call that produced the first stored search
+ * isn't one of them: the search is recorded inside its tool call, so that call ends after the
+ * row's timestamp, and a call that ended before it can't have produced a stored row. When
+ * storing began before the range (a counted stored live search exists earlier), only stored
+ * searches count: a call without a stored row then is one that stored nothing, as later ones
+ * would be. A range with no stored live search counts every Search tool call. Test chats' stored searches don't
+ * count here, so testing an assistant doesn't hide its visitors' searches.
+ */
+export async function withToolCallSearches(range: DateRange, experienceId: string, stored: SearchCounts): Promise<SearchCounts> {
+  const { analyticsDB } = await import('@/db/index');
+  if (!analyticsDB) return stored;
+  const { otelSpans } = await import('@/db/analytics-schema');
+  // Only needed when something is stored in the range (the overview has built these already)
+  const { searchEvents, beforeRange } = stored.total > 0 ? await buildSearchConditions(range, experienceId) : { searchEvents: undefined, beforeRange: [] };
+  return applyToolCallRule(analyticsDB, otelSpans, range, experienceId, stored, searchEvents && { searchEvents, beforeRange });
+}
+
+/**
+ * withToolCallSearches with the database passed in. Code that runs it for several experiences at
+ * once passes them: concurrent dynamic imports of a module that tests mock can load the real one.
+ * The calls counted start in the range, and end before the first stored live search in the range
+ * when there is one (the search is recorded before its own call ends, so the call that produced
+ * it is left out), and only when storing didn't begin before the range (`before`: the stored-search
+ * conditions for the time before it). Counts add up; the average time is weighted by each part's count. It is
+ * counted from tool calls ("fromToolCalls") only when nothing in the range is stored.
+ */
+async function applyToolCallRule(
+  db: AnalyticsDb,
+  otelSpans: Schema['otelSpans'],
+  range: DateRange,
+  experienceId: string,
+  stored: SearchCounts,
+  before?: { searchEvents: Schema['searchEvents']; beforeRange: SQL[] },
+): Promise<SearchCounts> {
+  if (stored.total > 0 && before) {
+    const [earlier] = await db
+      .select({ one: sql<number>`1` })
+      .from(before.searchEvents)
+      .where(and(...before.beforeRange, countedSearch(before.searchEvents)))
+      .limit(1);
+    if (earlier) return stored;
+  }
+  const [calls] = await db
+    .select({
+      total: count(),
+      ran: sql<number>`COUNT(CASE WHEN ${toolCallRan(otelSpans)} THEN 1 END)::int`,
+      zeroResults: sql<number>`COUNT(CASE WHEN ${toolCallFoundNothing(otelSpans)} THEN 1 END)::int`,
+      avgDuration: sql<number>`COALESCE(AVG((${otelSpans.attributes}->>'alpha.v2.action_step.duration_ms')::int), 0)`,
+    })
+    .from(otelSpans)
+    .where(and(
+      eq(otelSpans.experienceId, experienceId),
+      eq(otelSpans.operationName, 'pipeline.v2.action.tool_execution'),
+      gte(otelSpans.startTime, range.from),
+      lte(otelSpans.startTime, range.to),
+      stored.firstStoredAt ? lt(otelSpans.endTime, stored.firstStoredAt) : undefined,
+      notTestTraffic(otelSpans),
+      searchToolCall(otelSpans),
+    ));
+  const fromCalls = toSearchCounts(calls);
+  if (fromCalls.total === 0) return stored;
+  if (stored.total === 0) return { ...fromCalls, fromToolCalls: true };
+  const total = stored.total + fromCalls.total;
+  return {
+    total,
+    ran: stored.ran + fromCalls.ran,
+    zeroResults: stored.zeroResults + fromCalls.zeroResults,
+    avgDurationMs: (stored.avgDurationMs * stored.total + fromCalls.avgDurationMs * fromCalls.total) / total,
+    fromToolCalls: false,
+    firstStoredAt: stored.firstStoredAt,
+  };
+}
+
+/**
+ * Several experiences' searches, each by the overview's rule, for a table that must agree with it.
+ * Stored searches only, or with Search tool calls when an experience has none stored (assistants).
+ * Conditions are built one at a time (each may look up the experience's indexes in the main DB,
+ * cached), then the counts run in parallel.
+ */
+export async function experiencesSearchCounts(
+  range: DateRange,
+  experienceIds: Iterable<string>,
+  { toolCalls }: { toolCalls: boolean },
+): Promise<Map<string, SearchCounts>> {
+  const { analyticsDB } = await import('@/db/index');
+  if (!analyticsDB) return new Map();
+  const { otelSpans } = await import('@/db/analytics-schema');
+  const prepared: Array<{ experienceId: string } & Awaited<ReturnType<typeof buildSearchConditions>>> = [];
+  for (const experienceId of experienceIds) {
+    prepared.push({ experienceId, ...(await buildSearchConditions(range, experienceId)) });
+  }
+  const counted = await Promise.all(prepared.map(async ({ experienceId, searchEvents, conditions, beforeRange }) => {
+    const stored = await countStoredSearches(analyticsDB, searchEvents, conditions);
+    return [experienceId, toolCalls ? await applyToolCallRule(analyticsDB, otelSpans, range, experienceId, stored, { searchEvents, beforeRange }) : stored] as const;
+  }));
+  return new Map(counted);
 }
 
 function getEmptyOverviewMetrics(): OverviewMetrics {

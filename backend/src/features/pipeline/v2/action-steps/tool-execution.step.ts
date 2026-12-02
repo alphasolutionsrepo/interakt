@@ -14,6 +14,16 @@ import type { ActionStep, ActionStepContext, ActionStepDeps, ActionStepResult } 
 
 const logger = createLogger('v2:step:tool-execution');
 
+type SpanAttributes = Record<string, string | number | boolean>;
+
+/** Which tool the call was for: reports count a tool call as a search only when it ran a Search tool. */
+function toolKind(ctx: ActionStepContext): SpanAttributes {
+  return {
+    [ATTR.V2_STEP_TOOL_EXECUTOR]: ctx.toolDef.executorType,
+    ...(ctx.toolDef.operation ? { [ATTR.V2_STEP_TOOL_OPERATION]: ctx.toolDef.operation } : {}),
+  };
+}
+
 export class ToolExecutionStep implements ActionStep {
   readonly id = 'tool_execution' as const;
   readonly name = 'Tool execution';
@@ -29,6 +39,7 @@ export class ToolExecutionStep implements ActionStep {
         summary: 'No parameters available for tool execution',
         durationMs: Date.now() - start,
         skipRemaining: true,
+        spanAttributes: { ...toolKind(ctx), 'alpha.v2.step.tool_success': false },
       };
     }
 
@@ -44,13 +55,11 @@ export class ToolExecutionStep implements ActionStep {
       });
 
       // Surface execution details on span
-      const spanAttributes: Record<string, string | number | boolean> = {
+      const spanAttributes: SpanAttributes = {
         'alpha.v2.step.input_params': JSON.stringify(params),
         'alpha.v2.step.result_count': toolResult.resultCount ?? -1,
         'alpha.v2.step.tool_success': toolResult.success,
-        // Reports count a tool call as a search only when it ran a Search tool
-        [ATTR.V2_STEP_TOOL_EXECUTOR]: ctx.toolDef.executorType,
-        ...(ctx.toolDef.operation ? { [ATTR.V2_STEP_TOOL_OPERATION]: ctx.toolDef.operation } : {}),
+        ...toolKind(ctx),
       };
       if (toolResult.error) {
         spanAttributes['alpha.v2.step.error'] = toolResult.error;
@@ -84,6 +93,13 @@ export class ToolExecutionStep implements ActionStep {
         },
         summary: `Tool execution error: ${err.message}`,
         durationMs,
+        spanAttributes: {
+          'alpha.v2.step.input_params': JSON.stringify(params),
+          'alpha.v2.step.result_count': -1,
+          'alpha.v2.step.tool_success': false,
+          'alpha.v2.step.error': err.message,
+          ...toolKind(ctx),
+        },
       };
     }
   }
