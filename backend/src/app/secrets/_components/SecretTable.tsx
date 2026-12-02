@@ -75,7 +75,7 @@ export function SecretTable({ secrets, onEdit, onDelete }: SecretTableProps) {
                   {`{{secret:${secret.name}}}`}
                 </p>
                 {secret.usableForDemos && (
-                  <Badge variant="secondary" className="mt-1 rounded-lg text-[11px]" title="People with the Demo builder role can attach this key to a data source. They never see the value.">
+                  <Badge variant="secondary" className="mt-1 rounded-lg text-[11px]" title="People with the Demo builder role can attach this key to a data source with any address they enter. They never see the key in Interakt, so mark only keys meant for demos.">
                     Demo use
                   </Badge>
                 )}

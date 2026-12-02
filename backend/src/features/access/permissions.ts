@@ -65,7 +65,7 @@ export const PERMISSION_GROUPS = [
       { id: 'settings:manage', label: 'Change settings and system defaults, clear caches' },
       { id: 'jobs:run', label: 'Run, cancel and schedule background jobs' },
       { id: 'secrets:manage', label: 'Manage secrets and ingestion keys' },
-      { id: 'secrets:use', label: 'Use stored keys marked for demos in data sources (never sees the value)' },
+      { id: 'secrets:use', label: 'Use keys marked for demos in data sources, with any address they enter (the key is never shown in Interakt)' },
       { id: 'users:manage', label: 'Manage users and give them roles within your own' },
       { id: 'setup:run', label: 'Run the demo and docs setup' },
     ],
