@@ -57,15 +57,16 @@ export async function isPaired(grantId: string): Promise<boolean> {
 
 /** The connection's live code (made if there is none: reused while valid) and how long it still works, in whole seconds */
 export async function currentCode(grantId: string): Promise<{ code: string; secondsLeft: number }> {
-  const adapter = new PostgresOAuthAdapter(PAIRING_CODE);
+  // One statement: a code is made only where none is live (none, or an expired one), so callers at the same moment all end up reading the same code
+  const fresh = { grantId, encrypted: encrypt(String(randomInt(0, 1_000_000)).padStart(6, '0')), attempts: 0 };
+  const expiresAt = new Date(Date.now() + PAIRING.codeMinutes * 60_000);
+  await db.insert(oauthRecords)
+    .values({ kind: PAIRING_CODE, id: grantId, grantId, payload: fresh, expiresAt })
+    .onConflictDoUpdate({ target: [oauthRecords.kind, oauthRecords.id], set: { payload: fresh, grantId, expiresAt, createdAt: new Date() }, setWhere: sql`${oauthRecords.expiresAt} <= now()` });
   const [row] = await db.select({ payload: oauthRecords.payload, expiresAt: oauthRecords.expiresAt }).from(oauthRecords)
-    .where(and(eq(oauthRecords.kind, PAIRING_CODE), eq(oauthRecords.id, grantId), sql`(${oauthRecords.expiresAt} is null or ${oauthRecords.expiresAt} > now())`)).limit(1);
-  if (row && typeof row.payload.encrypted === 'string' && row.expiresAt) {
-    return { code: decrypt(row.payload.encrypted), secondsLeft: Math.max(1, Math.ceil((row.expiresAt.getTime() - Date.now()) / 1000)) };
-  }
-  const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-  await adapter.upsert(grantId, { grantId, encrypted: encrypt(code), attempts: 0 }, PAIRING.codeMinutes * 60);
-  return { code, secondsLeft: PAIRING.codeMinutes * 60 };
+    .where(and(eq(oauthRecords.kind, PAIRING_CODE), eq(oauthRecords.id, grantId))).limit(1);
+  if (!row || typeof row.payload.encrypted !== 'string' || !row.expiresAt) throw new Error('The pairing code could not be read back');
+  return { code: decrypt(row.payload.encrypted), secondsLeft: Math.max(1, Math.ceil((row.expiresAt.getTime() - Date.now()) / 1000)) };
 }
 
 export type PairResult = 'paired' | 'wrong' | 'too-many' | 'no-code';
@@ -96,10 +97,11 @@ export async function tryCode(grantId: string, typed: string, by: string): Promi
   return 'paired';
 }
 
-/** Revokes write access: the next change needs a new code */
-export async function unpair(grantId: string): Promise<void> {
-  await new PostgresOAuthAdapter(GRANT_PAIRING).destroy(grantId);
+/** Revokes write access: the next change needs a new code. Whether there was write access to revoke. */
+export async function unpair(grantId: string): Promise<boolean> {
+  const removed = await db.delete(oauthRecords).where(and(eq(oauthRecords.kind, GRANT_PAIRING), eq(oauthRecords.id, grantId))).returning({ id: oauthRecords.id });
   await new PostgresOAuthAdapter(PAIRING_CODE).destroy(grantId);
+  return removed.length > 0;
 }
 
 /** What each of these connections may do, by grant id (one that is not in the map only looks) */
@@ -117,9 +119,8 @@ export async function pairingStates(grantIds: string[]): Promise<Map<string, Cha
 }
 
 /** The words a refused change (and request_write_access) gives the AI app to pass on: where the code is typed, and for how long it works */
-export function codeInstructions(appName: string, email: string | null, code: string, secondsLeft: number): string {
+export function codeInstructions(appName: string, code: string, secondsLeft: number): string {
   const minutes = Math.ceil(secondsLeft / 60);
   const works = minutes >= PAIRING.codeMinutes ? `${PAIRING.codeMinutes} minutes` : `${minutes} more minute${minutes === 1 ? '' : 's'}`;
-  const who = email ? `the person signed in (${email})` : 'the person signed in';
-  return `This connection is read-only. To grant ${appName} write access, ${who} enters this code in Interakt → My account → Connected AI apps: ${showCode(code)}. The code expires in ${works}.`;
+  return `This connection is read-only. To grant ${appName} write access, the person who signed in enters this code in Interakt → My account → Connected AI apps: ${showCode(code)}. The code expires in ${works}.`;
 }

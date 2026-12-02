@@ -124,15 +124,16 @@ export async function handlePair(request: NextRequest, grantId: string) {
       logger.info('An AI app code was not accepted', { grantId, userId: access.userId, result });
       return apiResponse.badRequest(PAIR_MESSAGES[result](appName));
     }
-    await recordChange({ userId: access.userId, clientId: own.clientId, grantId, appName, tool: 'request_write_access', outcome: 'done', summary: 'Write access granted (code confirmed)' });
+    // The grant stands whatever the record does (recordChange logs its own failure)
+    await recordChange({ userId: access.userId, clientId: own.clientId, grantId, tool: 'request_write_access', outcome: 'done', summary: 'Write access granted (code confirmed)' });
     return apiResponse.success({ paired: true });
   });
 }
 
 export async function handleUnpair(_request: NextRequest, grantId: string) {
   return onOwnConnection(grantId, 'unpairAiApp', async (access, own) => {
-    await unpair(grantId);
-    await recordChange({ userId: access.userId, clientId: own.clientId, grantId, appName: await appNameOf(own.clientId), tool: 'revoke_write_access', outcome: 'done', summary: 'Write access revoked' });
+    // Nothing to revoke (already read-only): answered the same, with nothing recorded
+    if (await unpair(grantId)) await recordChange({ userId: access.userId, clientId: own.clientId, grantId, tool: 'revoke_write_access', outcome: 'done', summary: 'Write access revoked' });
     return apiResponse.success({ paired: false });
   });
 }

@@ -12,15 +12,13 @@
 import 'server-only';
 
 import type { McpServer } from '@modelcontextprotocol/server';
-import { eq } from 'drizzle-orm';
 
 import { recordChange } from './change-record';
 import { appNameOf } from './connections.service';
 import { codeInstructions, currentCode, isPaired } from './pairing';
 import type { SetupTool } from './setup-tools';
 
-import { db } from '@/db/index';
-import { user } from '@/db/schema/users.schema';
+import { AccessDeniedError } from '@/features/access/access-policy';
 import type { UserAccess } from '@/features/access/user-access';
 import { createLogger } from '@/shared/logger/logger';
 
@@ -30,22 +28,17 @@ export type McpConnection = { access: UserAccess; clientId: string; grantId: str
 
 const text = (message: string, isError = false) => ({ content: [{ type: 'text' as const, text: message }], ...(isError && { isError: true as const }) });
 
-async function emailOf(userId: string): Promise<string | null> {
-  const [row] = await db.select({ email: user.email }).from(user).where(eq(user.id, userId)).limit(1);
-  return row?.email ?? null;
-}
-
 /** What an AI app is told when this connection is read-only: nothing was changed, and what to do */
 async function notAllowedYet(connection: McpConnection): Promise<string> {
   const { code, secondsLeft } = await currentCode(connection.grantId);
   const appName = await appNameOf(connection.clientId);
-  return `${codeInstructions(appName, await emailOf(connection.access.userId), code, secondsLeft)} Nothing was changed.`;
+  return `${codeInstructions(appName, code, secondsLeft)} Nothing was changed.`;
 }
 
 export function registerSetupTool(server: McpServer, connection: McpConnection, tool: SetupTool): void {
   const who = { userId: connection.access.userId, clientId: connection.clientId, grantId: connection.grantId, tool: tool.name };
   const note = async (outcome: 'done' | 'refused' | 'failed', summary: string, target?: Parameters<typeof recordChange>[0]['target']) =>
-    recordChange({ ...who, appName: await appNameOf(connection.clientId), outcome, summary, target });
+    recordChange({ ...who, outcome, summary, target });
   server.registerTool(
     tool.name,
     {
@@ -65,6 +58,12 @@ export function registerSetupTool(server: McpServer, connection: McpConnection, 
         await note('done', result.summary, result.target);
         return { content: [{ type: 'text' as const, text: JSON.stringify(result.data) }], structuredContent: result.data };
       } catch (error) {
+        // The person's role does not allow it: a refusal to pass on as it is, not a failure to retry
+        if (error instanceof AccessDeniedError) {
+          logger.info('Admin MCP: a change was refused by the role', who);
+          await note('refused', `Refused: your role can't ${tool.title.toLowerCase()}`);
+          return text('Your role does not allow this change. Nothing was changed.', true);
+        }
         logger.error('Admin MCP: a change failed', error instanceof Error ? error : new Error(String(error)), who);
         await note('failed', `Failed: ${tool.title.toLowerCase()}`);
         return text('That change could not be made. Try again shortly.', true);
@@ -86,7 +85,7 @@ export function registerRequestWriteAccess(server: McpServer, connection: McpCon
         if (await isPaired(connection.grantId)) return text('This connection has write access.');
         const { code, secondsLeft } = await currentCode(connection.grantId);
         const appName = await appNameOf(connection.clientId);
-        return text(codeInstructions(appName, await emailOf(connection.access.userId), code, secondsLeft));
+        return text(codeInstructions(appName, code, secondsLeft));
       } catch (error) {
         logger.error('Admin MCP: could not make a code', error instanceof Error ? error : new Error(String(error)), { userId: connection.access.userId, clientId: connection.clientId, tool: 'request_write_access' });
         return text('Could not make a code. Try again shortly.', true);

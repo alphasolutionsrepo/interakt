@@ -46,6 +46,7 @@ import { aiAppActivity } from '@/db/schema/ai-app-activity.schema';
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { roles } from '@/db/schema/roles.schema';
 import { user } from '@/db/schema/users.schema';
+import { AccessDeniedError } from '@/features/access/access-policy';
 import { ADMIN_ROLE_ID } from '@/features/access/permissions';
 import { writeUserChanges } from '@/features/access/user-access.service';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
@@ -1711,7 +1712,7 @@ describe('an AI app is read-only until its person enters the code it shows', () 
   it('request_write_access gives a code in the words the person is to pass on, the same code while it is live, and the connection then says a code is pending', async () => {
     const { person, accessToken, shown, code } = await waiting();
     expect(shown.isError).toBeUndefined();
-    expect(shown.content[0].text).toMatch(new RegExp(`^This connection is read-only\\. To grant Test app write access, the person signed in \\(${person.email.replace('.', '\\.')}\\) enters this code in Interakt \u2192 My account \u2192 Connected AI apps: \\d{3}-\\d{3}\\. The code expires in 10 minutes\\.$`));
+    expect(shown.content[0].text).toMatch(new RegExp(`^This connection is read-only\\. To grant Test app write access, the person who signed in enters this code in Interakt \u2192 My account \u2192 Connected AI apps: \\d{3}-\\d{3}\\. The code expires in 10 minutes\\.$`));
     expect(codeIn(await tool(accessToken, 'request_write_access'))).toBe(code);
     expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('code-pending');
   });
@@ -1841,6 +1842,76 @@ describe('an AI app is read-only until its person enters the code it shows', () 
     const refused = await tool(second.tokens.body.access_token, 'make_thing', { name: 'A' });
     expect(refused.isError).toBe(true);
     expect(setupStub.effects).toEqual([]);
+  });
+
+  it('never tells the AI app the signed-in person\'s email, in the code text or in a refusal', async () => {
+    const { person, accessToken, shown } = await waiting();
+    const refused = await tool(accessToken, 'make_thing', { name: 'A' });
+    expect(shown.content[0].text).not.toContain(person.email);
+    expect(refused.content[0].text).not.toContain(person.email);
+  });
+
+  it('two requests at the same moment show the same code, and it works', async () => {
+    const person = await makeUser(ADMIN_ROLE_ID);
+    const { tokens } = await connect(person);
+    const accessToken = tokens.body.access_token;
+    const results = await Promise.all([tool(accessToken, 'request_write_access'), tool(accessToken, 'make_thing', { name: 'A' }), tool(accessToken, 'request_write_access')]);
+    const codes = results.map(codeIn);
+    expect(new Set(codes).size).toBe(1);
+    expect(await rowsOf(await grantOf(person))).toHaveLength(1);
+    expect((await pair(person, await grantOf(person), codes[0])).status).toBe(200);
+  });
+
+  it('revoking when there is no write access answers success and records nothing', async () => {
+    const { person, grantId } = await waiting();
+    const res = await unpair(person, grantId);
+    expect(res.status).toBe(200);
+    expect(await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.grantId, grantId))).toEqual([]);
+    // a revoke clears any pending code too
+    expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('read-only');
+  });
+
+  describe('when the change record can not be written', () => {
+    const failRecord = () => {
+      const real = testDb.db.insert.bind(testDb.db);
+      return vi.spyOn(testDb.db, 'insert').mockImplementation(((table: unknown) => { if (table === aiAppActivity) throw new Error('record store down'); return real(table as never); }) as never);
+    };
+    afterEach(() => vi.restoreAllMocks());
+
+    it('a right code still grants write access and answers success', async () => {
+      const { person, accessToken, grantId, code } = await waiting();
+      failRecord();
+      expect((await pair(person, grantId, code)).status).toBe(200);
+      expect((await tool(accessToken, 'make_thing', { name: 'B' })).isError).toBeUndefined();
+    });
+
+    it('a refusal is still a refusal with the code, not a failure', async () => {
+      const { accessToken, code } = await waiting();
+      failRecord();
+      const refused = await tool(accessToken, 'make_thing', { name: 'A' });
+      expect(refused.content[0].text).toContain('This connection is read-only.');
+      expect(codeIn(refused)).toBe(code);
+    });
+  });
+
+  it('writes the same refusal of one tool once a minute, and again after that', async () => {
+    const { accessToken, grantId } = await waiting();
+    for (let i = 0; i < 3; i++) await tool(accessToken, 'make_thing', { name: 'A' });
+    const refusals = () => testDb.db.select().from(aiAppActivity).where(and(eq(aiAppActivity.grantId, grantId), eq(aiAppActivity.outcome, 'refused')));
+    expect(await refusals()).toHaveLength(1);
+    await testDb.db.update(aiAppActivity).set({ createdAt: new Date(Date.now() - 61_000) });
+    await tool(accessToken, 'make_thing', { name: 'A' });
+    expect(await refusals()).toHaveLength(2);
+  });
+
+  it('a change the person\'s role does not allow is a refusal, told not to retry, not a failure', async () => {
+    setupStub.tools.splice(0, 1, { name: 'delete_thing', title: 'Delete a thing', description: 'x', run: async () => { throw new AccessDeniedError('Your role may not delete'); } });
+    const { person, accessToken, grantId, code } = await waiting();
+    await pair(person, grantId, code);
+    const res = await tool(accessToken, 'delete_thing');
+    expect(res).toMatchObject({ isError: true });
+    expect(res.content[0].text).toBe('Your role does not allow this change. Nothing was changed.');
+    expect(await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.tool, 'delete_thing'))).toMatchObject([{ outcome: 'refused', summary: 'Refused: your role can\'t delete a thing' }]);
   });
 
   describe('goes with the connection', () => {

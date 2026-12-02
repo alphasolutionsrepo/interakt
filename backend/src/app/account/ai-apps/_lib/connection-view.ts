@@ -46,3 +46,10 @@ export const codeHint = (appName: string): string => `Enter the 6-digit code ${a
 
 /** In the list of everyone's, where nobody but the connection's person can grant write access */
 export const writeAccessOwnerOnly = 'Only the person who signed in can grant write access.';
+
+/** How often the list is read again while a code is pending (it expires, or is voided or used, without anything on the page changing) */
+const PENDING_REFETCH_MS = 15_000;
+
+/** react-query's refetchInterval for the list: only while some card says "code pending" */
+export const refetchWhileCodePending = (connections: Pick<AiAppConnection, 'changes'>[] | undefined): number | false =>
+  connections?.some((c) => c.changes.state === 'code-pending') ? PENDING_REFETCH_MS : false;

@@ -6,12 +6,12 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
 import { disconnectApp, getChangeRecords, getConnections, pairApp, unpairApp, type ConnectionScope } from '../api-client';
-import { connectionKeys } from '../connection-view';
+import { connectionKeys, refetchWhileCodePending } from '../connection-view';
 
 import { errorText } from '@/shared/api/api-error';
 
 export function useConnections(scope: ConnectionScope) {
-  return useQuery({ queryKey: connectionKeys.scope(scope), queryFn: () => getConnections(scope) });
+  return useQuery({ queryKey: connectionKeys.scope(scope), queryFn: () => getConnections(scope), refetchInterval: (query) => refetchWhileCodePending(query.state.data) });
 }
 
 export function useDisconnect() {

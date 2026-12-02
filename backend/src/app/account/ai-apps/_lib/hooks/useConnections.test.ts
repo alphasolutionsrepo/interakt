@@ -2,18 +2,19 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { usePair, useUnpair, useDisconnect } from './useConnections';
+import { useConnections, usePair, useUnpair, useDisconnect } from './useConnections';
 
 import { ApiError } from '@/shared/api/api-error';
 
 const h = vi.hoisted(() => ({
+  queryOptions: {} as { refetchInterval: (q: { state: { data: unknown } }) => number | false },
   options: {} as { onSuccess: () => void; onError: (e: unknown) => void },
   invalidateQueries: vi.fn(),
   success: vi.fn(),
   error: vi.fn(),
 }));
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: vi.fn(),
+  useQuery: (o: unknown) => ((h.queryOptions = o as typeof h.queryOptions), o),
   useQueryClient: () => ({ invalidateQueries: h.invalidateQueries }),
   useMutation: (o: typeof h.options) => ((h.options = o), o),
 }));
@@ -60,5 +61,16 @@ describe('usePair and useUnpair', () => {
     expect(h.success).toHaveBeenCalledWith('Write access revoked');
     h.options.onError(new ApiError('That connection was not found', 404));
     expect(h.error).toHaveBeenCalledWith('That connection was not found');
+  });
+});
+
+describe('useConnections', () => {
+  const intervalFor = (data: unknown) => { // eslint-disable-next-line react-hooks/rules-of-hooks -- the hook is mocked to hand back its options
+    useConnections('mine'); return h.queryOptions.refetchInterval({ state: { data } }); };
+
+  it('reads the list again every 15 seconds while a card is waiting for a code, so an expired or used code updates it, and not otherwise', () => {
+    expect(intervalFor([{ changes: { state: 'read-only' } }, { changes: { state: 'code-pending' } }])).toBe(15_000);
+    expect(intervalFor([{ changes: { state: 'read-only' } }, { changes: { state: 'write-access' } }])).toBe(false);
+    expect(intervalFor(undefined)).toBe(false);
   });
 });
