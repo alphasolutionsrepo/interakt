@@ -42,7 +42,7 @@ describe('which configs use a vault secret', () => {
 
 describe('who may attach which secrets', () => {
   const access = (...permissions: Permission[]): UserAccess => ({ userId: 'u', roleId: 'r', roleName: 'R', isAdmin: false, permissions: new Set(permissions) });
-  const bare = (name: string) => ({ connection: { credentials: { secretRef: name } } });
+  const bare = (name: string) => ({ type: 'search_index_external', connection: { credentials: { secretRef: name } } });
   const unmarked = (name: string) => `The key "${name}" is not marked for demo use. Ask someone who manages secrets to mark it on the Secrets page.`;
 
   it('lets a role that manages secrets use any key, in any kind of config', async () => {
@@ -54,9 +54,9 @@ describe('who may attach which secrets', () => {
   it('lets secrets:use attach marked keys to a data source only, found by name in both forms the configs use', async () => {
     const use = access('secrets:use');
     await expect(assertMayUseSecretsAs(use, 'data-source', bare('demo_key'))).resolves.toBeUndefined();
-    await expect(assertMayUseSecretsAs(use, 'data-source', { headers: { Authorization: 'Bearer {{secret:demo_key}}' } })).resolves.toBeUndefined();
+    await expect(assertMayUseSecretsAs(use, 'data-source', { type: 'search_index_external', headers: { Authorization: 'Bearer {{secret:demo_key}}' } })).resolves.toBeUndefined();
     await expect(assertMayUseSecretsAs(use, 'data-source', bare('other_key'))).rejects.toThrow(unmarked('other_key'));
-    await expect(assertMayUseSecretsAs(use, 'data-source', { a: '{{secret:other_key}}' })).rejects.toThrow(unmarked('other_key'));
+    await expect(assertMayUseSecretsAs(use, 'data-source', { type: 'search_index_external', a: '{{secret:other_key}}' })).rejects.toThrow(unmarked('other_key'));
     for (const kind of ['tool', 'mcp-connection', 'ai-provider'] as const) {
       await expect(assertMayUseSecretsAs(use, kind, bare('demo_key'))).rejects.toBeInstanceOf(AccessDeniedError);
     }
@@ -66,6 +66,16 @@ describe('who may attach which secrets', () => {
     const use = access('secrets:use');
     await expect(assertMayUseSecretsAs(use, 'data-source', bare('other_key'), bare('demo_key'))).rejects.toThrow(unmarked('other_key'));
     await expect(assertMayUseSecretsAs(use, 'data-source', bare('demo_key'), bare('demo_key'))).resolves.toBeUndefined();
+  });
+
+  it('limits secrets:use to external indexes: another type of data source, or one whose type is unknown, needs secrets:manage', async () => {
+    const use = access('secrets:use');
+    await expect(assertMayUseSecretsAs(use, 'data-source', { type: 'database', config: { secretRef: 'demo_key' } })).rejects.toBeInstanceOf(AccessDeniedError);
+    await expect(assertMayUseSecretsAs(use, 'data-source', { config: { secretRef: 'demo_key' } })).rejects.toBeInstanceOf(AccessDeniedError);
+    // The stored type counts too: an update that sends no type is judged by the row it changes
+    await expect(assertMayUseSecretsAs(use, 'data-source', { type: 'database', config: {} }, { config: { secretRef: 'demo_key' } })).rejects.toBeInstanceOf(AccessDeniedError);
+    await expect(assertMayUseSecretsAs(use, 'data-source', bare('demo_key'), { config: { secretRef: 'demo_key' } })).resolves.toBeUndefined();
+    await expect(assertMayUseSecretsAs(access('secrets:manage'), 'data-source', { type: 'database', config: { secretRef: 'other_key' } })).resolves.toBeUndefined();
   });
 
   it('refuses a config nested deeper than any real one, whatever the keys (fail closed)', async () => {

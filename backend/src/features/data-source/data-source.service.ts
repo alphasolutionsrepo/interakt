@@ -19,7 +19,7 @@ import type { SearchIndexField } from '@/db/schema/search-index-fields.schema';
 import { invalidateByDataSource as invalidateSearchExperiencesByDataSource } from '@/features/search-experience/search-experience.cache';
 import * as searchIndexRepository from '@/features/search-index/search-index.repository';
 import * as toolsService from '@/features/tools/tools.service';
-import { fetchOnSameServer, RedirectedElsewhereError } from '@/shared/http/same-server-fetch';
+import { fetchOnSameServer, RedirectedElsewhereError, withAddressPolicy } from '@/shared/http/same-server-fetch';
 import { createLogger } from '@/shared/logger/logger';
 import { inferFieldRole } from '@/shared/utils/field-roles';
 
@@ -163,7 +163,9 @@ export async function performHealthCheck(id: string): Promise<HealthCheckResult>
         break;
       }
       case 'search_index_external': {
-        result = await checkExternalIndexHealth(ds.config as ExternalSearchIndexConfig, (ds.schema as DataSourceSchema | null)?.fields);
+        const external = ds.config as ExternalSearchIndexConfig;
+        // Every request of the check connects under the source's address policy
+        result = await withAddressPolicy(external.addressPolicy, () => checkExternalIndexHealth(external, (ds.schema as DataSourceSchema | null)?.fields));
         break;
       }
       default: {

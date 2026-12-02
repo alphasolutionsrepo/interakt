@@ -6,7 +6,19 @@
  * fetch on its own follows a redirect anywhere and sends the request's own headers (an API
  * key) and body along, so a redirect to another server is refused instead and nothing more
  * is sent.
+ *
+ * The address each request connects to is checked as it is made (guarded-agent.ts): link-local and
+ * cloud-service addresses are refused for every call, and private ones too inside
+ * withAddressPolicy('public-only', ...).
  */
+
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+import { AddressNotAllowedError, agentFor, assertLiteralAllowed, type AddressPolicy } from './guarded-agent';
+
+/** The address policy of the calls made inside `run`, for a source whose address the server limits */
+const policies = new AsyncLocalStorage<AddressPolicy | undefined>();
+export const withAddressPolicy = <T>(policy: AddressPolicy | undefined, run: () => Promise<T>): Promise<T> => policies.run(policy, run);
 
 /** The server answered with a redirect to another server: not followed, and not worth a retry. */
 export class RedirectedElsewhereError extends Error {}
@@ -34,7 +46,16 @@ export async function fetchOnSameServer(url: string, init: RequestInit): Promise
   let current = url;
   let request = init;
   for (let redirects = 0; ; redirects++) {
-    const response = await fetch(current, { ...request, redirect: 'manual' });
+    const policy = policies.getStore();
+    assertLiteralAllowed(current, policy);
+    let response: Response;
+    try {
+      response = await fetch(current, { ...request, redirect: 'manual', dispatcher: agentFor(policy) } as RequestInit);
+    } catch (error) {
+      // fetch reports a refused address as a failed fetch; the refusal itself says more
+      if ((error as { cause?: unknown })?.cause instanceof AddressNotAllowedError) throw (error as { cause: unknown }).cause;
+      throw error;
+    }
     if (!(response.status >= 300 && response.status < 400)) return response;
     const location = response.headers.get('location');
     if (!location) return response;
