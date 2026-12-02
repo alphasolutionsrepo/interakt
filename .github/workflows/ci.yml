@@ -146,7 +146,7 @@ jobs:
       # Dockerfile). Installs and builds inside the image, so it catches files the
       # Dockerfile leaves out.
       - name: Build the image
-        run: docker build --file docker/Dockerfile --tag interakt:ci .
+        run: docker build --file docker/Dockerfile --tag interakt:ci --build-arg GIT_SHA=${{ github.sha }} --build-arg BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ) .
 
       # Throwaway secrets for this run only.
       - name: Generate secrets
@@ -161,6 +161,8 @@ jobs:
       # Migrates with the image, then starts it, as a deployment does.
       - name: Start
         run: bash scripts/image-start-check.sh interakt:ci
+        env:
+          EXPECT_GIT_SHA: ${{ github.sha }}
 
   widgets:
     name: Widgets · lint · build · test

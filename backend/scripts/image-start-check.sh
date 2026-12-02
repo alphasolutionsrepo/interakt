@@ -11,6 +11,7 @@
 #
 #   PORT                 port the app listens on (default 3200)
 #   START_CHECK_TIMEOUT  seconds to wait (default 120)
+#   EXPECT_GIT_SHA       when set, the commit the image must report (built with --build-arg GIT_SHA)
 set -euo pipefail
 
 IMAGE="${1:?usage: image-start-check.sh <image>}"
@@ -58,6 +59,16 @@ for ((i = 0; i < TIMEOUT; i++)); do
   fi
   sleep 1
 done
+
+if [ "$result" = ok ] && [ -n "${EXPECT_GIT_SHA:-}" ]; then
+  # The build arguments reach the running app (the Health page's Version line reads them)
+  got="$(docker exec "$NAME" node -e "process.stdout.write(process.env.INTERAKT_GIT_SHA || '')")"
+  if [ "$got" != "$EXPECT_GIT_SHA" ]; then
+    echo "::error::The image reports commit '${got:-none}', expected '${EXPECT_GIT_SHA}'."
+    exit 1
+  fi
+  echo "The image reports commit ${got}."
+fi
 
 if [ "$result" = ok ]; then
   echo "The image started: migrations ran, the startup hook finished and /login answered."

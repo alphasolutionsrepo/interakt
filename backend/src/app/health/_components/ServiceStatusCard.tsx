@@ -56,7 +56,7 @@ const SERVICE_MONITORING_INFO: Record<string, { what: string; how: string; thres
   },
   'Application': {
     what: 'Application uptime and system information',
-    how: 'Reports process uptime and Node.js version',
+    how: 'Reports the running version (app version, commit and build time), process uptime and Node.js version',
     thresholds: 'Always healthy - informational only',
   },
   'Client addresses': {
