@@ -116,6 +116,8 @@ async function makeExternal(): Promise<string> {
   return made.data.dataSourceId as string;
 }
 
+const engineState = { down: false };
+
 function stubEngine() {
   const realFetch = globalThis.fetch;
   vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
@@ -124,6 +126,7 @@ function stubEngine() {
     const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
     if (target.host !== 'es.example.test') return json({});
     if (target.pathname === '/') return json({});
+    if (engineState.down && target.pathname.endsWith('/_search')) return new Response('{}', { status: 500 });
     if (target.pathname.endsWith('/_stats/docs,store')) return json({ _all: { primaries: { docs: { count: 1 }, store: { size_in_bytes: 1 } } } });
     if (target.pathname.endsWith('/_mapping')) return json({ shop: { mappings: { properties: { name: { type: 'text' }, link: { type: 'keyword' }, cost: { type: 'float' } } } } });
     return json({ hits: { total: { value: 1 }, hits: [{ _id: '9', _score: 1, _source: { name: 'Linen shirt', link: 'https://shop.example.test/linen', cost: 5 } }] } });
@@ -142,6 +145,7 @@ beforeEach(async () => {
   sources.length = 0;
   model.calls = 0;
   model.fails = false;
+  engineState.down = false;
   model.pieces = modelReplies.answer;
   defaults.model = true;
   defaults.providerOn = true;
@@ -161,7 +165,8 @@ describe('create_search_experience', () => {
     const out = await call('create_search_experience', { name, indexIds: [indexId], externalSourceIds: [externalId] });
 
     expect(out.outcome).toBeUndefined();
-    expect(out.data).toMatchObject({ name, aiSummary: false, demo: true, display: { title: 'title', description: 'description', link: 'url', price: 'price' }, notes: [] });
+    expect(out.data).toMatchObject({ name, aiSummary: false, demo: true, display: { title: 'title', description: 'description', link: 'url', price: 'price' } });
+    expect(out.data.notes).toHaveLength(4);
     expect(out.data.sources).toHaveLength(2);
     expect(out.summary).toBe(`Created search experience "${name}" on 2 sources (AI summary off)`);
     const saved = await getSearchExperienceById(out.data.experienceId);
@@ -352,6 +357,76 @@ describe('try_experience', () => {
   });
 });
 
+describe('try_experience when things go wrong', () => {
+  it('tells a search that no source answered in words, and logs its code but not the phrase', async () => {
+    const out = await call('create_search_experience', { name: nextName(), externalSourceIds: [await makeExternal()] });
+    engineState.down = true;
+    await expect(call('try_experience', { experienceId: out.data.experienceId, query: 'secret-phrase' })).rejects.toThrow(/The search did not work: none of its sources answered/);
+    expect(logs.some((l) => l.message.includes('A search tried through an AI app failed'))).toBe(true);
+    expect(JSON.stringify(logs)).not.toContain('secret-phrase');
+  });
+
+  it('answers with what the other sources found, and says the results are incomplete', async () => {
+    const out = await call('create_search_experience', { name: nextName(), indexIds: [await makeIndex()], externalSourceIds: [await makeExternal()] });
+    engineState.down = true;
+    const tried = await call('try_experience', { experienceId: out.data.experienceId, query: 'jacket' });
+    expect(tried.data).toMatchObject({ partial: true, note: 'One of the sources did not answer, so these results are incomplete.' });
+    expect(tried.data.top.length).toBeGreaterThan(0);
+  });
+
+  it('says no summary came back, and no tokens were spent, when the model sends nothing', async () => {
+    const experienceId = await makeExperience({ aiSummary: true });
+    model.pieces = [];
+    const out = await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    expect(out.data).toMatchObject({ summaryNote: 'No summary came back.' });
+    expect(out.data).not.toHaveProperty('summary');
+    expect(out.data).not.toHaveProperty('note');
+  });
+
+  it('does not count a summary toward the cap when the search failed or had no results', async () => {
+    const experienceId = await makeExperience({ aiSummary: true });
+    const none = await call('try_experience', { experienceId, query: 'no-such-word', summary: true });
+    expect(none.data.summaryNote).toBe('There were no results, so no summary was made.');
+    const down = await call('create_search_experience', { name: nextName(), externalSourceIds: [await makeExternal()], aiSummary: true });
+    engineState.down = true;
+    await expect(call('try_experience', { experienceId: down.data.experienceId, query: 'x', summary: true })).rejects.toThrow(/did not work/);
+    engineState.down = false;
+    expect(rateLimiter.peek(`admin-mcp-summary:${USER}`, 10, 60_000).remaining).toBe(10);
+    expect(model.calls).toBe(0);
+  });
+
+  it('works for a role that holds playground:use alone, as the Test page does, and spends no AI tokens unless asked', async () => {
+    const experienceId = await makeExperience({ aiSummary: true });
+    const out = await call('try_experience', { experienceId, query: 'jacket' }, role(['playground:use']));
+    expect(out.data.total).toBe(2);
+    expect(model.calls).toBe(0);
+  });
+});
+
+describe('create_search_experience across sources', () => {
+  it('says which source has no field for a picked role', async () => {
+    const indexId = await makeIndex();
+    const externalId = await makeExternal();
+    const out = await call('create_search_experience', { name: nextName(), indexIds: [indexId], externalSourceIds: [externalId] });
+    // The stubbed engine names its fields name, link and cost; the index's title, url, description and price are picked
+    expect(out.data.display).toMatchObject({ title: 'title', link: 'url' });
+    const notes = out.data.notes as string[];
+    expect(notes).toEqual(expect.arrayContaining([expect.stringMatching(/^"Catalog \d+" has no field "title" for the title, so its results show without a title/), expect.stringMatching(/has no field "url" for the link/)]));
+    expect(notes.some((n) => n.includes('Jackets'))).toBe(false);
+  });
+});
+
+describe('share_experience is checked like the admin routes', () => {
+  it('is refused without search-experiences:edit and with Search off, and changes nothing', async () => {
+    const experienceId = await makeExperience();
+    await expect(call('share_experience', { experienceId, aiAppLink: true }, role(['search-experiences:view', 'playground:use']))).rejects.toThrow(/does not hold search-experiences:edit/);
+    await setFeatureSwitches({ search: false });
+    clearFeatureSwitchCache();
+    await expect(call('share_experience', { experienceId, aiAppLink: true })).rejects.toThrow('Search is turned off');
+    expect((await getSearchExperienceById(experienceId)).mcpAccess).toBe('off');
+  });
+});
+
 describe('share_experience', () => {
   it('returns the same snippet the admin page builds, and the admin page address', async () => {
     const experienceId = await makeExperience();
@@ -368,17 +443,18 @@ describe('share_experience', () => {
     const experienceId = await makeExperience();
     const { slug, name } = await getSearchExperienceById(experienceId);
     const on = await call('share_experience', { experienceId, aiAppLink: true });
-    expect(on.data.aiApp).toMatchObject({ on: true, url: mcpUrl(publicBaseUrl(), slug), areaOn: true, note: 'Anyone with this address can search what the experience shows.' });
+    expect(on.data.aiApp).toMatchObject({ on: true, url: mcpUrl(publicBaseUrl(), slug), note: 'Anyone with this address can search what the experience shows.' });
     expect((await getSearchExperienceById(experienceId)).mcpAccess).toBe('open');
     expect(on.summary).toBe(`Shared search experience "${name}"; AI-app link on`);
 
     await setFeatureSwitches({ 'ai-apps': false });
     clearFeatureSwitchCache();
     const stillOn = await call('share_experience', { experienceId, aiAppLink: true });
-    expect(stillOn.data.aiApp).toMatchObject({ on: true, areaOn: false, areaNote: expect.stringContaining('turned off in Interakt') });
+    expect(stillOn.data.aiApp).toMatchObject({ on: true, areaOn: false, areaNote: expect.stringContaining("On, but AI apps are switched off in Settings, so the address won't answer") });
 
     const off = await call('share_experience', { experienceId, aiAppLink: false });
-    expect(off.data.aiApp).toEqual({ on: false, areaOn: false, areaNote: expect.any(String) });
+    // Turning it off needs no warning about the area
+    expect(off.data.aiApp).toEqual({ on: false });
     expect((await getSearchExperienceById(experienceId)).mcpAccess).toBe('off');
     expect(off.summary).toBe(`Shared search experience "${name}"; AI-app link off`);
   });
