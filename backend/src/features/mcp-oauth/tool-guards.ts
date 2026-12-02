@@ -12,16 +12,25 @@ import 'server-only';
 import { ToolRefusal } from './tool-types';
 
 import { AccessDeniedError } from '@/features/access/access-policy';
-import { assertMayChangeAs } from '@/features/access/built-in';
+import { assertMayChangeAs, type BuiltInKind } from '@/features/access/built-in';
 import type { Permission } from '@/features/access/permissions';
 import { can, type UserAccess } from '@/features/access/user-access';
 import type { Area } from '@/features/feature-switches/areas';
 import { isAreaOn } from '@/features/feature-switches/feature-switches.service';
+import { getSearchExperienceWithIndexes } from '@/features/search-experience/search-experience.service';
+import type { SearchExperienceWithIndexes } from '@/features/search-experience/search-experience.types';
 import { getSearchIndexById } from '@/features/search-index/search-index.service';
 import { isUuidShape } from '@/shared/utils/uuid';
 
 
-const AREA_NAMES: Partial<Record<Area, string>> = { 'managed-indexes': 'Managed indexes' };
+/** Each area as the first words of "... turned off", so the verb agrees with it */
+const AREA_NAMES: Partial<Record<Area, string>> = {
+  'managed-indexes': 'Managed indexes are',
+  search: 'Search is',
+  'ai-summaries': 'AI summaries are',
+  'ai-apps': 'AI apps (MCP) are',
+  playground: 'The playground is',
+};
 
 /** Throws unless the person's role holds every one of these permissions */
 export function requireAll(access: UserAccess, ...permissions: Permission[]): void {
@@ -32,7 +41,7 @@ export function requireAll(access: UserAccess, ...permissions: Permission[]): vo
 /** Throws a refusal unless an Admin has this area switched on (the admin routes of an area off answer the same) */
 export async function requireArea(area: Area): Promise<void> {
   if (await isAreaOn(area)) return;
-  throw new ToolRefusal(`${AREA_NAMES[area] ?? area} are turned off. An admin can turn them on in Settings → Features.`);
+  throw new ToolRefusal(`${AREA_NAMES[area] ?? `${area} is`} turned off. An admin can turn them on in Settings → Features.`);
 }
 
 /** The index, or a refusal that says it was not found (an id that names no index reads the same as one the person may not see) */
@@ -42,7 +51,14 @@ export async function requireIndex(indexId: string) {
   return index;
 }
 
-/** Throws unless the person may change this index: Admins any, anyone else not the built-in help's */
-export async function requireChangeable(access: UserAccess, indexId: string): Promise<void> {
-  await assertMayChangeAs(access, 'search-index', indexId);
+/** The experience, or a refusal that says it was not found (an id that names none reads the same as one the person may not see) */
+export async function requireExperience(experienceId: string): Promise<SearchExperienceWithIndexes> {
+  const experience = isUuidShape(experienceId) ? await getSearchExperienceWithIndexes(experienceId).catch(() => null) : null;
+  if (!experience) throw new ToolRefusal('That search experience was not found. Use the overview tool to see the experiences you can use.');
+  return experience;
+}
+
+/** Throws unless the person may change this row (an index by default): Admins any, anyone else not a built-in one */
+export async function requireChangeable(access: UserAccess, id: string, kind: BuiltInKind = 'search-index'): Promise<void> {
+  await assertMayChangeAs(access, kind, id);
 }

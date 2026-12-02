@@ -1,0 +1,356 @@
+// src/features/mcp-oauth/experience-tools.ts
+
+/**
+ * The search experience tools of the admin MCP endpoint, so an AI app can put a search on the
+ * data it loaded or connected, try it and hand it to the person:
+ *  - create_search_experience (change): an experience over managed indexes and/or external
+ *    sources, with the fields it shows chosen from their names, tagged as a demo. An AI summary
+ *    is off unless asked for, and asked for only when it can run.
+ *  - try_experience (read): a real search through the experience, as the playground runs it:
+ *    the top hits and, only when asked for, an AI summary (which spends AI tokens).
+ *  - share_experience (change): the embed snippet, the admin page and, when asked, the AI-app
+ *    (MCP) address of the experience.
+ *
+ * As the other tools: each checks the person's role and area as the matching admin route does
+ * (tool-guards.ts) and then calls the services the admin screens call. A summary written here
+ * goes to the change record: names, counts and on/off only, never the access token, the snippet,
+ * a search phrase, a hit's title or what a summary says.
+ */
+
+import 'server-only';
+
+import { tagDemo } from './demo-tag';
+import { publicBaseUrl } from './oauth-config';
+import { requireAll, requireArea, requireChangeable, requireExperience, requireIndex } from './tool-guards';
+import { readTool, setupTool, ToolRefusal, type ReadTool, type SetupTool } from './tool-types';
+
+import { getProviderById, getResolvedDefaults } from '@/features/ai-providers/ai-providers.service';
+import { withAnalyticsSource } from '@/features/analytics/analytics-source-context';
+import { createSummaryStream } from '@/features/chat/summary-stream';
+import { getDataSourceById } from '@/features/data-source/data-source.service';
+import { BUNDLE_PATH, buildEmbedSnippet, DEFAULT_CONTAINER_ID } from '@/features/embed/build-snippet';
+import { isAreaOn } from '@/features/feature-switches/feature-switches.service';
+import { shapeHit } from '@/features/mcp/mcp-results';
+import { mcpUrl } from '@/features/mcp/mcp-setup';
+import { SearchError } from '@/features/search/search.types';
+import { displayFieldsOf, suggestDisplay, type DisplayCandidate, type DisplayPicks } from '@/features/search-experience/display-suggestions';
+import { executeExperienceSearch, NoSourcesError } from '@/features/search-experience/experience-search';
+import { createSearchExperienceSchema, summarizeAPIRequestSchema } from '@/features/search-experience/search-experience.schemas';
+import { createSearchExperience, isSlugAvailable, updateSearchExperience, ValidationError } from '@/features/search-experience/search-experience.service';
+import type { SearchExperienceWithIndexes } from '@/features/search-experience/search-experience.types';
+import { getFieldsBySearchIndexId } from '@/features/search-index/search-index-fields.service';
+import { runWithTelemetryLevel } from '@/features/telemetry';
+import { rateLimiter } from '@/shared/api/rate-limit';
+import { streamEvents } from '@/shared/api/stream-events';
+import { createLogger } from '@/shared/logger/logger';
+import { generateSlugFromName } from '@/shared/utils/slug';
+import { z } from '@/shared/validation/zod';
+
+const logger = createLogger('admin-mcp-experience-tools');
+
+const MAX_SOURCES = 10;
+const MAX_FIELD_NAMES_TOLD = 30;
+const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
+// ── the AI summary: whether it can run ───────────────────────────────────────
+
+/**
+ * Why an AI summary cannot run for these settings, in words for the person, or null when it can:
+ * the experience's own model, else the system default chat model, must be set and its provider on
+ * (the summary would otherwise fail only once it was asked for).
+ */
+async function summaryModelProblem(config: { providerId?: string | null; modelId?: number | null }, ifNot: string): Promise<string | null> {
+  let { providerId, modelId } = config;
+  if (!providerId || !modelId) ({ providerId, modelId } = (await getResolvedDefaults()).chat);
+  if (!providerId || !modelId) return `An AI summary needs a default chat model (Settings → System defaults). ${ifNot}`;
+  const provider = await getProviderById(providerId);
+  if (!provider?.isEnabled) return `The AI provider that writes summaries is turned off (Settings → AI providers). ${ifNot}`;
+  return null;
+}
+
+// ── create_search_experience ─────────────────────────────────────────────────
+
+const fieldName = z.string().min(1).max(100);
+
+const createSchema = z.object({
+  name: z.string().min(2).max(100).describe('The experience name, such as "Store search". Must not be used by another experience'),
+  description: z.string().max(1000).optional(),
+  demo: z.string().min(1).max(200).optional().describe('A label for the demo this experience belongs to. Default: the experience name'),
+  indexIds: z.array(z.string().uuid()).max(MAX_SOURCES).default([]).describe('Managed indexes to search (indexId from create_index or the overview tool)'),
+  externalSourceIds: z.array(z.string().uuid()).max(MAX_SOURCES).default([]).describe('External indexes to search (dataSourceId from connect_external_index or the overview tool)'),
+  aiSummary: z.boolean().default(false).describe('Write an AI summary above the results. Off by default: it spends AI tokens on every search. Needs a default chat model'),
+  display: z.object({
+    title: fieldName.optional(),
+    description: fieldName.optional(),
+    link: fieldName.optional(),
+    image: fieldName.optional(),
+    price: fieldName.optional(),
+  }).optional().describe('Field names to show for each result. Left out, they are chosen from the field names (title, description, url, image, price)'),
+});
+
+/** An experience address from its name: starts with a letter, lowercase letters, digits and hyphens */
+function slugFrom(name: string): string {
+  const slug = generateSlugFromName(name);
+  if (!slug) return '';
+  return /^[a-z]/.test(slug) ? slug : `search-${slug}`.slice(0, 100);
+}
+
+type Sources = { indexes: Array<{ id: string; name: string }>; externals: Array<{ id: string; name: string }>; candidates: DisplayCandidate[] };
+
+/** The sources named, each checked to exist, with the fields a result can show */
+async function readSources(indexIds: string[], externalIds: string[]): Promise<Sources> {
+  const sources: Sources = { indexes: [], externals: [], candidates: [] };
+  for (const id of new Set(indexIds)) {
+    const index = await requireIndex(id);
+    sources.indexes.push({ id, name: index.displayName });
+    const fields = await getFieldsBySearchIndexId(id);
+    sources.candidates.push(...fields.filter((f) => f.includeInResponse).map((f) => ({ name: f.fieldName })));
+  }
+  for (const id of new Set(externalIds)) {
+    const source = await getDataSourceById(id).catch(() => null);
+    if (!source || source.type !== 'search_index_external') {
+      throw new ToolRefusal(`"${id}" is not an external index. Use connect_external_index to connect one, or the overview tool to see the data sources you can use.`);
+    }
+    sources.externals.push({ id, name: source.name });
+    sources.candidates.push(...(source.schema?.fields ?? []).filter((f) => f.isRetrievable !== false).map((f) => ({ name: f.name, role: f.role })));
+  }
+  return sources;
+}
+
+/** The fields the person named must be fields a result can show; refused with the ones that can be */
+function checkChosen(chosen: DisplayPicks, candidates: DisplayCandidate[]): void {
+  const names = new Set(candidates.map((c) => c.name));
+  const unknown = Object.entries(chosen).filter(([, name]) => !names.has(name!)).map(([role, name]) => `display.${role} "${name}"`);
+  if (unknown.length === 0) return;
+  const shown = [...names].slice(0, MAX_FIELD_NAMES_TOLD).join(', ');
+  throw new ToolRefusal(`${unknown.join(', ')} ${unknown.length === 1 ? 'is' : 'are'} not a field these sources can show. The fields are: ${shown || 'none'}${names.size > MAX_FIELD_NAMES_TOLD ? ', …' : ''}. Nothing was created.`);
+}
+
+const createSearchExperienceTool = setupTool({
+  name: 'create_search_experience',
+  title: 'Create search experience',
+  areas: ['search'],
+  description:
+    'Creates a search experience over the managed indexes (indexIds) and/or external indexes (externalSourceIds) you made, and marks it as a demo made by this app. '
+    + 'The fields it shows for each result (title, description, link, image, price) are chosen from the field names unless you name them in display; the answer says what was chosen and what was not found. '
+    + 'An AI summary is off unless aiSummary is true, and then needs a default chat model and AI summaries switched on (it spends AI tokens on every search). '
+    + 'Then call try_experience to see results, and share_experience to get the embed code.',
+  inputSchema: createSchema,
+  async run(input, { access, clientId, grantId }) {
+    requireAll(access, 'search-experiences:edit');
+    await requireArea('search');
+    if (input.indexIds.length + input.externalSourceIds.length === 0) {
+      throw new ToolRefusal('Say what to search: indexIds (from create_index) and/or externalSourceIds (from connect_external_index).');
+    }
+    const slug = slugFrom(input.name);
+    if (slug.length < 3) throw new ToolRefusal('That name has too few letters or digits to make an address from. Choose another name.');
+    if (!(await isSlugAvailable(slug))) throw new ToolRefusal(`A search experience with the address "${slug}" already exists. Choose another name.`);
+    if (input.aiSummary) {
+      await requireArea('ai-summaries');
+      const problem = await summaryModelProblem({}, 'Call again with aiSummary false, or ask an admin to set one.');
+      if (problem) throw new ToolRefusal(problem);
+    }
+
+    const sources = await readSources(input.indexIds, input.externalSourceIds);
+    checkChosen(input.display ?? {}, sources.candidates);
+    const { picks, notes } = suggestDisplay(sources.candidates, input.display);
+    const displayFields = displayFieldsOf(picks);
+
+    let created: SearchExperienceWithIndexes;
+    try {
+      created = await createSearchExperience(createSearchExperienceSchema.parse({
+        name: input.name,
+        slug,
+        description: input.description,
+        indexes: sources.indexes.map(({ id }, sortOrder) => ({ searchIndexId: id, sortOrder })),
+        externalSources: sources.externals.map(({ id }, sortOrder) => ({ dataSourceId: id, sortOrder })),
+        aiConfig: { enabled: input.aiSummary, summary: { enabled: input.aiSummary } },
+        ...(displayFields.length > 0 && { displayConfig: { displayFields } }),
+      }), access.userId);
+    } catch (error) {
+      // The service's own validation errors are written as plain sentences; anything else is told as a failure
+      if (error instanceof ValidationError) throw new ToolRefusal(`${error.message}. Nothing was created.`);
+      throw error;
+    }
+    const tagged = await tagDemo('search-experience', created.id, { userId: access.userId, clientId, grantId }, input.demo ?? input.name);
+
+    const count = sources.indexes.length + sources.externals.length;
+    return {
+      data: {
+        experienceId: created.id,
+        slug: created.slug,
+        name: created.name,
+        sources: [...sources.indexes.map((s) => ({ kind: 'index', name: s.name })), ...sources.externals.map((s) => ({ kind: 'external index', name: s.name }))],
+        aiSummary: input.aiSummary,
+        display: picks,
+        notes,
+        demo: tagged,
+        next: 'Call try_experience with this experienceId to see results, then share_experience to get the embed code.',
+      },
+      summary: `Created search experience "${created.name}" on ${count} ${count === 1 ? 'source' : 'sources'} (AI summary ${input.aiSummary ? 'on' : 'off'})`,
+      target: { type: 'search-experience', id: created.id, name: created.name },
+    };
+  },
+});
+
+// ── try_experience ───────────────────────────────────────────────────────────
+
+const TOP_HITS = 5;
+const SUMMARY_TEXT_CHARS = 600;
+const SUMMARIES_PER_MINUTE = 10;
+const SUMMARY_FAILED_CHARS = 200;
+
+const trySchema = z.object({
+  experienceId: z.string().uuid().describe('The id of the search experience (from create_search_experience or the overview tool)'),
+  query: z.string().min(1).max(200).describe('What to search for'),
+  summary: z.boolean().default(false).describe('Also write the AI summary. Spends AI tokens: leave it out unless the person wants to see the summary. Only when the experience has an AI summary on'),
+});
+
+type Hit = { title: string; url: string | null };
+type Summary = { text: string; noAnswer: boolean; tokens?: number };
+
+/** Writes the AI summary of these hits as the playground does, reading its stream here; a failure is told in words */
+async function summarize(experience: SearchExperienceWithIndexes, query: string, results: Array<{ id: string; index: { id: string; name: string }; fields: Record<string, unknown> }>, total: number): Promise<Summary | { failed: string }> {
+  const request = summarizeAPIRequestSchema.parse({ query, results, totalResults: total });
+  const stream = createSummaryStream(experience, request);
+  let text = '';
+  let noAnswer = false;
+  let tokens: number | undefined;
+  for await (const event of streamEvents<{ type: string; text?: string; outcome?: string; message?: string; error?: string; usage?: { totalTokens?: number } }>(new Response(stream))) {
+    if (event.type === 'content') text += event.text ?? '';
+    else if (event.type === 'outcome') {
+      noAnswer = event.outcome === 'no_answer';
+      // A reply taken back (the model found no answer after some text) is no text
+      if (noAnswer) text = '';
+    } else if (event.type === 'done') tokens = event.usage?.totalTokens;
+    else if (event.type === 'error') return { failed: cut(event.message ?? event.error ?? 'an unexpected error', SUMMARY_FAILED_CHARS) };
+  }
+  return { text: cut(text.trim(), SUMMARY_TEXT_CHARS), noAnswer, ...(tokens !== undefined && { tokens }) };
+}
+
+const tryExperienceTool = readTool({
+  name: 'try_experience',
+  title: 'Try search experience',
+  areas: ['search', 'playground'],
+  description:
+    'Searches an experience for a phrase, as the Test page does, and returns the number of results and the top 5 (title and link). Nothing is changed, and the search is not counted as real traffic. '
+    + 'Set summary to true to also write the AI summary: that spends AI tokens (at most 10 summaries a minute), so do it only when the person wants to see it. '
+    + 'If the results look wrong (no title, no link), check the fields with check_index or the notes from create_search_experience.',
+  inputSchema: trySchema,
+  async run({ experienceId, query, summary: wantSummary }, { access }) {
+    requireAll(access, 'playground:use');
+    await requireArea('search');
+    await requireArea('playground');
+    if (wantSummary) await requireArea('ai-summaries');
+    const experience = await requireExperience(experienceId);
+    if (!experience.isActive) throw new ToolRefusal('That search experience is deactivated, so it cannot be searched. Activate it in its settings in Interakt, then try again.');
+    if (wantSummary) {
+      if (!experience.aiConfig.enabled || !experience.aiConfig.summary.enabled) {
+        throw new ToolRefusal('This experience has no AI summary, so none was made. Turn it on in its settings in Interakt, or call again without summary.');
+      }
+      const problem = await summaryModelProblem(experience.aiConfig, 'Call again without summary, or ask an admin to set one.');
+      if (problem) throw new ToolRefusal(problem);
+      const { allowed, retryAfter } = rateLimiter.check(`admin-mcp-summary:${access.userId}`, SUMMARIES_PER_MINUTE, 60_000);
+      if (!allowed) throw new ToolRefusal(`That is more than ${SUMMARIES_PER_MINUTE} AI summaries in a minute. Try again in ${retryAfter ?? 60} seconds, or search without summary.`);
+    }
+
+    // As the playground route runs it: counted as an admin test, not traced, query understanding as configured
+    const run = () => withAnalyticsSource('admin_test', async () => {
+      const { results, hitOrigins, failedSources } = await executeExperienceSearch(experience, { query, page: 1, pageSize: TOP_HITS }, { source: 'admin_test', signedInAdmin: false });
+      const hits = results.hits.flatMap((hit) => {
+        const origin = hitOrigins.get(hit);
+        return origin ? [{ hit, origin }] : [];
+      });
+      const top: Hit[] = hits.map(({ hit, origin }) => {
+        const shaped = shapeHit(hit, origin, experience.displayConfig);
+        return { title: shaped.title, url: shaped.url };
+      });
+      const summarized = wantSummary && hits.length > 0
+        ? await summarize(experience, query, hits.map(({ hit, origin }) => ({ id: hit.id, index: { id: origin.id, name: origin.name }, fields: hit.source })), results.total.value)
+        : undefined;
+      return { total: results.total.value, partial: failedSources.length > 0, top, summarized };
+    });
+    let found: Awaited<ReturnType<typeof run>>;
+    try {
+      found = await runWithTelemetryLevel('off', run);
+    } catch (error) {
+      if (error instanceof NoSourcesError) throw new ToolRefusal('That search experience has no active index to search. Check its sources in Interakt.');
+      if (error instanceof SearchError) {
+        logger.warn('A search tried through an AI app failed', { experienceId, userId: access.userId });
+        throw new ToolRefusal('The search did not work: none of its sources answered. Check the sources in Interakt (their health), then try again.');
+      }
+      throw error;
+    }
+
+    const { summarized } = found;
+    const spent = summarized && 'text' in summarized;
+    return {
+      data: {
+        total: found.total,
+        ...(found.partial && { partial: true, note: 'One of the sources did not answer, so these results are incomplete.' }),
+        top: found.top,
+        ...(summarized && ('failed' in summarized ? { summaryFailed: `The summary failed: ${summarized.failed}` } : { summary: summarized })),
+        ...(wantSummary && !summarized && { summaryNote: 'There were no results, so no summary was made.' }),
+        ...(spent && { note: 'The summary spent AI tokens.' }),
+      },
+    };
+  },
+});
+
+// ── share_experience ─────────────────────────────────────────────────────────
+
+const shareSchema = z.object({
+  experienceId: z.string().uuid().describe('The id of the search experience'),
+  aiAppLink: z.boolean().optional().describe('true: let AI apps such as Claude and ChatGPT search this experience at its own address (anyone with the address can search what it shows). false: stop that. Left out: unchanged'),
+});
+
+const shareExperienceTool = setupTool({
+  name: 'share_experience',
+  title: 'Share search experience',
+  areas: ['search'],
+  description:
+    'Returns what the person needs to use the experience: the code to paste into a web page (the search widget), and the page in Interakt where they manage it. '
+    + 'With aiAppLink true it also turns on the experience\'s own AI-app (MCP) address, which anyone who has it can use to search what the experience shows; false turns it off again. '
+    + 'The embed code holds the experience\'s public access token: give it to the person only. Works on any experience you may change.',
+  inputSchema: shareSchema,
+  async run({ experienceId, aiAppLink }, { access }) {
+    requireAll(access, 'search-experiences:edit');
+    await requireArea('search');
+    const experience = await requireExperience(experienceId);
+    await requireChangeable(access, experienceId, 'search-experience');
+
+    if (aiAppLink !== undefined && (experience.mcpAccess === 'open') !== aiAppLink) {
+      await updateSearchExperience(experienceId, { mcpAccess: aiAppLink ? 'open' : 'off' }, access.userId);
+    }
+    const base = publicBaseUrl();
+    const snippet = buildEmbedSnippet({
+      widget: 'search',
+      scriptUrl: `${base}${BUNDLE_PATH}`,
+      containerId: DEFAULT_CONTAINER_ID.search,
+      accessToken: experience.accessToken,
+      experienceName: experience.name,
+      embedConfig: {},
+    });
+    const areaOn = aiAppLink === undefined ? undefined : await isAreaOn('ai-apps');
+    return {
+      data: {
+        snippet,
+        ...(experience.allowedOrigins.length === 0 && { note: 'Any website may use this code. To restrict it, set allowed origins for the experience in Interakt.' }),
+        adminPage: `${base}/search-experiences/${experienceId}`,
+        ...(aiAppLink !== undefined && {
+          aiApp: {
+            on: aiAppLink,
+            ...(aiAppLink && { url: mcpUrl(base, experience.slug), note: 'Anyone with this address can search what the experience shows.' }),
+            areaOn,
+            ...(!areaOn && { areaNote: 'AI apps (MCP) is turned off in Interakt, so the address will not work until an admin turns it on in Settings → Features.' }),
+          },
+        }),
+      },
+      summary: `Shared search experience "${experience.name}"${aiAppLink === undefined ? '' : `; AI-app link ${aiAppLink ? 'on' : 'off'}`}`,
+      target: { type: 'search-experience', id: experienceId, name: experience.name },
+    };
+  },
+});
+
+export const EXPERIENCE_SETUP_TOOLS: SetupTool[] = [createSearchExperienceTool, shareExperienceTool];
+export const EXPERIENCE_READ_TOOLS: ReadTool[] = [tryExperienceTool];

@@ -150,7 +150,7 @@ async function describeConnection(id: string, input: ConnectInput, health: Await
       documentCount: health.documentCount ?? saved?.documentCount ?? null,
       fields,
       demo: tagged,
-      next: 'create_search_experience (coming next)',
+      next: 'Call create_search_experience with this dataSourceId in externalSourceIds to make a search experience on it.',
     },
     summary: `Connected ${PROVIDER_LABELS[input.provider]} index "${input.indexName}" as "${input.name}" (${health.status})`,
     target: { type: 'data-source', id, name: input.name },

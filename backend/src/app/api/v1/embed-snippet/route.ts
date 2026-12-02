@@ -19,11 +19,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 
 import { publicOrigin } from '@/features/auth/public-access';
-import { buildEmbedSnippet, DEFAULT_CONTAINER_ID, GLOBAL_NAME } from '@/features/embed/build-snippet';
+import { BUNDLE_PATH, buildEmbedSnippet, DEFAULT_CONTAINER_ID, GLOBAL_NAME } from '@/features/embed/build-snippet';
 import { authenticateEmbedRequest } from '@/features/embed/embed-access';
 import { publicApiRoute } from '@/features/feature-switches/gate';
-
-const BUNDLE_PATH = '/embed/v1/widgets.js';
 
 async function get(request: NextRequest) {
   const auth = await authenticateEmbedRequest(request);

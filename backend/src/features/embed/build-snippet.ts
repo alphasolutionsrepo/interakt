@@ -8,6 +8,9 @@
 
 export type Widget = 'chat' | 'search';
 
+/** Where the widget script is served from, after the public address */
+export const BUNDLE_PATH = '/embed/v1/widgets.js';
+
 export const GLOBAL_NAME: Record<Widget, string> = {
   chat: 'ChatDropinUI',
   search: 'SearchDropinUI',

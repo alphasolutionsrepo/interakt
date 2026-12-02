@@ -536,7 +536,7 @@ describe('every registered admin tool checks the role and the area before it doe
     const { id } = await makeIndex();
     await call('load_documents', { indexId: id, documents: SAMPLE });
     // One argument set that fits every tool, so the refusal can only come from a check
-    const args = { indexId: id, field: 'price', filter: true, documents: SAMPLE, sample: SAMPLE, name: 'Refused', fields: [{ name: 'a', path: 'a', type: 'keyword' }], provider: 'elasticsearch', url: 'https://es.example.test', indexName: 'refused', authType: 'none' };
+    const args = { indexId: id, field: 'price', filter: true, documents: SAMPLE, sample: SAMPLE, name: 'Refused', fields: [{ name: 'a', path: 'a', type: 'keyword' }], provider: 'elasticsearch', url: 'https://es.example.test', indexName: 'refused', authType: 'none', experienceId: '00000000-0000-4000-8000-000000000999', query: 'refused', indexIds: [id] };
     const before = await stored();
 
     const noRole = await answerOf(kind, noPermissions, t, args);
@@ -550,15 +550,17 @@ describe('every registered admin tool checks the role and the area before it doe
       clearFeatureSwitchCache();
       const off = await answerOf(kind, admin, t, args);
       expect(off.isError).toBe(true);
-      expect(off.content[0].text).toContain('are turned off');
+      expect(off.content[0].text).toMatch(/ (is|are) turned off/);
       expect(await stored()).toBe(before);
       await setFeatureSwitches({ [area]: true });
       clearFeatureSwitchCache();
     }
   });
 
-  it('names the area of every tool that needs one: the index tools need Managed indexes, connecting an external index none', () => {
+  it('names the area of every tool that needs one: the index tools need Managed indexes, the experience tools Search (trying one also the Playground), connecting an external index none', () => {
     expect(all.filter(([, t]) => t.areas?.includes('managed-indexes')).map(([, t]) => t.name).sort()).toEqual(['change_field', 'check_index', 'create_index', 'load_documents', 'make_upload_link', 'suggest_fields']);
+    expect(all.filter(([, t]) => t.areas?.includes('search')).map(([, t]) => t.name).sort()).toEqual(['create_search_experience', 'share_experience', 'try_experience']);
+    expect(all.find(([, t]) => t.name === 'try_experience')![1].areas).toEqual(['search', 'playground']);
     expect(all.filter(([, t]) => !t.areas?.length).map(([, t]) => t.name)).toEqual(['connect_external_index']);
   });
 });
