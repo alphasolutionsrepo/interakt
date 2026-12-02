@@ -528,6 +528,19 @@ export async function markMappingSynced(id: string): Promise<SearchIndex> {
     }
 }
 
+/**
+ * Clears requiresReindex only when the field configuration is still at the given version, so a
+ * field changed since is never marked as built. Whether it was cleared.
+ */
+export async function markMappingSyncedAtVersion(id: string, mappingVersion: number): Promise<boolean> {
+    const updated = await db
+        .update(searchIndex)
+        .set({ requiresReindex: false, lastMappingSyncedAt: new Date() })
+        .where(and(eq(searchIndex.id, id), eq(searchIndex.mappingVersion, mappingVersion)))
+        .returning({ id: searchIndex.id });
+    return updated.length > 0;
+}
+
 // ============================================================================
 // SEARCH INDEX: DELETE OPERATIONS
 // ============================================================================

@@ -141,8 +141,31 @@ describe.each(['elasticsearch', 'azure-ai-search'] as const)('suggest, create, l
     const sample = JSON.stringify(out.sampleDocument);
     expect(sample.length).toBeLessThan(4200);
     expect(sample).not.toContain('x'.repeat(201));
-    // The flag latches when fields are made and only a reindex clears it, as on the index page
-    expect(out.reindexDue).toBe(true);
+    // The first upload made the engine index from the fields as they are: nothing waits for a reindex
+    expect(out.reindexDue).toBe(false);
+  });
+
+  it('says a reindex is due after a field is added to an index that already holds documents, but not after the first upload', async () => {
+    const { id } = await makeIndex();
+    expect((await getSearchIndexById(id))?.requiresReindex).toBe(true); // fields made, nothing in the engine yet
+    expect((await call('load_documents', { indexId: id, documents: SAMPLE })).data.reindexDue).toBe(false);
+    expect((await getSearchIndexById(id))?.requiresReindex).toBe(false);
+
+    const { applyFieldEntries } = await import('@/features/search-index/search-index-fields.service');
+    await applyFieldEntries(id, [{ fieldName: 'extra', fieldType: 'keyword', mapping: { mode: 'source', sourceField: 'extra' }, attributes: { isSearchable: true, isFacetable: false, includeInResponse: true, boostValue: 1, isVectorSource: false } }], USER);
+    // The engine index exists now, so a second upload must not clear the flag: it has no new field in it
+    expect((await call('load_documents', { indexId: id, documents: SAMPLE })).data.reindexDue).toBe(true);
+  });
+
+  it('keeps the flag when a field changed after the engine index was first made (the version moved on)', async () => {
+    const { id } = await makeIndex();
+    const { trackFreshIndex } = await import('@/features/search-index/search-index.service');
+    const { applyFieldEntries } = await import('@/features/search-index/search-index-fields.service');
+    const settle = await trackFreshIndex(id);
+    await applyFieldEntries(id, [{ fieldName: 'late', fieldType: 'keyword', mapping: { mode: 'source', sourceField: 'late' }, attributes: { isSearchable: true, isFacetable: false, includeInResponse: true, boostValue: 1, isVectorSource: false } }], USER);
+    await memoryEngines.of(type).provider.createIndex(((await getSearchIndexById(id))!).name, { settings: {}, mappings: {} } as never);
+    await settle();
+    expect((await getSearchIndexById(id))?.requiresReindex).toBe(true);
   });
 
   it('changes a flag and a type on an index this app did not make (not demo-tagged), and rebuilds it', async () => {

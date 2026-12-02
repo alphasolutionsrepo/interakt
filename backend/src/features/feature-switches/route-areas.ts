@@ -72,6 +72,10 @@ const RULES: readonly Rule[] = [
   // switch goes off would otherwise come back, unremovable, when it is switched on again
   { pattern: under('ai-app-connections'), area: 'core' },
 
+  // The one-time upload link an AI app gives a person: it loads a file into an index. Its handler also
+  // answers "does not work" while AI apps: admin access is off (the permission's areas are Managed indexes only)
+  { pattern: under('ai-app-uploads'), area: 'managed-indexes' },
+
   // ── Search and AI summaries ──────────────────────────────────────────────────
   { pattern: re('search-experiences/generate-instructions'), area: 'ai-summaries' },
   { pattern: under('search-experiences'), area: 'search' },

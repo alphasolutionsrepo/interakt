@@ -40,6 +40,7 @@ vi.mock('./document-writer.service', () => ({
 vi.mock('@/features/search-index/search-index.service', async () => ({
     recordLastJob: async (_id: string, job: unknown) => { state.recorded.push(job); },
     // The real one: it gives the failure the id the response then shows
+    trackFreshIndex: async () => async () => {},
     jobError: (await vi.importActual<typeof import('@/features/search-index/search-index.service')>('@/features/search-index/search-index.service')).jobError,
 }));
 

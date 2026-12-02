@@ -30,6 +30,7 @@ const PAGE_RULES: ReadonlyArray<readonly [RegExp, readonly Permission[]]> = [
   [new RegExp(`^/search-experiences(/|$)`), ['search-experiences:view']],
   [new RegExp(`^/ai-experiences/(create|${ID}/edit)$`), ['ai-experiences:edit']],
   [new RegExp(`^/ai-experiences(/|$)`), ['ai-experiences:view']],
+  [new RegExp(`^/account/ai-apps/upload/${ID}$`), ['documents:edit']],
   [new RegExp(`^/search-indexes/${ID}/upload$`), ['documents:edit']],
   [new RegExp(`^/search-indexes/(create|${ID}/edit|${ID}/mappings)$`), ['search-indexes:edit']],
   [new RegExp(`^/search-indexes(/|$)`), ['search-indexes:view']],

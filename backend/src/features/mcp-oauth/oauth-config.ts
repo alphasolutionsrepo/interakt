@@ -149,6 +149,9 @@ export const CONNECTION_LIFETIME_TEXT_NO_REFRESH = 'It can use Interakt for an h
 /** How long a pairing code works, and how many wrong ones void it (pairing.ts) */
 export const PAIRING = { codeMinutes: 10, maxWrongCodes: 5, attemptsPerMinute: 10 } as const;
 
+/** How long a one-time upload link works (upload-link.ts) */
+export const UPLOAD_LINK = { minutes: 30 } as const;
+
 /** How long the change record of AI apps is kept (removed by the hourly cleanup) */
 export const ACTIVITY_KEPT_DAYS = 365;
 

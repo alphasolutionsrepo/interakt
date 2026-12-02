@@ -4,7 +4,8 @@
  * Uploading documents to an index, for every caller that is not the bulk write API: the admin
  * upload route, the AI app tools and the one-time upload link. The index's last job is recorded
  * (running, then how it ended) so its page shows the upload whoever made it, then the indexer
- * runs, then the one line about it is logged. Callers authenticate and size-check before; this
+ * runs, then the one line about it is logged. When the upload makes the search engine's index (the
+ * first one), a reindex is not due afterwards, since it was built from the fields as they are. Callers authenticate and size-check before; this
  * owns the work and returns the indexer's result with the outcome that was recorded.
  */
 
@@ -14,7 +15,7 @@ import { indexDocuments } from './document-indexer.service';
 import { uploadOutcome } from './upload-outcome';
 
 import type { IndexLastJob } from '@/db/schema/search-index.schema';
-import { jobError, recordLastJob } from '@/features/search-index/search-index.service';
+import { jobError, recordLastJob, trackFreshIndex } from '@/features/search-index/search-index.service';
 import { EMBEDDING_FIELD_NAME } from '@/shared/constants/search-index.constants';
 import { writeFailureLevel } from '@/shared/errors/to-app-error';
 import { createLogger } from '@/shared/logger/logger';
@@ -43,6 +44,7 @@ export async function uploadDocuments(request: UploadRequest): Promise<UploadRes
 
   // The outcome is kept on the index so its page can show it later
   const startedAt = new Date().toISOString();
+  const settleFreshIndex = await trackFreshIndex(searchIndexId);
   await recordLastJob(searchIndexId, { kind: 'upload', status: 'running', startedAt });
   let result: Awaited<ReturnType<typeof indexDocuments>>;
   try {
@@ -51,6 +53,7 @@ export async function uploadDocuments(request: UploadRequest): Promise<UploadRes
     await recordLastJob(searchIndexId, { kind: 'upload', status: 'failed', startedAt, finishedAt: new Date().toISOString(), error: jobError(error) });
     throw error;
   }
+  await settleFreshIndex();
   const outcome = uploadOutcome(result, startedAt, sourceFileName);
   await recordLastJob(searchIndexId, outcome);
 

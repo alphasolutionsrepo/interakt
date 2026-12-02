@@ -7,6 +7,7 @@
  *  - load_documents (change): documents into an index, and which fields came out empty.
  *  - check_index (read): how full each field is, a sample document, whether a reindex is due.
  *  - change_field (change): a field's type, search flags or the place its value is read from.
+ *  - make_upload_link (change): a one-time link the person opens to send a file too big for a chat.
  *
  * Thin on purpose: every tool checks the person's role and area as the matching admin route does
  * (tool-guards.ts) and then calls the services the admin screens call, so the rules (names,
@@ -22,8 +23,10 @@
 import 'server-only';
 
 import { demoInfo, tagDemo } from './demo-tag';
+import { UPLOAD_LINK } from './oauth-config';
 import { requireAll, requireArea, requireChangeable, requireIndex } from './tool-guards';
 import { ToolRefusal, type ReadTool, type SetupTool, type SetupToolResult, type ToolContext } from './tool-types';
+import { makeUploadLink } from './upload-link';
 
 import { selectedSearchProvider } from '@/config/search-provider.config';
 import type { SearchIndexField } from '@/db/schema/search-index-fields.schema';
@@ -240,7 +243,7 @@ const loadDocumentsTool = setupTool({
   title: 'Load documents',
   description:
     'Loads documents into an index and says how many were indexed and which fields came out empty (a field whose path is wrong stays empty in every document: fix it with change_field and load again). '
-    + `Send up to ${MAX_DOCUMENTS} documents per call and stay under about 80 KB of data per call; call again for more. A document with the same id as one already there replaces it, if the index has an idPath. Works on any index you may change.`,
+    + `Send up to ${MAX_DOCUMENTS} documents per call and stay under about 80 KB of data per call; call again for more (or, for a big file, make_upload_link). A document with the same id as one already there replaces it, if the index has an idPath. Works on any index you may change.`,
   inputSchema: z.object({
     indexId,
     documents: z.array(record).min(1).max(MAX_DOCUMENTS),
@@ -443,7 +446,37 @@ const changeFieldTool = setupTool({
   },
 });
 
+// ── make_upload_link ─────────────────────────────────────────────────────────
+
+const makeUploadLinkTool = setupTool({
+  name: 'make_upload_link',
+  title: 'Make upload link',
+  description:
+    'Makes a one-time link for a file too big to send in a chat (more than about 80 KB). Give the link to the person: they open it signed in to Interakt, choose the file, and its documents are loaded into this index. '
+    + `The link works for ${UPLOAD_LINK.minutes} minutes, once, and only for the person you act as. It takes a .json file (a list of documents, up to 10 MB). Afterwards use check_index to see how the fields filled. Works on any index you may change.`,
+  inputSchema: z.object({ indexId }),
+  async run({ indexId: id }, { access, clientId, grantId }) {
+    requireAll(access, 'documents:edit');
+    await requireArea('managed-indexes');
+    const index = await requireIndex(id);
+    await requireChangeable(access, id);
+
+    const { url, minutes } = await makeUploadLink({ userId: access.userId, clientId, grantId, searchIndexId: id });
+    return {
+      data: {
+        url,
+        validMinutes: minutes,
+        indexName: index.displayName,
+        next: 'Give this link to the person and ask them to open it and choose the file. It works once; ask for a new one if it expires. Do not open it yourself.',
+      },
+      // The link is a credential: never in the change record
+      summary: `Made an upload link for "${index.displayName}"`,
+      target: { type: 'search-index', id, name: index.displayName },
+    };
+  },
+});
+
 const fieldState = (f: SearchIndexField) => ({ type: f.fieldType, searchable: f.isSearchable, filter: f.isFacetable, shown: f.includeInResponse, path: f.sourceFieldPath ?? f.sourceFieldName });
 
-export const INDEX_SETUP_TOOLS: SetupTool[] = [createIndexTool, loadDocumentsTool, changeFieldTool];
+export const INDEX_SETUP_TOOLS: SetupTool[] = [createIndexTool, loadDocumentsTool, changeFieldTool, makeUploadLinkTool];
 export const INDEX_READ_TOOLS: ReadTool[] = [suggestFieldsTool, checkIndexTool];
