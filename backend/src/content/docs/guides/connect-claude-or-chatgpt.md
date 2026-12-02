@@ -16,7 +16,7 @@ For now one thing, and it only reads: **Overview** lists the search indexes, sea
 
 - An Admin has switched on **AI apps: admin access** (Settings, Features).
 - Your Interakt server has `SECRETS_ENCRYPTION_KEY` and `AUTH_SECRET` set. If one is missing, Health shows **Sign-in for AI apps** as unhealthy and says what to set.
-- Interakt is reachable on its public address over HTTPS, and that address is what `NEXT_PUBLIC_APP_URL` says. The AI app is sent to it to sign in.
+- Interakt is reachable on its public address over HTTPS, and Interakt knows that address from `NEXTAUTH_URL` (or `AUTH_URL`), which a deployment already sets. It reads `NEXT_PUBLIC_APP_URL` first when that is set, so set it only if the address people use differs from `NEXTAUTH_URL`. The AI app is sent to this address to sign in.
 - The admin address is `https://your-interakt.example/api/v1/admin/mcp`.
 
 ## Connect an AI app
@@ -53,5 +53,5 @@ Claude connects to Interakt from Anthropic's servers, not from your computer. If
 ## If something goes wrong
 
 - **The app says the address is not found**: the switch **AI apps: admin access** is off, or the address is wrong.
-- **The app cannot sign in**: check Health for **Sign-in for AI apps**, and that `NEXT_PUBLIC_APP_URL` is the address people use to open Interakt.
+- **The app cannot sign in**: check Health for **Sign-in for AI apps**, and that the address Interakt uses (`NEXT_PUBLIC_APP_URL` if set, otherwise `NEXTAUTH_URL`, otherwise `AUTH_URL`) is the address people use to open Interakt.
 - **You were signed out**: you were deactivated, your role changed, or an Admin disconnected the app. Connect again once that is sorted out.

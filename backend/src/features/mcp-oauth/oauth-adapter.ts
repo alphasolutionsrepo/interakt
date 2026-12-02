@@ -104,11 +104,18 @@ export class PostgresOAuthAdapter implements Adapter {
     return this.findOne(eq(oauthRecords.userCode, userCode));
   }
 
+  /**
+   * Marks the record used, once: the provider checks `consumed` and then calls this, so two calls
+   * with the same code or refresh token can both pass that check. Only the one that changes the
+   * row succeeds; the other is refused as invalid_grant (the provider's own error for a used code).
+   */
   async consume(id: string): Promise<void> {
-    await db
+    const updated = await db
       .update(oauthRecords)
       .set({ consumedAt: new Date() })
-      .where(and(eq(oauthRecords.kind, this.kind), eq(oauthRecords.id, this.key(id))));
+      .where(and(eq(oauthRecords.kind, this.kind), eq(oauthRecords.id, this.key(id)), isNull(oauthRecords.consumedAt)))
+      .returning({ id: oauthRecords.id });
+    if (updated.length === 0) throw new (await import('oidc-provider')).errors.InvalidGrant(`${this.kind} already consumed`);
   }
 
   async destroy(id: string): Promise<void> {

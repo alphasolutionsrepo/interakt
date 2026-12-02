@@ -8,7 +8,7 @@
  * and the admin MCP address, plus every refusal the sign-in must make.
  */
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 
 import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
@@ -573,6 +573,45 @@ describe('signing in', () => {
     const replay = await token({ grant_type: 'authorization_code', code: done.location.searchParams.get('code')!, redirect_uri: REDIRECT, code_verifier: done.verifier, client_id: clientId, resource: MCP });
     expect(replay).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
     expect((await mcp(tokens.body.access_token, 'tools/list')).status).toBe(401);
+  });
+
+  it('lets only one of two simultaneous redemptions of the same code through', async () => {
+    const { body } = await register();
+    as(await makeUser(ADMIN_ROLE_ID));
+    const done = await authorize(new Browser(), { clientId: body.client_id! });
+    const redeem = () => token({ grant_type: 'authorization_code', code: done.location.searchParams.get('code')!, redirect_uri: REDIRECT, code_verifier: done.verifier, client_id: body.client_id!, resource: MCP });
+    const answers = await Promise.all([redeem(), redeem()]);
+    expect(answers.filter((a) => a.status === 200)).toHaveLength(1);
+    expect(answers.filter((a) => a.status !== 200).map((a) => a.body.error)).toEqual(['invalid_grant']);
+  });
+
+  it('issues plain bearer tokens even when the call carries a DPoP proof (the admin address reads no binding)', async () => {
+    const { body } = await register();
+    as(await makeUser(ADMIN_ROLE_ID));
+    const done = await authorize(new Browser(), { clientId: body.client_id! });
+    const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const part = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const input = `${part({ typ: 'dpop+jwt', alg: 'ES256', jwk: publicKey.export({ format: 'jwk' }) })}.${part({ jti: randomBytes(8).toString('hex'), htm: 'POST', htu: `${ORIGIN}/oauth/token`, iat: Math.floor(Date.now() / 1000) })}`;
+    const proof = `${input}.${sign('sha256', Buffer.from(input), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
+    const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/token`, {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-test-ip': '203.0.113.9', dpop: proof },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code: done.location.searchParams.get('code')!, redirect_uri: REDIRECT, code_verifier: done.verifier, client_id: body.client_id!, resource: MCP }),
+    }));
+    const tokens = (await res.json()) as Record<string, string>;
+    expect(res.status).toBe(200);
+    expect(tokens.token_type).toBe('Bearer');
+    expect((await mcp(tokens.access_token, 'tools/list')).status).toBe(200);
+    const doc = await (await aasRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`))).json();
+    expect(doc.dpop_signing_alg_values_supported).toBeUndefined();
+  });
+
+  it('has no pushed authorization request address: not in the discovery document, and not served', async () => {
+    const doc = await (await aasRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`))).json();
+    expect(doc.pushed_authorization_request_endpoint).toBeUndefined();
+    expect(doc.require_pushed_authorization_requests).toBeUndefined();
+    const par = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/par`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-test-ip': '203.0.113.9' }, body: new URLSearchParams({ client_id: 'x' }) }));
+    expect(par.status).toBe(404);
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'PushedAuthorizationRequest'))).toHaveLength(0);
   });
 
   it('leaves the person\'s Cancel as access_denied, with no code', async () => {
