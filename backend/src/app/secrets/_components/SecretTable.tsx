@@ -7,6 +7,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Table,
@@ -73,6 +74,11 @@ export function SecretTable({ secrets, onEdit, onDelete }: SecretTableProps) {
                 <p className="text-xs text-muted-foreground font-mono mt-0.5">
                   {`{{secret:${secret.name}}}`}
                 </p>
+                {secret.usableForDemos && (
+                  <Badge variant="secondary" className="mt-1 rounded-lg text-[11px]" title="People with the Demo builder role can attach this key to a data source. They never see the value.">
+                    Demo use
+                  </Badge>
+                )}
               </TableCell>
               <TableCell>
                 <code className="font-mono text-sm text-muted-foreground tracking-widest select-none">

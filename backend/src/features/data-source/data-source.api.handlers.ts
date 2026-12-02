@@ -62,7 +62,7 @@ export async function handleCreateDataSource(request: NextRequest) {
       return apiResponse.validationError(validation.error);
     }
 
-    await assertMayWriteSecretConfig(validation.data);
+    await assertMayWriteSecretConfig('data-source', validation.data);
     const dataSource = await service.createDataSource(validation.data, userId);
     logger.info('Created data source', { dataSourceId: dataSource.id, slug: dataSource.slug, userId });
     return apiResponse.success(dataSource, 201);
@@ -120,7 +120,7 @@ export async function handleUpdateDataSource(
     }
 
     // The stored config too: changing only the host of a source that sends a secret redirects it
-    await assertMayWriteSecretConfig(await service.getDataSourceById(id), validation.data);
+    await assertMayWriteSecretConfig('data-source', await service.getDataSourceById(id), validation.data);
 
     // The update schema accepts any object as config; hold it to the type's own schema
     // so an edit can't store a config the executors can't read.

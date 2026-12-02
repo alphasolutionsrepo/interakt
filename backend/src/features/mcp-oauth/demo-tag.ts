@@ -1,7 +1,7 @@
 // src/features/mcp-oauth/demo-tag.ts
 
 /**
- * The demo tag: what an AI app made as a demo (an index made by create_index) is written to
+ * The demo tag: what an AI app made as a demo (an index made by create_index, a data source made by connect_external_index) is written to
  * demo_items with the person, the app and the connection, so a later clean-up can find exactly
  * those items and nothing else. Tagging is the tool's job and happens right after the item is
  * made; a failure to tag is logged and never undoes the item, so the change that was made
@@ -20,7 +20,7 @@ import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('demo-tag');
 
-export type DemoKind = 'search-index';
+export type DemoKind = 'search-index' | 'data-source' | 'search-experience';
 
 /** Who made the item: the connection's person, app and grant */
 export type DemoMaker = { userId: string; clientId: string; grantId: string };

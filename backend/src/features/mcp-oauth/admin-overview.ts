@@ -26,9 +26,10 @@ export const OVERVIEW_LIMIT = 50;
 type Kind = { total: number; items: Row[] } | 'not allowed' | 'turned off';
 
 const EXPERIENCE_FIELDS = only(['id', 'name', 'slug', 'description', 'isActive']);
+// The health status is safe to show (healthy, degraded, error); the health message is not, as it can quote the engine's own text
 const DATA_SOURCE_FIELDS = (row: Row): Row => {
   const { schema: _schema, ...rest } = PICKER_FIELDS.dataSources(row);
-  return rest;
+  return { ...rest, status: row.status };
 };
 
 const readsAny = (access: UserAccess, rule: readonly Parameters<typeof can>[1][]) => rule.some((p) => can(access, p));

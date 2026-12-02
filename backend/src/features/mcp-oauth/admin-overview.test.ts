@@ -80,6 +80,9 @@ describe('the overview tool', () => {
     // The provider's name only: no address, authentication or secret reference, and no field schema
     expect(source.config).toEqual({ provider: 'elasticsearch' });
     expect(source).not.toHaveProperty('schema');
+    // Whether the connection works is shown (the status), never what the engine said about it
+    expect(source.status).toBe('unknown');
+    expect(source).not.toHaveProperty('lastHealthMessage');
     expect(JSON.stringify(out)).not.toMatch(/es\.internal|prod_es_key|secretRef|credentials/);
   });
 

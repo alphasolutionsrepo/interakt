@@ -82,6 +82,7 @@ export async function listSecrets(search?: string) {
       id: secrets.id,
       name: secrets.name,
       description: secrets.description,
+      usableForDemos: secrets.usableForDemos,
       createdAt: secrets.createdAt,
       updatedAt: secrets.updatedAt,
     }).from(secrets);
@@ -101,6 +102,7 @@ export async function createSecret(data: {
   name: string;
   encryptedValue: string;
   description?: string;
+  usableForDemos?: boolean;
   createdBy?: string;
 }, executor: DbExecutor = db) {
   try {
@@ -108,6 +110,7 @@ export async function createSecret(data: {
       name: data.name,
       encryptedValue: data.encryptedValue,
       description: data.description,
+      usableForDemos: data.usableForDemos,
       createdBy: data.createdBy,
     }).returning();
     return created;
@@ -120,6 +123,7 @@ export async function createSecret(data: {
 export async function updateSecret(id: string, data: {
   encryptedValue?: string;
   description?: string;
+  usableForDemos?: boolean;
   updatedBy?: string;
 }, executor: DbExecutor = db) {
   try {

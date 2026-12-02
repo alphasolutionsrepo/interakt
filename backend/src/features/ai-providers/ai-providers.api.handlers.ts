@@ -52,7 +52,7 @@ export async function handleCreateProvider(request: NextRequest) {
 
     // Choosing a vault secret sends its value to this provider's server: only a role that can
     // manage secrets may (a typed key is the admin's own)
-    await assertMayWriteSecretConfig({ apiKeySecret: validation.data.apiKeySecret });
+    await assertMayWriteSecretConfig('ai-provider', { apiKeySecret: validation.data.apiKeySecret });
 
     const provider = await service.createProvider(validation.data);
 
@@ -225,7 +225,7 @@ export async function handleUpdateProvider(
     const storedChosen = existing.apiKeySecret && !existing.apiKeySecretManaged
       ? { apiKeySecret: existing.apiKeySecret }
       : null;
-    await assertMayWriteSecretConfig(storedChosen, { apiKeySecret: bodyValidation.data.apiKeySecret });
+    await assertMayWriteSecretConfig('ai-provider', storedChosen, { apiKeySecret: bodyValidation.data.apiKeySecret });
 
     const provider = await service.updateProvider(idValidation.data.id, bodyValidation.data);
 

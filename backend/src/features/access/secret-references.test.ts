@@ -1,8 +1,16 @@
 // src/features/access/secret-references.test.ts
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { usesSecrets } from './secret-references';
+import { AccessDeniedError } from './access-policy';
+import { assertMayUseSecretsAs, usesSecrets } from './secret-references';
+import type { Permission } from './permissions';
+import type { UserAccess } from './user-access';
+
+// Which keys are marked for demo use: demo_key is, every other name is not
+const demoUse = vi.hoisted(() => vi.fn(async (name: string) => ({ exists: true, usableForDemos: name === 'demo_key' })));
+vi.mock('@/features/secrets/secrets.service', () => ({ secretDemoUse: demoUse }));
+vi.mock('./route-guard', () => ({ checkAccess: vi.fn(), SIGNED_IN: 'signed-in' }));
 
 describe('which configs use a vault secret', () => {
   it('finds every form the executors resolve', () => {
@@ -29,5 +37,47 @@ describe('which configs use a vault secret', () => {
     expect(usesSecrets({ authConfig: { type: 'bearer', secretRef: '  ' } })).toBe(false);
     expect(usesSecrets({ note: 'mentions secretRef and {{secret:}} in text' })).toBe(false);
     expect(usesSecrets(null)).toBe(false);
+  });
+});
+
+describe('who may attach which secrets', () => {
+  const access = (...permissions: Permission[]): UserAccess => ({ userId: 'u', roleId: 'r', roleName: 'R', isAdmin: false, permissions: new Set(permissions) });
+  const bare = (name: string) => ({ connection: { credentials: { secretRef: name } } });
+  const unmarked = (name: string) => `The key "${name}" is not marked for demo use. Ask someone who manages secrets to mark it on the Secrets page.`;
+
+  it('lets a role that manages secrets use any key, in any kind of config', async () => {
+    for (const kind of ['data-source', 'tool', 'mcp-connection', 'ai-provider'] as const) {
+      await expect(assertMayUseSecretsAs(access('secrets:manage'), kind, bare('other_key'))).resolves.toBeUndefined();
+    }
+  });
+
+  it('lets secrets:use attach marked keys to a data source only, found by name in both forms the configs use', async () => {
+    const use = access('secrets:use');
+    await expect(assertMayUseSecretsAs(use, 'data-source', bare('demo_key'))).resolves.toBeUndefined();
+    await expect(assertMayUseSecretsAs(use, 'data-source', { headers: { Authorization: 'Bearer {{secret:demo_key}}' } })).resolves.toBeUndefined();
+    await expect(assertMayUseSecretsAs(use, 'data-source', bare('other_key'))).rejects.toThrow(unmarked('other_key'));
+    await expect(assertMayUseSecretsAs(use, 'data-source', { a: '{{secret:other_key}}' })).rejects.toThrow(unmarked('other_key'));
+    for (const kind of ['tool', 'mcp-connection', 'ai-provider'] as const) {
+      await expect(assertMayUseSecretsAs(use, kind, bare('demo_key'))).rejects.toBeInstanceOf(AccessDeniedError);
+    }
+  });
+
+  it('checks the stored config too: one unmarked key among marked ones refuses', async () => {
+    const use = access('secrets:use');
+    await expect(assertMayUseSecretsAs(use, 'data-source', bare('other_key'), bare('demo_key'))).rejects.toThrow(unmarked('other_key'));
+    await expect(assertMayUseSecretsAs(use, 'data-source', bare('demo_key'), bare('demo_key'))).resolves.toBeUndefined();
+  });
+
+  it('refuses a config nested deeper than any real one, whatever the keys (fail closed)', async () => {
+    let deep: unknown = bare('demo_key');
+    for (let i = 0; i < 100; i++) deep = { a: deep };
+    await expect(assertMayUseSecretsAs(access('secrets:use'), 'data-source', deep)).rejects.toBeInstanceOf(AccessDeniedError);
+  });
+
+  it('refuses a role with neither permission, and asks nothing when the config uses no secret', async () => {
+    await expect(assertMayUseSecretsAs(access('data-sources:edit'), 'data-source', bare('demo_key'))).rejects.toBeInstanceOf(AccessDeniedError);
+    demoUse.mockClear();
+    await expect(assertMayUseSecretsAs(access('data-sources:edit'), 'data-source', { url: 'https://x.test' })).resolves.toBeUndefined();
+    expect(demoUse).not.toHaveBeenCalled();
   });
 });

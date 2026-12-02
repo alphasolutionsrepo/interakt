@@ -129,7 +129,23 @@ export interface HealthCheckResult {
   documentCount?: number;
   storageSizeBytes?: number;
   schema?: DataSourceSchema;
+  /** The engine answered 401 or 403 to a request that carried the key: it refused the key. Only set then. */
+  keyRefusedStatus?: 401 | 403;
   checkedAt: string;
+}
+
+/** The engine refused the key (HTTP 401 or 403); the status is what the engine answered */
+class KeyRefusedError extends Error {
+  constructor(message: string, public readonly status: 401 | 403) {
+    super(message);
+  }
+}
+
+/** The status of a refusal of the key, whichever way the engine call reported it */
+function refusedStatusOf(err: unknown): 401 | 403 | undefined {
+  if (err instanceof KeyRefusedError) return err.status;
+  if (err instanceof ExternalSearchError && (err.status === 401 || err.status === 403)) return err.status;
+  return undefined;
 }
 
 export async function performHealthCheck(id: string): Promise<HealthCheckResult> {
@@ -444,6 +460,9 @@ async function checkExternalIndexHealth(
     }
   }
 
+  // The engine refusing the key shows in any of the requests below that carry it
+  let keyRefusedStatus: 401 | 403 | undefined;
+
   // Step 2: Fetch index statistics (best-effort)
   let documentCount: number | undefined;
   let storageSizeBytes: number | undefined;
@@ -457,6 +476,7 @@ async function checkExternalIndexHealth(
     }
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'Unknown error';
+    keyRefusedStatus ??= refusedStatusOf(err);
     logger.warn('Index stats fetch failed (non-fatal)', { provider: config.provider, error: errMsg });
   }
 
@@ -484,6 +504,7 @@ async function checkExternalIndexHealth(
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : 'Unknown error';
     schemaNote = ` — schema discovery failed: ${errMsg}`;
+    keyRefusedStatus ??= refusedStatusOf(err);
     logger.warn('Schema discovery failed (non-fatal)', {
       provider: config.provider,
       error: errMsg,
@@ -522,6 +543,7 @@ async function checkExternalIndexHealth(
     documentCount,
     storageSizeBytes,
     schema,
+    ...(keyRefusedStatus && { keyRefusedStatus }),
   };
 }
 
@@ -597,9 +619,11 @@ async function probeSitecore(connection: ExternalConnection, now: string): Promi
       checkedAt: now,
     };
   } catch (err) {
+    const keyRefusedStatus = refusedStatusOf(err);
     return {
       status: 'error',
       message: `Cannot query Sitecore Search: ${err instanceof Error ? err.message : 'Unknown error'}`,
+      ...(keyRefusedStatus && { keyRefusedStatus }),
       checkedAt: now,
     };
   }
@@ -668,6 +692,7 @@ async function fetchElasticsearchStats(config: ExternalSearchIndexConfig): Promi
       headers,
     });
 
+    if (response.status === 401 || response.status === 403) throw new KeyRefusedError('Authentication failed — check that the API key is correct', response.status);
     if (!response.ok) return null;
 
     const data = await readJsonAnswer<{
@@ -703,6 +728,7 @@ async function fetchAzureAISearchStats(config: ExternalSearchIndexConfig): Promi
     const url = `${baseUrl}/indexes/${indexName}/stats?api-version=2024-07-01`;
     const response = await fetchOnSameServer(url, { signal: controller.signal, headers });
 
+    if (response.status === 401 || response.status === 403) throw new KeyRefusedError('Authentication failed — verify the secret in the vault contains a valid API key', response.status);
     if (!response.ok) return null;
 
     const data = await readJsonAnswer<{ documentCount?: number; storageSize?: number }>(response, 'Azure AI Search');
@@ -930,7 +956,7 @@ async function discoverElasticsearchSchema(
 
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) {
-        throw new Error('Authentication failed — check that the API key is correct');
+        throw new KeyRefusedError('Authentication failed — check that the API key is correct', response.status);
       }
       return [];
     }
@@ -1058,7 +1084,7 @@ async function discoverAzureAISearchSchema(
       const body = await response.text().catch(() => '');
       logger.warn('Azure AI Search schema fetch failed', { status: response.status, body: body.slice(0, 200) });
       if (response.status === 401 || response.status === 403) {
-        throw new Error('Authentication failed — verify the secret in the vault contains a valid API key');
+        throw new KeyRefusedError('Authentication failed — verify the secret in the vault contains a valid API key', response.status);
       }
       return { fields: [] };
     }

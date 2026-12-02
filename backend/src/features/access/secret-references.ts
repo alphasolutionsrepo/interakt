@@ -2,9 +2,10 @@
 
 /**
  * Configs that send a vault secret somewhere (a tool, an MCP connection, an external data
- * source) can only be created or changed by a role that holds secrets:manage. Otherwise a
- * role without access to secrets could point a config at a secret and a host of its choosing
- * (or change the host of a config that already uses one) and receive the secret's value.
+ * source, an AI provider) can only be created or changed by a role that holds secrets:manage.
+ * The one exception: a role that holds secrets:use may set up a data source with keys an Admin
+ * marked "Demo builders may use this" (and no others). A data source sends its key to the
+ * address it names when the connection is checked, so attaching a key is limited to those.
  *
  * A config uses secrets when it holds a {{secret:name}} template anywhere, or a non-empty
  * field named in SECRET_REFERENCE_FIELDS (the same list the secret delete check uses).
@@ -13,37 +14,71 @@
 import 'server-only';
 
 import { AccessDeniedError } from './access-policy';
-import { SECRET_REFERENCE_FIELDS, SECRET_TEMPLATE_PATTERN } from '@/features/secrets/secret-template';
-import { checkAccess } from './route-guard';
+import { checkAccess, SIGNED_IN } from './route-guard';
+import { can, type UserAccess } from './user-access';
 
-// The executor's own pattern, without the global flag (test() on a /g regex keeps state)
-const SECRET_TEMPLATE = new RegExp(SECRET_TEMPLATE_PATTERN.source);
+import { SECRET_REFERENCE_FIELDS, SECRET_TEMPLATE_PATTERN } from '@/features/secrets/secret-template';
+import { secretDemoUse } from '@/features/secrets/secrets.service';
+
 const SECRET_FIELDS: ReadonlySet<string> = new Set(SECRET_REFERENCE_FIELDS);
 
 /** Deeper than any real config; a deeper one is treated as using a secret (fail closed). */
 const MAX_DEPTH = 64;
 
-export function usesSecrets(value: unknown, depth = 0): boolean {
-  if (depth > MAX_DEPTH) return true;
-  if (value === null || value === undefined) return false;
-  if (typeof value === 'string') return SECRET_TEMPLATE.test(value);
-  if (Array.isArray(value)) return value.some((v) => usesSecrets(v, depth + 1));
-  if (typeof value === 'object') {
-    return Object.entries(value as Record<string, unknown>).some(([k, v]) =>
-      (SECRET_FIELDS.has(k) && typeof v === 'string' && v.trim() !== '') || usesSecrets(v, depth + 1),
-    );
+/** The secret names a config refers to, and whether it nests deeper than any real config (so names beyond may be missed) */
+function referencedSecrets(value: unknown, found: { names: Set<string>; tooDeep: boolean }, depth = 0): void {
+  if (depth > MAX_DEPTH) {
+    found.tooDeep = true;
+    return;
   }
-  return false;
+  if (value === null || value === undefined) return;
+  if (typeof value === 'string') {
+    for (const match of value.matchAll(SECRET_TEMPLATE_PATTERN)) found.names.add(match[1]);
+  } else if (Array.isArray(value)) {
+    for (const v of value) referencedSecrets(v, found, depth + 1);
+  } else if (typeof value === 'object') {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SECRET_FIELDS.has(k) && typeof v === 'string' && v.trim() !== '') found.names.add(v.trim());
+      referencedSecrets(v, found, depth + 1);
+    }
+  }
 }
+
+export function usesSecrets(value: unknown): boolean {
+  const found = { names: new Set<string>(), tooDeep: false };
+  referencedSecrets(value, found);
+  return found.tooDeep || found.names.size > 0;
+}
+
+/** What a config's secret use is limited by: the kind of config it is */
+type SecretUseKind = 'data-source' | 'tool' | 'mcp-connection' | 'ai-provider';
+
+const DEMO_KEY_REFUSAL = (name: string) =>
+  `The key "${name}" is not marked for demo use. Ask someone who manages secrets to mark it on the Secrets page.`;
 
 /**
  * Throws AccessDeniedError (403) when any of the given configs (the stored one and the new
- * one) uses a secret and the caller's role doesn't hold secrets:manage.
+ * one) uses a secret and this person may not: they hold secrets:manage, or hold secrets:use
+ * and the configs are a data source's whose every key is marked for demo use.
  */
-export async function assertMayWriteSecretConfig(...configs: unknown[]): Promise<void> {
-  if (!configs.some((c) => usesSecrets(c))) return;
-  const { response } = await checkAccess('secrets:manage');
-  if (response) {
-    throw new AccessDeniedError('This uses a secret from the vault. Only a role that can manage secrets can set it up or change it.');
+export async function assertMayUseSecretsAs(access: UserAccess, kind: SecretUseKind, ...configs: unknown[]): Promise<void> {
+  const found = { names: new Set<string>(), tooDeep: false };
+  for (const c of configs) referencedSecrets(c, found);
+  if (!found.tooDeep && found.names.size === 0) return;
+  if (can(access, 'secrets:manage')) return;
+  if (kind === 'data-source' && can(access, 'secrets:use') && !found.tooDeep) {
+    for (const name of found.names) {
+      if (!(await secretDemoUse(name)).usableForDemos) throw new AccessDeniedError(DEMO_KEY_REFUSAL(name));
+    }
+    return;
   }
+  throw new AccessDeniedError('This uses a secret from the vault. Only a role that can manage secrets can set it up or change it.');
+}
+
+/** assertMayUseSecretsAs for the signed-in person of the current request (the API handlers) */
+export async function assertMayWriteSecretConfig(kind: SecretUseKind, ...configs: unknown[]): Promise<void> {
+  if (!configs.some((c) => usesSecrets(c))) return;
+  const { access, response } = await checkAccess(SIGNED_IN);
+  if (response) throw new AccessDeniedError('This uses a secret from the vault. Only a role that can manage secrets can set it up or change it.');
+  await assertMayUseSecretsAs(access, kind, ...configs);
 }

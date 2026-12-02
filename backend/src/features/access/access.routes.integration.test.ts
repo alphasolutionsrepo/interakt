@@ -14,7 +14,7 @@ import { eq, sql } from 'drizzle-orm';
 import { NextRequest, NextResponse } from 'next/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ADMIN_ROLE_ID, ALL_PERMISSIONS, REQUIRED_WITH, roleRefusal, type Permission } from './permissions';
+import { ADMIN_ROLE_ID, ALL_PERMISSIONS, DEMO_BUILDER_ROLE_ID, REQUIRED_WITH, roleRefusal, type Permission } from './permissions';
 import * as rolesRepository from './roles.repository';
 import { updateUserAccess } from './roles.repository';
 
@@ -40,6 +40,7 @@ import { aiProviders } from '@/db/schema/ai-providers.schema';
 import { dataSources } from '@/db/schema/data-sources.schema';
 import { mcpConnections } from '@/db/schema/mcp-connections.schema';
 import { roles } from '@/db/schema/roles.schema';
+import { secrets } from '@/db/schema/secrets.schema';
 import { user } from '@/db/schema/users.schema';
 import { forPickers } from '@/features/access/picker-reads';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
@@ -70,6 +71,7 @@ import * as dataSourcesRoute from '@/app/api/data-sources/route';
 import * as dataSourceRoute from '@/app/api/data-sources/[id]/route';
 import * as passwordRoute from '@/app/api/users/[id]/change-password/route';
 import * as secretsRoute from '@/app/api/secrets/route';
+import * as secretRoute from '@/app/api/secrets/[id]/route';
 import * as searchExperiencesRoute from '@/app/api/search-experiences/route';
 import * as scaffoldRoute from '@/app/api/tools/scaffold/route';
 import * as kbDocRoute from '@/app/api/knowledge-base/[id]/route';
@@ -450,6 +452,83 @@ describe('configs that send a vault secret need secrets:manage', () => {
     as(editor);
     const res = await call(dataSourceRoute.PUT, 'PUT', `/api/data-sources/${source.id}`, { name: 'Moved' }, { id: source.id });
     expect(res.status).toBe(403);
+  });
+});
+
+describe('a role with secrets:use', () => {
+  const sourceWith = (slug: string, secretRef: string) => ({
+    name: slug, slug, type: 'search_index_external',
+    config: { provider: 'elasticsearch', connection: { url: 'https://es.example.test', authType: 'api_key', indexName: 'p', credentials: { secretRef } }, searchDefaults: { searchType: 'lexical' }, healthCheck: { enabled: false } },
+  });
+  let builder: string;
+  beforeAll(async () => {
+    builder = await makeUser(await makeRole('Demo builders (test)', ['data-sources:edit', 'tools:edit', 'secrets:use']));
+    await testDb.db.insert(secrets).values([
+      { name: 'demo_key', encryptedValue: 'x', usableForDemos: true },
+      { name: 'private_key', encryptedValue: 'x' },
+    ]);
+  });
+
+  it('may create and change a data source that uses a marked key, and is refused an unmarked one', async () => {
+    as(builder);
+    expect((await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', sourceWith(`demo-ok-${n}`, 'demo_key'))).status).toBe(201);
+    const refused = await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', sourceWith(`demo-no-${n}`, 'private_key'));
+    expect(refused.status).toBe(403);
+    expect(refused.body?.message).toBe('The key "private_key" is not marked for demo use. Ask someone who manages secrets to mark it on the Secrets page.');
+    expect((await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', sourceWith(`demo-missing-${n}`, 'no_such_key'))).status).toBe(403);
+
+    const created = await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', sourceWith(`demo-edit-${n}`, 'demo_key'));
+    const id = (created.body?.data as { id: string }).id;
+    expect((await call(dataSourceRoute.PUT, 'PUT', `/api/data-sources/${id}`, { name: 'Renamed' }, { id })).status).toBe(200);
+    // Pointing the source at an unmarked key is refused, and so is changing a source an Admin set up with one
+    const toPrivate = sourceWith('x', 'private_key').config;
+    expect((await call(dataSourceRoute.PUT, 'PUT', `/api/data-sources/${id}`, { config: toPrivate }, { id })).status).toBe(403);
+    const [adminMade] = await testDb.db.insert(dataSources).values({ name: 'Admin made', slug: `admin-made-${n}`, type: 'search_index_external', config: toPrivate as never }).returning();
+    expect((await call(dataSourceRoute.PUT, 'PUT', `/api/data-sources/${adminMade.id}`, { name: 'Moved' }, { id: adminMade.id })).status).toBe(403);
+  });
+
+  it('is still refused a marked key in a tool, an MCP connection and an AI provider key', async () => {
+    as(builder);
+    const tool = { name: `t-${n}`, slug: `t-${n}`, aiDescription: 'Looks things up over HTTP', executorType: 'http', executorConfig: { baseUrl: 'https://api.example.test/x', method: 'GET', responseMapping: { resultsPath: '$.r' }, authentication: { type: 'header', key: 'X-Key', valueRef: 'demo_key' } } };
+    const t = await call(toolsRoute.POST, 'POST', '/api/tools', tool);
+    expect(t.status, JSON.stringify(t.body)).toBe(403);
+    const mcp = { name: 'Remote', slug: `remote-use-${n}`, serverUrl: 'http://127.0.0.1:9/mcp', authConfig: { type: 'bearer', secretRef: 'demo_key' } };
+    const m = await call(mcpRoute.POST, 'POST', '/api/mcp-connections', mcp);
+    expect(m.status, JSON.stringify(m.body)).toBe(403);
+    const providerRole = await makeRole(`Providers use ${n}`, ['ai-providers:manage', 'secrets:use']);
+    as(await makeUser(providerRole));
+    const provider = { providerKey: `p-use-${n}`, displayName: `P ${n}`, providerType: 'local', connectionType: 'openai_compatible', authType: 'api_key', baseUrl: 'http://127.0.0.1:9/v1', isEnabled: true, apiKeySecret: 'demo_key' };
+    const p = await call(providersRoute.POST, 'POST', '/api/ai-providers', provider);
+    expect(p.status, JSON.stringify(p.body)).toBe(403);
+  });
+
+  it('only a role that manages secrets sees or changes whether a key is marked', async () => {
+    const [row] = await testDb.db.select().from(secrets).where(eq(secrets.name, 'private_key'));
+    as(builder);
+    expect((await call(secretsRoute.GET, 'GET', '/api/secrets')).status).toBe(403);
+    expect((await call(secretRoute.PUT, 'PUT', `/api/secrets/${row.id}`, { usableForDemos: true }, { id: row.id })).status).toBe(403);
+    expect((await testDb.db.select().from(secrets).where(eq(secrets.name, 'private_key')))[0].usableForDemos).toBe(false);
+
+    as(await makeUser(await makeRole(`Keepers mark ${n}`, ['secrets:manage'])));
+    const marked = await call(secretRoute.PUT, 'PUT', `/api/secrets/${row.id}`, { usableForDemos: true }, { id: row.id });
+    expect(marked.status).toBe(200);
+    expect(marked.body?.data).toMatchObject({ name: 'private_key', usableForDemos: true });
+    expect(JSON.stringify(marked.body)).not.toContain('encrypted');
+    const list = await call(secretsRoute.GET, 'GET', '/api/secrets');
+    expect((list.body?.data as Array<{ name: string; usableForDemos: boolean }>).find((x) => x.name === 'private_key')?.usableForDemos).toBe(true);
+    // Unmarked again, so the cases above hold in any order
+    expect((await call(secretRoute.PUT, 'PUT', `/api/secrets/${row.id}`, { usableForDemos: false }, { id: row.id })).status).toBe(200);
+  });
+
+  it('gives the Demo builder role only to someone who holds everything it grants', async () => {
+    const roleId = DEMO_BUILDER_ROLE_ID;
+    const target = await makeUser(await makeRole(`No permissions ${n}`, []));
+    const without = await makeUser(await makeRole(`Users no secrets ${n}`, ['users:manage', 'search-indexes:edit', 'documents:edit', 'data-sources:edit', 'search-experiences:edit', 'playground:use']));
+    as(without);
+    expect((await call(userRoute.PUT, 'PUT', `/api/users/${target}`, { roleId }, { id: target })).status).toBe(403);
+    as(await makeUser(await makeRole(`Users with secrets ${n}`, ['users:manage', 'search-indexes:edit', 'documents:edit', 'data-sources:edit', 'search-experiences:edit', 'playground:use', 'secrets:use'])));
+    const ok = await call(userRoute.PUT, 'PUT', `/api/users/${target}`, { roleId }, { id: target });
+    expect(ok.status, JSON.stringify(ok.body)).toBe(200);
   });
 });
 

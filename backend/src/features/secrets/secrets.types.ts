@@ -21,6 +21,8 @@ export interface SecretMetadataResponse {
   id: string;
   name: string;
   description: string | null;
+  /** Whether a role with secrets:use may attach this key to a data source */
+  usableForDemos: boolean;
   createdAt: Date;
   updatedAt: Date;
 }

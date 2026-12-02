@@ -11,8 +11,9 @@
 
 import 'server-only';
 
+import { EXTERNAL_SETUP_TOOLS } from './external-tools';
 import { INDEX_READ_TOOLS, INDEX_SETUP_TOOLS } from './index-tools';
 
-export const SETUP_TOOLS = [...INDEX_SETUP_TOOLS];
+export const SETUP_TOOLS = [...INDEX_SETUP_TOOLS, ...EXTERNAL_SETUP_TOOLS];
 
 export const READ_TOOLS = [...INDEX_READ_TOOLS];

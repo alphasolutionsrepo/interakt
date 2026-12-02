@@ -90,7 +90,7 @@ export async function handleCreateTool(request: NextRequest) {
       return apiResponse.validationError(validation.error);
     }
 
-    await assertMayWriteSecretConfig(validation.data);
+    await assertMayWriteSecretConfig('tool', validation.data);
     // A tool on the docs data source can end up in the built-in help: only an Admin adds one
     const dataSourceId = (validation.data as { dataSourceId?: string | null }).dataSourceId;
     if (dataSourceId) await assertMayChange('data-source', dataSourceId);
@@ -163,7 +163,7 @@ export async function handleUpdateTool(
     }
 
     // The stored config too: changing only the host of a tool that sends a secret redirects it
-    await assertMayWriteSecretConfig(await service.getToolById(id), validation.data);
+    await assertMayWriteSecretConfig('tool', await service.getToolById(id), validation.data);
     const updated = await service.updateTool(id, validation.data, userId);
     if (!updated) {
       return apiResponse.notFound('Tool not found');

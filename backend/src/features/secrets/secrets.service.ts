@@ -37,6 +37,7 @@ function toMetadataResponse(row: {
   id: string;
   name: string;
   description: string | null;
+  usableForDemos: boolean;
   createdAt: Date;
   updatedAt: Date;
 }): SecretMetadataResponse {
@@ -44,6 +45,7 @@ function toMetadataResponse(row: {
     id: row.id,
     name: row.name,
     description: row.description,
+    usableForDemos: row.usableForDemos,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -65,6 +67,7 @@ export async function createSecret(input: CreateSecretDTO, userId?: string): Pro
     name: input.name,
     encryptedValue,
     description: input.description,
+    usableForDemos: input.usableForDemos,
     createdBy: userId,
   });
 
@@ -88,7 +91,7 @@ export async function updateSecret(id: string, input: UpdateSecretDTO, userId?: 
   const existing = await repository.getSecretById(id);
   if (!existing) return null;
 
-  const updateData: { encryptedValue?: string; description?: string; updatedBy?: string } = {
+  const updateData: { encryptedValue?: string; description?: string; usableForDemos?: boolean; updatedBy?: string } = {
     updatedBy: userId,
   };
 
@@ -97,6 +100,9 @@ export async function updateSecret(id: string, input: UpdateSecretDTO, userId?: 
   }
   if (input.description !== undefined) {
     updateData.description = input.description;
+  }
+  if (input.usableForDemos !== undefined) {
+    updateData.usableForDemos = input.usableForDemos;
   }
 
   const updated = await repository.updateSecret(id, updateData);
@@ -131,6 +137,12 @@ export async function deleteSecret(id: string, userId?: string): Promise<boolean
 /** Whether the vault has a secret by this name. */
 export async function secretExists(name: string, executor?: DbExecutor): Promise<boolean> {
   return (await repository.getSecretByName(name, executor)) !== null;
+}
+
+/** Whether the vault has a secret by this name and whether it is marked for demo use. Never the value. */
+export async function secretDemoUse(name: string): Promise<{ exists: boolean; usableForDemos: boolean }> {
+  const secret = await repository.getSecretByName(name);
+  return { exists: secret !== null, usableForDemos: secret?.usableForDemos ?? false };
 }
 
 /**

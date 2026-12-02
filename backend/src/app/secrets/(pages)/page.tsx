@@ -78,13 +78,14 @@ export default function SecretsPage() {
     setDeleteDialogOpen(true);
   }
 
-  async function handleFormSubmit(data: { name: string; value: string; description?: string }) {
+  async function handleFormSubmit(data: { name: string; value: string; description?: string; usableForDemos: boolean }) {
     if (editingSecret) {
       await updateSecret({
         id: editingSecret.id,
         data: {
           value: data.value || undefined,
           description: data.description,
+          usableForDemos: data.usableForDemos,
         },
       });
     } else {

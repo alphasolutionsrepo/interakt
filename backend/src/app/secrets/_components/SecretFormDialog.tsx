@@ -12,6 +12,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { Loader2, KeyRound, Eye, EyeOff } from 'lucide-react';
 import type { SecretMetadata } from '../_lib/api-client';
@@ -20,7 +21,7 @@ interface SecretFormDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   secret?: SecretMetadata | null;
-  onSubmit: (data: { name: string; value: string; description?: string }) => Promise<void>;
+  onSubmit: (data: { name: string; value: string; description?: string; usableForDemos: boolean }) => Promise<void>;
   isLoading?: boolean;
 }
 
@@ -36,6 +37,7 @@ export function SecretFormDialog({
   const [name, setName] = useState('');
   const [value, setValue] = useState('');
   const [description, setDescription] = useState('');
+  const [usableForDemos, setUsableForDemos] = useState(false);
   const [showValue, setShowValue] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -44,6 +46,7 @@ export function SecretFormDialog({
       setName(secret?.name ?? '');
       setValue('');
       setDescription(secret?.description ?? '');
+      setUsableForDemos(secret?.usableForDemos ?? false);
       setShowValue(false);
       setErrors({});
     }
@@ -57,8 +60,8 @@ export function SecretFormDialog({
         e.name = 'Must start with a lowercase letter and contain only lowercase letters, numbers, and underscores';
     }
     if (!isEdit && !value.trim()) e.value = 'Value is required';
-    if (isEdit && !value.trim() && !description.trim())
-      e.value = 'Provide a new value or description to update';
+    if (isEdit && !value.trim() && !description.trim() && usableForDemos === secret.usableForDemos)
+      e.value = 'Provide a new value, description or demo setting to update';
     if (description && description.length > 500)
       e.description = 'Description must be 500 characters or less';
     setErrors(e);
@@ -72,6 +75,7 @@ export function SecretFormDialog({
       name,
       value,
       description: description.trim() || undefined,
+      usableForDemos,
     });
   }
 
@@ -159,6 +163,17 @@ export function SecretFormDialog({
             {errors.description && (
               <p className="text-xs text-destructive">{errors.description}</p>
             )}
+          </div>
+
+          {/* Demo use */}
+          <div className="flex items-center justify-between gap-4 rounded-xl border p-3">
+            <div className="space-y-0.5">
+              <Label htmlFor="secret-demo-use">Demo builders may use this</Label>
+              <p className="text-xs text-muted-foreground">
+                People with the Demo builder role can attach this key to a data source by its name. They never see the value.
+              </p>
+            </div>
+            <Switch id="secret-demo-use" checked={usableForDemos} onCheckedChange={setUsableForDemos} />
           </div>
 
           <DialogFooter className="pt-2">

@@ -57,7 +57,7 @@ export async function handleCreate(request: NextRequest) {
     const validation = createMcpConnectionSchema.safeParse(body);
     if (!validation.success) return apiResponse.validationError(validation.error);
 
-    await assertMayWriteSecretConfig(validation.data);
+    await assertMayWriteSecretConfig('mcp-connection', validation.data);
     const created = await service.create(validation.data, userId);
 
     // Best-effort initial discovery — failure does not block creation
@@ -105,7 +105,7 @@ export async function handleUpdate(request: NextRequest, context: { params: Prom
     if (!validation.success) return apiResponse.validationError(validation.error);
 
     // The stored config too: changing only the URL of a connection that sends a secret redirects it
-    await assertMayWriteSecretConfig(await service.getById(id), validation.data);
+    await assertMayWriteSecretConfig('mcp-connection', await service.getById(id), validation.data);
     const updated = await service.update(id, validation.data, userId);
     return apiResponse.success(updated);
   } catch (error) {
