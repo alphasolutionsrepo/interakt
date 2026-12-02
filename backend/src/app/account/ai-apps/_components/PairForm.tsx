@@ -6,15 +6,15 @@ import { useState } from 'react';
 
 import type { AiAppConnection } from '../_lib/api-client';
 import { codeHint } from '../_lib/connection-view';
-import { usePair } from '../_lib/hooks/useConnections';
+import type { usePair } from '../_lib/hooks/useConnections';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { errorText } from '@/shared/api/api-error';
 
 /** The box where the person enters the code the AI app showed them (their own connection, code pending) */
-export function PairForm({ connection: c }: { connection: AiAppConnection }) {
-  const pair = usePair();
+/** The try (`pair`) belongs to the card, so its answer is still there when the code is void and this box is gone */
+export function PairForm({ connection: c, pair }: { connection: AiAppConnection; pair: ReturnType<typeof usePair> }) {
   const [code, setCode] = useState('');
   return (
     <form

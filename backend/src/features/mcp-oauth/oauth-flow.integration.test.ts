@@ -24,6 +24,7 @@ const ORIGIN = vi.hoisted(() => {
   return 'http://localhost:3000';
 });
 
+import { recordChange } from './change-record';
 import { listConnections } from './connections.service';
 import { consentCsrfToken } from './consent-csrf';
 import { answerConsent, beginInteraction, isProblem, PROBLEM_TEXT, showConsent } from './interaction-flow';
@@ -1978,6 +1979,17 @@ describe('an AI app is read-only until its person enters the code it shows', () 
     await testDb.db.update(aiAppActivity).set({ createdAt: new Date(Date.now() - 61_000) });
     await tool(accessToken, 'make_thing', { name: 'A' });
     expect(await refusals()).toHaveLength(2);
+  });
+
+  it('a different refusal of the same tool within the minute is its own row, and simultaneous identical ones are one row', async () => {
+    const { grantId } = await waiting();
+    const refusals = () => testDb.db.select().from(aiAppActivity).where(and(eq(aiAppActivity.grantId, grantId), eq(aiAppActivity.outcome, 'refused')));
+    const entry = { userId: '00000000-0000-4000-8000-000000000001', clientId: 'c1', grantId, tool: 'make_thing', outcome: 'refused' as const };
+    await Promise.all(Array.from({ length: 5 }, () => recordChange({ ...entry, summary: 'Refused: write access not granted (make a thing)' })));
+    expect(await refusals()).toHaveLength(1);
+    await recordChange({ ...entry, summary: 'Refused: your role can\'t make a thing' });
+    await recordChange({ ...entry, summary: 'Refused: your role can\'t make a thing' });
+    expect((await refusals()).map((r) => r.summary).sort()).toEqual(['Refused: write access not granted (make a thing)', 'Refused: your role can\'t make a thing']);
   });
 
   it('a change the person\'s role does not allow is a refusal, told not to retry, not a failure', async () => {
