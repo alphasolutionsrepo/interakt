@@ -25,6 +25,7 @@ import { setupTool, ToolRefusal, type SetupTool, type SetupToolResult } from './
 
 import { assertMayUseSecretsAs } from '@/features/access/secret-references';
 import { can, type UserAccess } from '@/features/access/user-access';
+import { applyAddressPolicy } from '@/features/data-source/address-policy';
 import { createDataSource, deleteDataSource, getDataSourceById, getDataSourceBySlug, performHealthCheck, type HealthCheckResult } from '@/features/data-source/data-source.service';
 import { createDataSourceSchema } from '@/features/data-source/data-source.validation';
 import { searchExternalSource } from '@/features/data-source/external-search/external-search.service';
@@ -69,7 +70,7 @@ function unusableKeyRefusal(secretName: string): string {
 async function checkKey(access: UserAccess, input: ConnectInput): Promise<void> {
   if (input.authType === 'none') return;
   if (!input.secretName) throw new ToolRefusal('Say which stored key to use (secretName), or set authType to "none" for an engine that needs no key.');
-  const config = { connection: { credentials: { secretRef: input.secretName } } };
+  const config = { type: 'search_index_external', connection: { credentials: { secretRef: input.secretName } } };
   if (can(access, 'secrets:manage')) {
     if (!(await secretDemoUse(input.secretName)).exists) throw new ToolRefusal(`Save the key at ${publicBaseUrl()}/secrets under the name "${input.secretName}", then tell me when it's saved.`);
   } else if (can(access, 'secrets:use')) {
@@ -128,7 +129,8 @@ const connectExternalIndexTool = setupTool({
     if (addressProblem) throw new ToolRefusal(addressProblem);
     if (await getDataSourceBySlug(slug)) throw new ToolRefusal(`A data source with the name "${input.name}" already exists. Choose another name.`);
 
-    const created = await createDataSource(data, access.userId);
+    // The server limits where the source may connect, by who saves it (applied again at every request)
+    const created = await createDataSource({ ...data, config: applyAddressPolicy(data.config, access) } as typeof data, access.userId);
     // Tagged before the check, so a failure after this still leaves it found by the clean-up
     const tagged = await tagDemo('data-source', created.id, { userId: access.userId, clientId, grantId }, input.demo ?? input.name);
     let verdict: Verdict;

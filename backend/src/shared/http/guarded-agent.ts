@@ -1,0 +1,69 @@
+// src/shared/http/guarded-agent.ts
+
+/**
+ * The HTTP agents external-index requests are sent through. The address a request connects to is
+ * checked where the connection is made: the host is resolved there and every address it
+ * resolves to must be allowed, so the address checked is the address connected to (a name that
+ * answers differently the second time can't get past a check made earlier). An address written
+ * as a number has no lookup, so it is checked before the request.
+ *
+ *  - Link-local and cloud-service addresses are refused on every agent.
+ *  - The public-only agent also refuses private addresses and this machine. A name that does
+ *    not resolve fails on either agent, as it would anyway.
+ *
+ * One agent of each, kept for the life of the process, so connections are reused.
+ */
+
+import { lookup as dnsLookup, type LookupAddress } from 'node:dns';
+import { isIP } from 'node:net';
+
+import { Agent, type Dispatcher } from 'undici';
+
+import { classifyAddress } from './address-class';
+
+/** Which addresses a source may reach: 'public-only' adds private networks to what is refused */
+export type AddressPolicy = 'public-only';
+
+/** The address was refused by the rule above; its message is plain words for the person */
+export class AddressNotAllowedError extends Error {
+  constructor(why: 'link-local' | 'private') {
+    super(why === 'private' ? "That address is not allowed: it is inside a private network, or can't be reached from here." : "That address can't be used.");
+    this.name = 'AddressNotAllowedError';
+  }
+}
+
+/** Why this address is refused under the policy, or null when it is allowed */
+const refusalOf = (address: string, publicOnly: boolean): 'link-local' | 'private' | null => {
+  const kind = classifyAddress(address);
+  return kind === 'link-local' ? 'link-local' : publicOnly && kind === 'private' ? 'private' : null;
+};
+
+/** Checked before a request to an address written as a number (no lookup happens for it) */
+export function assertLiteralAllowed(url: string, policy: AddressPolicy | undefined): void {
+  // An address that can't be read as a URL is left to fetch, which refuses it
+  const host = URL.canParse(url) ? new URL(url).hostname.replace(/^\[|\]$/g, '') : '';
+  const why = isIP(host) ? refusalOf(host, policy === 'public-only') : null;
+  if (why) throw new AddressNotAllowedError(why);
+}
+
+type LookupCallback = (error: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void;
+
+function guardedLookup(publicOnly: boolean) {
+  return (hostname: string, options: { all?: boolean; family?: number | string; hints?: number }, callback: LookupCallback): void => {
+    dnsLookup(hostname, { ...options, all: true } as never, (error, addresses) => {
+      const found = (addresses as unknown as LookupAddress[] | undefined) ?? [];
+      if (error) return callback(error, '', 0);
+      const reasons = found.map((a) => refusalOf(a.address, publicOnly));
+      if (found.length === 0 || reasons.some(Boolean)) return callback(new AddressNotAllowedError(reasons.includes('link-local') ? 'link-local' : 'private'), '', 0);
+      return options.all ? callback(null, found) : callback(null, found[0].address, found[0].family);
+    });
+  };
+}
+
+const agents: Partial<Record<'default' | 'public-only', Agent>> = {};
+
+/** The agent for this policy, made on first use */
+export function agentFor(policy: AddressPolicy | undefined): Dispatcher {
+  const key = policy ?? 'default';
+  return (agents[key] ??= new Agent({ connect: { lookup: guardedLookup(policy === 'public-only') as never } }));
+}

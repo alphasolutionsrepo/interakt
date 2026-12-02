@@ -59,5 +59,6 @@ export async function resolveExternalConnection(
     apiKey,
     authType: conn.authType,
     providerSettings: config.providerSettings ?? {},
+    ...(config.addressPolicy && { addressPolicy: config.addressPolicy }),
   };
 }

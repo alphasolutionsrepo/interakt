@@ -20,7 +20,8 @@ describe('the kind of place an address is', () => {
     ['http://192.168.1.5', 'private'], ['http://0.0.0.0', 'private'], ['http://[::1]:9200', 'private'], ['http://[fc00::1]', 'private'],
     ['http://[::ffff:10.0.0.1]', 'private'], ['http://2130706433', 'private'],
     ['http://169.254.169.254/latest', 'link-local'], ['http://[fe80::1]', 'link-local'], ['http://[fd00:ec2::254]', 'link-local'], ['http://metadata.google.internal', 'link-local'],
-    ['http://[::ffff:169.254.169.254]', 'link-local'], ['http://8.8.8.8', 'public'], ['http://172.32.0.1', 'public'],
+    ['http://[::ffff:169.254.169.254]', 'link-local'], ['http://[::ffff:127.0.0.1]', 'private'], ['http://[::ffff:a9fe:a9fe]', 'link-local'], ['http://[::ffff:7f00:1]', 'private'],
+    ['http://[64:ff9b::7f00:1]', 'private'], ['http://[64:ff9b::a9fe:a9fe]', 'link-local'], ['http://[64:ff9b::808:808]', 'public'], ['http://[::ffff:808:808]', 'public'], ['http://[::127.0.0.1]', 'private'], ['http://8.8.8.8', 'public'], ['http://172.32.0.1', 'public'],
   ])('%s is %s', async (url, kind) => {
     dns.answers.localhost = ['127.0.0.1'];
     expect(await classifyUrlHost(url)).toBe(kind);
