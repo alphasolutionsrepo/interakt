@@ -79,7 +79,7 @@ export function registerSetupTool(server: McpServer, connection: McpConnection, 
           return text(message, true);
         }
         const result = await tool.run(args, connection);
-        await note(result.outcome ?? 'done', result.summary, result.target);
+        if (result.record !== false) await note(result.outcome ?? 'done', result.summary, result.target);
         return { content: [{ type: 'text' as const, text: JSON.stringify(result.data) }], structuredContent: result.data, ...(result.outcome === 'failed' && { isError: true as const }) };
       } catch (error) {
         const answer = answerFor(error, 'change');

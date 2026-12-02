@@ -77,6 +77,6 @@ describe('the oauth-cleanup job in the jobs engine', () => {
       { kind: 'AccessToken', id: 'old', payload: {}, expiresAt: new Date(Date.now() - 60_000) },
       { kind: 'AccessToken', id: 'live', payload: {}, expiresAt: new Date(Date.now() + 60_000) },
     ]);
-    await expect(pg.work.get('oauth-cleanup')!([{ id: 'job-1', data: {} }])).resolves.toEqual({ removed: 1 });
+    await expect(pg.work.get('oauth-cleanup')!([{ id: 'job-1', data: {} }])).resolves.toEqual({ removed: 1, orphanDemoTags: 0 });
   });
 });

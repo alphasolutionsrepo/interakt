@@ -40,6 +40,8 @@ export type SetupToolResult = {
   target?: AiAppActivityTarget;
   /** 'failed' when the tool ran but the change did not (nothing could be loaded): the data is still told, and the record says failed. Done when left out. */
   outcome?: 'done' | 'failed';
+  /** false: nothing was changed (a preview, a list), so no change record is written. Written when left out. */
+  record?: false;
 };
 
 type ToolBase = {

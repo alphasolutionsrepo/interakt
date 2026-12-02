@@ -31,6 +31,21 @@ With these tools an AI app can put a search on that data, try it and hand it to 
 - **Try search experience** searches an experience for a phrase, as the Test page does, and shows the number of results and the top five with their links. It changes nothing, and the search is counted as a test, not real traffic. It can also write the AI summary, but only when asked: that spends AI tokens, and each person can ask for 10 summaries a minute. It needs the permission to use the playgrounds, and **Playground** on.
 - **Share search experience** gives you the code to paste into a web page and the page in Interakt where you manage the experience. It can also turn the experience's own AI-app (MCP) address on or off: anyone with that address can search what the experience shows, and it works only while **AI apps (MCP)** is on. The code holds the experience's public access token, so the app gives it to you only. It needs the permission to edit search experiences, and the built-in help's experience stays Admin-only.
 
+## Ready-made demo plans
+
+**Demo recipes** (reads only) gives the app step-by-step plans for the demos people ask for most: search over a JSON file, and search over an index that lives on another server. Each plan lists the tools to call in order and where to ask you something (the demo's name, the sample data, whether you want an AI summary). The plans offered are the ones your role and the switched-on features allow, and the app is told why the others are not available. Apps that show prompts also list each plan as a prompt (named `recipe_` and the plan, such as `recipe_search-from-json`), a ready-made starting point you can pick. A plan only names tools: each tool still checks your role and needs write access as usual.
+
+## Cleaning up a demo
+
+Give every item of one demo the same demo name, and **Clean up demo** removes them together once the demo is over. **Overview** lists the demos you made, with how many items of each kind.
+
+It works in two steps, because it deletes:
+
+1. The app calls it with the demo's name. Nothing is removed. It lists what it would remove and what it would keep, with the reason for each, and gives a short confirm code that works once, for 10 minutes, on that connection and for exactly that list.
+2. After you agree, the app calls it again with the same name and the code. If anything changed in between, or the code is wrong, used or too old, nothing is removed and the app is told to start again.
+
+It removes only your own demos, from any of your connections. An Admin can ask it to clean up someone else's. Each item still needs the permission its own delete needs, and the built-in help stays Admin-only. It keeps, and says why, an item your role may not delete, one someone else changed since the demo made it, a search index that a search experience outside the demo still uses, and a data source that a search experience or tool outside the demo still uses. If one item cannot be removed, the others still are, and it says which was kept and to try again. Tags left for items that were deleted elsewhere are cleared with it, and an hourly job clears the rest. The activity record shows the counts and the demo's name only.
+
 The built-in help's index stays Admin-only, as in Interakt itself. Every change is written to the activity record, with counts and names but never what a document says, a key's name or an address.
 
 ## Before you start

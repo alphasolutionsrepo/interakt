@@ -75,7 +75,7 @@ const fieldName = z.string().min(1).max(100);
 const createSchema = z.object({
   name: z.string().min(2).max(100).describe('The experience name, such as "Store search". Must not be used by another experience'),
   description: z.string().max(1000).optional(),
-  demo: z.string().min(1).max(200).optional().describe('A label for the demo this experience belongs to. Default: the experience name'),
+  demo: z.string().min(1).max(200).optional().describe('A label for the demo this experience belongs to. Default: the experience name. Use the same demo label on every item of one demo, so clean_up_demo removes them together'),
   indexIds: z.array(z.string().uuid()).max(MAX_SOURCES).default([]).describe('Managed indexes to search (indexId from create_index or the overview tool)'),
   externalSourceIds: z.array(z.string().uuid()).max(MAX_SOURCES).default([]).describe('External indexes to search (dataSourceId from connect_external_index or the overview tool)'),
   aiSummary: z.boolean().default(false).describe('Write an AI summary above the results. Off by default: it spends AI tokens on every search. Needs a default chat model'),

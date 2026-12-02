@@ -140,7 +140,7 @@ function checkFieldSpecs(fields: Array<z.infer<typeof fieldSpec>>): void {
 const createIndexSchema = z.object({
   name: z.string().min(2).max(100).describe('The index name, such as "Fashion demo". Must not be used by another index'),
   description: z.string().max(1000).optional(),
-  demo: z.string().min(1).max(200).optional().describe('A label for the demo this index belongs to. Default: the index name'),
+  demo: z.string().min(1).max(200).optional().describe('A label for the demo this index belongs to. Default: the index name. Use the same demo label on every item of one demo, so clean_up_demo removes them together'),
   idPath: z.string().min(1).max(200).optional().describe('Where each document\'s own id is read from, if it has one. Loading the file again then replaces documents instead of adding copies. A field that reads this path is kept as the id field'),
   fields: z.array(fieldSpec).min(1).max(MAX_FIELDS),
 });
