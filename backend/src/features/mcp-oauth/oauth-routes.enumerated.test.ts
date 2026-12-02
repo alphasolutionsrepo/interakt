@@ -10,7 +10,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.hoisted(() => {
-  process.env.NEXT_PUBLIC_APP_URL = 'http://localhost:3000';
+  process.env.NEXTAUTH_URL = 'http://localhost:3000';
   process.env.AUTH_SECRET = 'integration-secret-integration-secret';
   process.env.SECRETS_ENCRYPTION_KEY = 'ef'.repeat(32);
 });
