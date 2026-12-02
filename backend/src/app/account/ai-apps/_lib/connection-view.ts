@@ -6,14 +6,6 @@ import type { AiAppConnection } from './api-client';
 
 export const connectionKeys = { all: ['ai-app-connections'] as const, scope: (scope: string) => ['ai-app-connections', scope] as const, records: (grantId: string) => ['ai-app-connections', 'records', grantId] as const };
 
-const SCOPE_WORDS: Record<string, string> = {
-  'mcp:admin': 'Use Interakt\'s admin tools as you, within your role',
-  offline_access: 'Stays signed in',
-};
-
-/** "Use Interakt's admin tools as you, within your role" for a scope id the server stores */
-export const scopeWords = (scope: string): string => SCOPE_WORDS[scope] ?? scope;
-
 /** The person a connection belongs to, for the list of everyone's */
 export const ownerLabel = (c: Pick<AiAppConnection, 'userName' | 'userEmail' | 'userId'>): string => c.userName ? `${c.userName} (${c.userEmail})` : (c.userEmail ?? c.userId);
 
@@ -33,19 +25,24 @@ export async function confirmDisconnect(grantId: string | undefined, disconnect:
   close();
 }
 
-/** What an app may do now, in everyday words (the sentence says why, and where to change it, in changesHint) */
-export const changesStatus = (c: Pick<AiAppConnection, 'changes'>, when: (iso: string) => string): string =>
-  c.changes.state === 'allowed' ? `Can make changes${c.changes.since ? ` (since ${when(c.changes.since)})` : ''}` : c.changes.state === 'waiting' ? 'Waiting for a code' : 'Can only look';
+/** The badge: what the app can do now. `since` goes beside it, muted, only while write access is granted. */
+export const writeStatus = (c: Pick<AiAppConnection, 'changes'>): { label: string; since: string | null } =>
+  c.changes.state === 'write-access'
+    ? { label: 'Write access', since: c.changes.since }
+    : { label: c.changes.state === 'code-pending' ? 'Read-only \u00b7 code pending' : 'Read-only', since: null };
 
-/** Under the status, for the connection's own person: what to do next */
-export const changesHint = (c: Pick<AiAppConnection, 'appName' | 'changes'>): string =>
-  c.changes.state === 'allowed'
-    ? 'Changes it makes are listed under Recent changes.'
-    : c.changes.state === 'waiting'
-      ? `Type the code ${c.appName} showed you.`
-      : `To let it make changes, ask ${c.appName} to allow changes, then type the code it shows.`;
+/** The muted line under the app name: where it was connected from, when, and when it was last used (parts that are missing are left out) */
+export function connectedLine(c: Pick<AiAppConnection, 'connectedFrom' | 'connectedAt' | 'lastActiveAt'>, ago: (iso: string) => string): string {
+  return [
+    c.connectedFrom && `Connected from ${c.connectedFrom}`,
+    c.connectedAt && `${c.connectedFrom ? 'connected' : 'Connected'} ${ago(c.connectedAt)}`,
+    c.lastActiveAt && `last active ${ago(c.lastActiveAt)}`,
+  ].filter(Boolean).join(' \u00b7 ');
+}
 
-/** Under the status, for someone looking at another person's connection: they can't allow changes for them */
-export const changesHintForOthers = 'Only the person who signed in can allow changes.';
+/** What the card says to do next, for a connection that has no write access */
+export const readOnlyHint = (appName: string): string => `To grant ${appName} write access, ask ${appName} to request write access, then enter the code it shows.`;
+export const codeHint = (appName: string): string => `Enter the 6-digit code ${appName} showed you.`;
 
-export const outcomeWords: Record<string, string> = { done: 'Done', refused: 'Refused', failed: 'Failed' };
+/** In the list of everyone's, where nobody but the connection's person can grant write access */
+export const writeAccessOwnerOnly = 'Only the person who signed in can grant write access.';

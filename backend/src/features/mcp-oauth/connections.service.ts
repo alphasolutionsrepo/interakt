@@ -37,7 +37,7 @@ export type AiAppConnection = {
   lastActiveAt: string | null;
   /** Browser and system the person allowed it in, e.g. "Chrome on macOS"; null for a connection made before this was kept */
   connectedFrom: string | null;
-  /** Whether the app may make changes: only looking until the person enters the app's code (pairing.ts) */
+  /** Whether the app has write access: read-only until the person enters the app's code (pairing.ts) */
   changes: ChangeState;
 };
 
@@ -123,7 +123,7 @@ export async function listConnections(filter: { userId?: string } = {}): Promise
       connectedAt: iso(p.iat) ?? grant.createdAt.toISOString(),
       lastActiveAt: lastById.get(grant.id)?.toISOString() ?? null,
       connectedFrom: devices.get(grant.id) ?? null,
-      changes: pairing.get(grant.id) ?? { state: 'look-only', since: null },
+      changes: pairing.get(grant.id) ?? { state: 'read-only', since: null },
     }];
   });
 }

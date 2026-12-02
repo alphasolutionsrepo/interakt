@@ -36,7 +36,7 @@ export function usePair() {
   return useMutation({
     mutationFn: ({ grantId, code }: { grantId: string; code: string }) => pairApp(grantId, code),
     onSuccess: () => {
-      toast.success('Changes allowed');
+      toast.success('Write access granted');
       queryClient.invalidateQueries({ queryKey: connectionKeys.all });
     },
     // A void code ("ask for a new code") changes what the row says, so the list is read again
@@ -49,10 +49,10 @@ export function useUnpair() {
   return useMutation({
     mutationFn: unpairApp,
     onSuccess: () => {
-      toast.success('Back to look-only');
+      toast.success('Write access revoked');
       queryClient.invalidateQueries({ queryKey: connectionKeys.all });
     },
-    onError: (error: unknown) => toast.error(errorText(error, 'Could not go back to look-only')),
+    onError: (error: unknown) => toast.error(errorText(error, 'Could not revoke write access')),
   });
 }
 

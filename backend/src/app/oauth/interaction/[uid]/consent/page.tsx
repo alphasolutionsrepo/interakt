@@ -111,7 +111,7 @@ export default async function ConsentPage({ params, searchParams }: Props) {
           )}
           <div className="space-y-1 rounded-xl border border-border/60 bg-muted/40 p-3 text-sm">
             <p><strong>{`Only continue if you started this from your own ${view.verified ? view.appName : 'AI app'} just now.`}</strong>{' If someone sent you this link, choose Cancel.'}</p>
-            <p>{`${view.appName} can only look until you enter a code it shows you.`}</p>
+            <p><strong>Read-only at first.</strong>{` ${view.appName} can view your Interakt setup but can't change anything. To grant write access, you'll enter a 6-digit code that ${view.appName} shows you.`}</p>
           </div>
           <div>
             <p className="mb-2 text-sm font-medium">This app will be able to</p>

@@ -8,7 +8,7 @@
  * (access/user-access.service.ts). Routes gate these with withPermission(SIGNED_IN).
  *
  * Allowing changes (pairing.ts): POST /api/ai-app-connections/[grantId]/pair { code } and DELETE
- * (back to look-only) are for the connection's own person ONLY, not for a user manager: the code
+ * (revoke write access) are for the connection's own person ONLY, not for a user manager: the code
  * proves the person who allowed the connection is the one looking at that AI app. GET .../activity
  * lists the connection's change record, for its person or a user manager.
  */
@@ -81,14 +81,14 @@ export async function handleDisconnect(_request: NextRequest, grantId: string) {
 const PAIR_MESSAGES = {
   wrong: (app: string) => `That code doesn't match. Check the code ${app} showed you.`,
   'too-many': (app: string) => `Too many wrong codes. Ask ${app} for a new code.`,
-  'no-code': (app: string) => `There is no code waiting. Ask ${app} for a new code.`,
+  'no-code': (app: string) => `There is no code pending. Ask ${app} for a new code.`,
 } as const;
 
 /** The grant's id when it is the caller's own; otherwise the response to send (404 for no such connection, 403 for someone else's) */
 async function ownConnection(access: UserAccess, grantId: string): Promise<{ clientId: string } | Response> {
   const owner = await grantOwner(grantId);
   if (!owner) return apiResponse.notFound('That connection was not found');
-  if (owner !== access.userId) return apiResponse.forbidden('Only the person who signed in can allow changes for this connection.');
+  if (owner !== access.userId) return apiResponse.forbidden('Only the person who signed in can grant write access for this connection.');
   const mine = (await listConnections({ userId: access.userId })).find((c) => c.id === grantId);
   if (!mine) return apiResponse.notFound('That connection was not found');
   return { clientId: mine.clientId };
@@ -124,7 +124,7 @@ export async function handlePair(request: NextRequest, grantId: string) {
       logger.info('An AI app code was not accepted', { grantId, userId: access.userId, result });
       return apiResponse.badRequest(PAIR_MESSAGES[result](appName));
     }
-    await recordChange({ userId: access.userId, clientId: own.clientId, grantId, appName, tool: 'allow_changes', outcome: 'done', summary: 'Allowed changes' });
+    await recordChange({ userId: access.userId, clientId: own.clientId, grantId, appName, tool: 'request_write_access', outcome: 'done', summary: 'Write access granted (code confirmed)' });
     return apiResponse.success({ paired: true });
   });
 }
@@ -132,7 +132,7 @@ export async function handlePair(request: NextRequest, grantId: string) {
 export async function handleUnpair(_request: NextRequest, grantId: string) {
   return onOwnConnection(grantId, 'unpairAiApp', async (access, own) => {
     await unpair(grantId);
-    await recordChange({ userId: access.userId, clientId: own.clientId, grantId, appName: await appNameOf(own.clientId), tool: 'back_to_look_only', outcome: 'done', summary: 'Went back to look-only' });
+    await recordChange({ userId: access.userId, clientId: own.clientId, grantId, appName: await appNameOf(own.clientId), tool: 'revoke_write_access', outcome: 'done', summary: 'Write access revoked' });
     return apiResponse.success({ paired: false });
   });
 }

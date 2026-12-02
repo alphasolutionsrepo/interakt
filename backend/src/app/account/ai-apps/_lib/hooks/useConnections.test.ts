@@ -40,10 +40,10 @@ describe('useDisconnect', () => {
 describe('usePair and useUnpair', () => {
   beforeEach(() => vi.clearAllMocks());
 
-  it('after a right code: toasts and reads the list again, so the row says it can make changes', () => {
+  it('after a right code: toasts and reads the list again, so the card says write access', () => {
     usePair();
     h.options.onSuccess();
-    expect(h.success).toHaveBeenCalledWith('Changes allowed');
+    expect(h.success).toHaveBeenCalledWith('Write access granted');
     expect(h.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['ai-app-connections'] });
   });
 
@@ -54,10 +54,10 @@ describe('usePair and useUnpair', () => {
     expect(h.invalidateQueries).toHaveBeenCalledWith({ queryKey: ['ai-app-connections'] });
   });
 
-  it('going back to look-only: toasts and reads the list again; a failure says why', () => {
+  it('revoking write access: toasts and reads the list again; a failure says why', () => {
     useUnpair();
     h.options.onSuccess();
-    expect(h.success).toHaveBeenCalledWith('Back to look-only');
+    expect(h.success).toHaveBeenCalledWith('Write access revoked');
     h.options.onError(new ApiError('That connection was not found', 404));
     expect(h.error).toHaveBeenCalledWith('That connection was not found');
   });

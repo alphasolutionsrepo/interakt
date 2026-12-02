@@ -2,8 +2,8 @@
 
 /**
  * The change record of AI apps (table ai_app_activity): one row for every change an AI app tried
- * to make as a person (done, refused because the connection could only look, or failed), and for
- * allowing changes and going back to look-only. Short plain text only: never a secret or what a
+ * to make as a person (done, refused because the connection was read-only, or failed), and for
+ * granting and revoking write access. Short plain text only: never a secret or what a
  * document says. Writing it never fails the change itself: a failure is logged.
  */
 

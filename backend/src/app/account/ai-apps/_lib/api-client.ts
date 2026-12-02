@@ -24,7 +24,7 @@ export async function pairApp(grantId: string, code: string): Promise<void> {
 }
 
 export async function unpairApp(grantId: string): Promise<void> {
-  await handleApiResponse(await fetch(pairUrl(grantId), { method: 'DELETE' }), 'Could not go back to look-only');
+  await handleApiResponse(await fetch(pairUrl(grantId), { method: 'DELETE' }), 'Could not revoke write access');
 }
 
 export async function getChangeRecords(grantId: string): Promise<ChangeRecord[]> {

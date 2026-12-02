@@ -4,7 +4,7 @@
  * The admin MCP endpoint (/api/v1/admin/mcp): an MCP server for AI apps signed in as a person.
  * Every call runs as that person within their role. A connection starts out able only to look
  * (the read tool `overview`); the tools that change something (setup-tools.ts) work once the
- * person has typed the code `allow_changes` gives (pairing.ts). Every request is logged with the person, the app, the MCP
+ * person has typed the code `request_write_access` gives (pairing.ts). Every request is logged with the person, the app, the MCP
  * method and, for a tool call, the tool; one refused after sign-in (limit, method, body) is logged
  * with why. A caller who is not signed in has no person to log: those are counted per address.
  */
@@ -14,7 +14,7 @@ import 'server-only';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 
 import { authenticateAdminMcp } from './admin-mcp-auth';
-import { registerAllowChanges, registerSetupTool } from './admin-mcp-tools';
+import { registerRequestWriteAccess, registerSetupTool } from './admin-mcp-tools';
 import { buildOverview } from './admin-overview';
 import { MCP_RATE_LIMIT } from './oauth-config';
 import { SETUP_TOOLS } from './setup-tools';
@@ -49,7 +49,7 @@ export function createAdminMcpServer(access: UserAccess, clientId: string, grant
     },
   );
   const connection = { access, clientId, grantId };
-  registerAllowChanges(server, connection);
+  registerRequestWriteAccess(server, connection);
   for (const tool of SETUP_TOOLS) registerSetupTool(server, connection, tool);
   return server;
 }

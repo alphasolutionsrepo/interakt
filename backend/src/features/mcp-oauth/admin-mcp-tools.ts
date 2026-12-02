@@ -6,7 +6,7 @@
  *    through it, and then runs only on a paired connection (pairing.ts); on one that is not, it
  *    changes nothing, says so with the code to enter, and the refusal is written to the change
  *    record. A done change and a failed one are written there too.
- *  - allow_changes: starts pairing, or says it is done.
+ *  - request_write_access: starts pairing, or says it is done.
  */
 
 import 'server-only';
@@ -35,11 +35,11 @@ async function emailOf(userId: string): Promise<string | null> {
   return row?.email ?? null;
 }
 
-/** What an AI app is told when this connection can only look: nothing was changed, and what to do */
+/** What an AI app is told when this connection is read-only: nothing was changed, and what to do */
 async function notAllowedYet(connection: McpConnection): Promise<string> {
   const { code, secondsLeft } = await currentCode(connection.grantId);
   const appName = await appNameOf(connection.clientId);
-  return `This connection can only look at Interakt so far. ${codeInstructions(appName, await emailOf(connection.access.userId), code, secondsLeft)} Nothing was changed.`;
+  return `${codeInstructions(appName, await emailOf(connection.access.userId), code, secondsLeft)} Nothing was changed.`;
 }
 
 export function registerSetupTool(server: McpServer, connection: McpConnection, tool: SetupTool): void {
@@ -50,7 +50,7 @@ export function registerSetupTool(server: McpServer, connection: McpConnection, 
     tool.name,
     {
       title: tool.title,
-      description: `${tool.description} Changes Interakt: it works only once the person has allowed changes for this connection (see allow_changes).`,
+      description: `${tool.description} Changes Interakt: needs write access for this connection (see request_write_access).`,
       ...(tool.inputSchema && { inputSchema: tool.inputSchema as never }),
       annotations: { readOnlyHint: false, destructiveHint: tool.destructive ?? false, openWorldHint: false },
     },
@@ -58,7 +58,7 @@ export function registerSetupTool(server: McpServer, connection: McpConnection, 
       try {
         if (!(await isPaired(connection.grantId))) {
           const message = await notAllowedYet(connection);
-          await note('refused', `Refused "${tool.title}": the connection could only look`);
+          await note('refused', `Refused: write access not granted (${tool.title.toLowerCase()})`);
           return text(message, true);
         }
         const result = await tool.run(args, { access: connection.access });
@@ -66,29 +66,29 @@ export function registerSetupTool(server: McpServer, connection: McpConnection, 
         return { content: [{ type: 'text' as const, text: JSON.stringify(result.data) }], structuredContent: result.data };
       } catch (error) {
         logger.error('Admin MCP: a change failed', error instanceof Error ? error : new Error(String(error)), who);
-        await note('failed', `"${tool.title}" failed`);
+        await note('failed', `Failed: ${tool.title.toLowerCase()}`);
         return text('That change could not be made. Try again shortly.', true);
       }
     }) as never,
   );
 }
 
-export function registerAllowChanges(server: McpServer, connection: McpConnection): void {
+export function registerRequestWriteAccess(server: McpServer, connection: McpConnection): void {
   server.registerTool(
-    'allow_changes',
+    'request_write_access',
     {
-      title: 'Allow changes',
-      description: 'Interakt connections start out able only to look. Call this to let the person allow this app to make changes: it returns a short code that the person types into Interakt under Connected AI apps (My account). Show the code to the person and tell them where to type it. It changes nothing in Interakt itself.',
+      title: 'Request write access',
+      description: 'Interakt connections start out read-only. Returns a 6-digit code that the person enters in Interakt (My account → Connected AI apps) to grant this connection write access. Show the code to the person and tell them where to enter it. It changes nothing itself.',
       annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false },
     },
     async () => {
       try {
-        if (await isPaired(connection.grantId)) return text('Changes are already allowed for this connection.');
+        if (await isPaired(connection.grantId)) return text('This connection has write access.');
         const { code, secondsLeft } = await currentCode(connection.grantId);
         const appName = await appNameOf(connection.clientId);
         return text(codeInstructions(appName, await emailOf(connection.access.userId), code, secondsLeft));
       } catch (error) {
-        logger.error('Admin MCP: could not make a code', error instanceof Error ? error : new Error(String(error)), { userId: connection.access.userId, clientId: connection.clientId, tool: 'allow_changes' });
+        logger.error('Admin MCP: could not make a code', error instanceof Error ? error : new Error(String(error)), { userId: connection.access.userId, clientId: connection.clientId, tool: 'request_write_access' });
         return text('Could not make a code. Try again shortly.', true);
       }
     },

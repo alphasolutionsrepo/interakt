@@ -10,7 +10,7 @@ This is **off by default**. An Admin turns it on under Settings, Features, as **
 
 ## What the AI app can do
 
-For now it only looks. **Overview** lists the search indexes, search experiences, data sources and chat experiences your role may see, with their names and state. It never returns connection settings, keys, prompts or document contents. **Allow changes** gives you a code so that the app may make changes once there are tools that make them (see "Letting the AI app make changes" below). More tools, for setting things up, come later.
+For now it only reads. **Overview** lists the search indexes, search experiences, data sources and chat experiences your role may see, with their names and state. It never returns connection settings, keys, prompts or document contents. **Request write access** gives you a code so that the app may make changes once there are tools that make them (see "Granting write access" below). More tools, for setting things up, come later.
 
 ## Before you start
 
@@ -25,27 +25,27 @@ For now it only looks. **Overview** lists the search indexes, search experiences
 - **Claude (claude.ai and Claude Desktop)**: on a Team or Enterprise plan an organization Owner adds the connector for everyone (Organization settings, Connectors, Add custom connector, paste the admin address), then each person connects it and signs in to Interakt. On a personal plan you add it yourself under Connectors. Keep the suggested OAuth client, **Use Claude's published identity**: Interakt recognizes Claude and shows it as verified. claude.ai opens the Interakt sign-in in the same browser tab and returns to Claude after you click Allow.
 - **ChatGPT Business**: turn on developer mode, add an MCP server with the admin address, choose OAuth, and sign in when asked. An Admin of the workspace does this for the workspace.
 
-When the app asks you to sign in, Interakt opens in your browser. If you are not signed in to Interakt, you sign in first. You then see the name of the app, what it may do and how long it stays connected (until you disconnect it, you stop using it for 30 days, or a year has passed), and choose **Allow** or **Cancel**. Every app, verified or not, gets the same advice: only continue if you started this from your own app just now, and if someone sent you the link, choose **Cancel**. The screen also says the app can only look until you enter a code it shows you. An app that registered itself, rather than one Interakt knows, is marked **Not verified** and the screen says where it will send you (for example `chatgpt.com/connector/oauth/...`): continue only if you started the connection yourself, just now, from your own AI app. Claude's own registrations (from Anthropic's published addresses) are shown as verified. Any other app that calls itself Claude, ChatGPT, OpenAI, Anthropic or Interakt (or uses letters from another alphabet in its name) is shown as "An app that calls itself ..." and marked not verified, so a borrowed name does not look like the real app.
+When the app asks you to sign in, Interakt opens in your browser. If you are not signed in to Interakt, you sign in first. You then see the name of the app, what it may do and how long it stays connected (until you disconnect it, you stop using it for 30 days, or a year has passed), and choose **Allow** or **Cancel**. Every app, verified or not, gets the same advice: only continue if you started this from your own app just now, and if someone sent you the link, choose **Cancel**. The screen also says the app is read-only at first: to grant write access you enter a 6-digit code that the app shows you. An app that registered itself, rather than one Interakt knows, is marked **Not verified** and the screen says where it will send you (for example `chatgpt.com/connector/oauth/...`): continue only if you started the connection yourself, just now, from your own AI app. Claude's own registrations (from Anthropic's published addresses) are shown as verified. Any other app that calls itself Claude, ChatGPT, OpenAI, Anthropic or Interakt (or uses letters from another alphabet in its name) is shown as "An app that calls itself ..." and marked not verified, so a borrowed name does not look like the real app.
 
 Apps sign in as public clients with PKCE: Interakt never issues or stores a client secret. The admin address accepts only `Authorization: Bearer <token>`.
 
-## Letting the AI app make changes
+## Granting write access
 
-Every connection starts out able only to look. This protects you from a link someone else sends you: if a colleague started a connection in their own AI app and sent you the sign-in link, clicking **Allow** would connect their app as you. So a connection that wants to change something needs a short code that only the AI app that holds it can show, and that you type into Interakt:
+Every connection starts out read-only: the app can view your Interakt setup but can't change anything. This protects you from a link someone else sends you: if a colleague started a connection in their own AI app and sent you the sign-in link, clicking **Allow** would connect their app as you. So a connection that wants to change something needs a 6-digit code that only the AI app that holds it can show, and that you enter in Interakt:
 
-1. In the AI app, ask it to allow changes (it calls the **Allow changes** tool), or ask it to make a change. It shows a code such as `482-913` and says where to type it. The code works for 10 minutes.
-2. In Interakt, open **Connected AI apps** (My account). The connection says **Waiting for a code**. Type the code under **Code from** the app and choose **Allow changes**.
-3. The connection now says **Can make changes**. A wrong code is refused; after 5 wrong codes the code is void and the app has to show a new one.
+1. In the AI app, ask it to request write access (it calls the **Request write access** tool), or ask it to make a change. It shows a code such as `482-913` and says where to enter it. The code expires in 10 minutes.
+2. In Interakt, open **Connected AI apps** (My account). The connection says **Read-only · code pending**. Enter the code under **Code from** the app and choose **Grant write access**.
+3. The connection now says **Write access**, with when it was granted. A wrong code is refused; after 5 wrong codes the code is void and the app has to show a new one.
 
-Only the person the connection acts as can do this, not a user manager and not an Admin. To take it back, choose **Back to look-only**; the next change needs a new code. Disconnecting, changing the password and deactivating the person also remove it.
+Only the person the connection acts as can do this, not a user manager and not an Admin. To take it back, choose **Revoke write access**; the next change needs a new code. Disconnecting, changing the password and deactivating the person also remove it.
 
-Every change an app makes as you, and every one it is refused, is written to the change record: choose **Recent changes** on a connection to see the latest 20 (user managers see them on the Users page too). The record keeps short plain descriptions, never keys or document contents, for a year.
+Every change an app makes as you, and every one it is refused, is written to the activity record: choose **Activity** on a connection to see the latest 20 (user managers see them on the Users page too). The record keeps short plain descriptions, never keys or document contents, for a year.
 
 ## See and disconnect connected apps
 
 This page (`/account/ai-apps`) keeps working even if an Admin later switches **AI apps: admin access** off, so apps that are still connected can always be removed. Only connections that still work are listed: one not used for 30 days no longer appears.
 
-Open your user menu and choose **Connected AI apps**. Each connection shows the app, what it can do, whether it can only look or can make changes, when it was connected and when it was last active. **Disconnect** stops the app at once; it can connect again later.
+Open your user menu and choose **Connected AI apps**. Each connection shows the app, what it can do, whether it is read-only or has write access, when it was connected and when it was last active. **Disconnect** stops the app at once; it can connect again later.
 
 A person who manages users (and only such a person) also sees the connections of the people whose accounts they may manage on the Users page, under **Connected AI apps**, and can disconnect any of them. (As elsewhere, only an Admin manages an Admin.) Changing a password, deactivating a user or deleting one disconnects all of their apps in the same step: if the deactivation is refused (for example for the last active Admin) their apps stay connected.
 

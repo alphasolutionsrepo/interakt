@@ -26,7 +26,7 @@ vi.mock('./_lib/hooks/useConnections', () => ({
 
 const row = (over: Record<string, unknown> = {}) => ({
   id: 'g1', userId: 'me', userEmail: 'me@x.test', userName: 'Me Self', appName: 'Claude Code', verified: true,
-  scopes: ['mcp:admin', 'offline_access'], connectedAt: new Date().toISOString(), lastActiveAt: null, connectedFrom: null, clientId: 'c1', changes: { state: 'look-only', since: null }, ...over,
+  scopes: ['mcp:admin', 'offline_access'], connectedAt: new Date().toISOString(), lastActiveAt: null, connectedFrom: null, clientId: 'c1', changes: { state: 'read-only', since: null }, ...over,
 });
 const render = (scope: 'mine' | 'all') => renderToStaticMarkup(createElement(ConnectionsList, { scope }));
 
@@ -55,7 +55,9 @@ describe('ConnectionsList', () => {
     state.query = { isLoading: false, isError: false, data: [row(), row({ id: 'g2', appName: 'Self-made', verified: false })] };
     const mine = render('mine');
     expect(mine).toContain('Claude Code');
-    expect(mine).toContain('Use Interakt&#x27;s admin tools as you, within your role');
+    // The badge says what it can do; there is no column of scopes, and no table to scroll sideways
+    expect(mine).not.toContain('Use Interakt');
+    expect(mine).not.toMatch(/<table|overflow-x|overflow-auto/);
     expect(mine.match(/Disconnect/g)).toHaveLength(2);
     expect(mine.match(/Not verified/g)).toHaveLength(1);
     expect(mine).not.toContain('Signed in as');
@@ -74,38 +76,64 @@ describe('ConnectionsList', () => {
   });
 });
 
-describe('what an app may do, in the list', () => {
+describe('what an app may do, on its card', () => {
   beforeEach(() => uiAccess.hold());
-  const waitingRow = row({ id: 'g-wait', changes: { state: 'waiting', since: null } });
-  const allowedRow = row({ id: 'g-ok', changes: { state: 'allowed', since: new Date(Date.now() - 3 * 86_400_000).toISOString() } });
-  const lookRow = row({ id: 'g-look' });
+  const pendingRow = row({ id: 'g-wait', changes: { state: 'code-pending', since: null } });
+  const grantedRow = row({ id: 'g-ok', changes: { state: 'write-access', since: new Date(Date.now() - 3 * 86_400_000).toISOString() } });
+  const readOnlyRow = row({ id: 'g-look' });
+  const all3 = () => { state.query = { isLoading: false, isError: false, data: [readOnlyRow, pendingRow, grantedRow] }; };
 
-  it('says each of the three states, and what to do next, in your own list', () => {
-    state.query = { isLoading: false, isError: false, data: [lookRow, waitingRow, allowedRow] };
+  it('says each of the three states on the badge, with when write access was granted', () => {
+    all3();
     const html = render('mine');
-    expect(html).toContain('Can only look');
-    expect(html).toContain('Waiting for a code');
-    expect(html).toContain('Can make changes (since 3 days ago)');
-    expect(html).toContain('To let it make changes, ask Claude Code to allow changes, then type the code it shows.');
+    expect(html).toContain('>Read-only<');
+    expect(html).toContain('Read-only \u00b7 code pending');
+    expect(html).toContain('>Write access<');
+    expect(html).toContain('granted 3 days ago');
   });
 
-  it('has the code box only on your own connection that is waiting, and the way back only on one that can make changes', () => {
-    state.query = { isLoading: false, isError: false, data: [lookRow, waitingRow, allowedRow] };
+  it('tells your own read-only card what to do next, and has the code box only on your own card whose code is pending', () => {
+    all3();
     const html = render('mine');
+    expect(html).toContain('To grant Claude Code write access, ask Claude Code to request write access, then enter the code it shows.');
     expect(html.match(/Code from Claude Code/g)).toHaveLength(1);
     expect(html).toContain('id="code-g-wait"');
-    expect(html.match(/Back to look-only/g)).toHaveLength(1);
-    expect(html.match(/>Allow changes</g)).toHaveLength(1);
+    expect(html).toContain('Enter the 6-digit code Claude Code showed you.');
+    expect(html.match(/>Grant write access</g)).toHaveLength(1);
   });
 
-  it('in the list of everyone\'s only says the state, with why it cannot be changed there: no code box, no way back', () => {
-    state.query = { isLoading: false, isError: false, data: [lookRow, waitingRow, allowedRow] };
+  it('has Revoke write access only on your own card that has write access, and Activity and Disconnect on every card', () => {
+    all3();
+    const html = render('mine');
+    expect(html.match(/Revoke write access/g)).toHaveLength(1);
+    expect(html.match(/>Activity</g)).toHaveLength(3);
+    expect(html.match(/>Disconnect</g)).toHaveLength(3);
+  });
+
+  it('in the list of everyone\'s only says the state, with who can change it: no code box, no revoke, and who it is', () => {
+    all3();
     const html = render('all');
-    expect(html).toContain('Waiting for a code');
-    expect(html).toContain('Only the person who signed in can allow changes.');
+    expect(html).toContain('Read-only \u00b7 code pending');
+    expect(html).toContain('Only the person who signed in can grant write access.');
+    expect(html).toContain('Signed in as Me Self (me@x.test)');
     expect(html).not.toContain('Code from');
-    expect(html).not.toContain('Back to look-only');
-    expect(html).not.toContain('>Allow changes<');
+    expect(html).not.toContain('Revoke write access');
+    expect(html).not.toContain('Grant write access');
+    expect(html.match(/>Disconnect</g)).toHaveLength(3);
+  });
+
+  it('puts what is known on one muted line and leaves out what is missing', () => {
+    state.query = { isLoading: false, isError: false, data: [row({ connectedFrom: 'Chrome on macOS', lastActiveAt: new Date().toISOString() }), row({ id: 'g2', connectedAt: null })] };
+    const html = render('mine');
+    expect(html).toContain('Connected from Chrome on macOS \u00b7 connected less than a minute ago \u00b7 last active less than a minute ago');
+    expect(html).not.toContain('last active</');
+  });
+
+  it('wraps for a phone: the parts of a card wrap, and nothing scrolls sideways', () => {
+    all3();
+    const html = render('mine');
+    expect(html).toContain('flex-wrap');
+    expect(html).not.toMatch(/overflow-x/);
   });
 });
 

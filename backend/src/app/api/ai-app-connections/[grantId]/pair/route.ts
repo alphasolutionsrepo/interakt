@@ -1,8 +1,8 @@
 // app/api/ai-app-connections/[grantId]/pair/route.ts
 
 /**
- * POST   /api/ai-app-connections/:grantId/pair - enter the code the AI app showed, to let it make changes (the connection's own person only)
- * DELETE /api/ai-app-connections/:grantId/pair - back to look-only (the connection's own person only)
+ * POST   /api/ai-app-connections/:grantId/pair - enter the code the AI app showed, to grant it write access (the connection's own person only)
+ * DELETE /api/ai-app-connections/:grantId/pair - revoke write access (the connection's own person only)
  */
 
 import type { NextRequest } from 'next/server';

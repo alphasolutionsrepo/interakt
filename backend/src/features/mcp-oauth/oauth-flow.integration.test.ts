@@ -546,7 +546,7 @@ describe('signing in', () => {
     expect(tokens.body.access_token).not.toMatch(/^eyJ/); // opaque, not a JWT
 
     const list = await mcp(tokens.body.access_token, 'tools/list');
-    expect(list.json?.result?.tools?.map((t) => t.name)).toEqual(['overview', 'allow_changes']);
+    expect(list.json?.result?.tools?.map((t) => t.name)).toEqual(['overview', 'request_write_access']);
     const overview = await mcp(tokens.body.access_token, 'tools/call', { name: 'overview', arguments: {} });
     expect(overview.json?.result?.structuredContent).toMatchObject({ you: { userId: admin.id, role: 'Admin' } });
     expect(clientId).toBeTruthy();
@@ -728,7 +728,8 @@ describe('the consent form', () => {
     // Said to every app, verified or not, by its own name when it is verified
     expect(text).toContain('Only continue if you started this from your own Claude just now.');
     expect(text).toContain('If someone sent you this link, choose Cancel.');
-    expect(text).toContain('Claude can only look until you enter a code it shows you.');
+    expect(text).toContain('Read-only at first.');
+    expect(text).toContain('Claude can view your Interakt setup but can&#x27;t change anything. To grant write access, you&#x27;ll enter a 6-digit code that Claude shows you.');
     // and in the connections list, once connected
   });
 
@@ -756,7 +757,8 @@ describe('the consent form', () => {
     expect(text).toContain('Signs in to:');
     expect(text).toContain('Only continue if you started this from your own AI app just now.');
     expect(text).toContain('If someone sent you this link, choose Cancel.');
-    expect(text).toContain('can only look until you enter a code it shows you.');
+    expect(text).toContain('Read-only at first.');
+    expect(text).toContain('can view your Interakt setup but can&#x27;t change anything. To grant write access, you&#x27;ll enter a 6-digit code that');
     // Once, not also in the list of what it may do
     expect(text.split('a year has passed').length - 1).toBe(1);
   });
@@ -1653,9 +1655,9 @@ describe('the sign-in entry address, further failures and look-alike inputs', ()
   });
 });
 
-// ── pairing: look-only until the person types the AI app's code ─────────────
+// ── pairing: read-only until the person enters the AI app's code ─────────────
 
-describe('an AI app can only look until its person enters the code it shows', () => {
+describe('an AI app is read-only until its person enters the code it shows', () => {
   beforeEach(async () => {
     await switchOn();
     await testDb.db.delete(aiAppActivity);
@@ -1693,37 +1695,37 @@ describe('an AI app can only look until its person enters the code it shows', ()
     const person = await makeUser(roleId);
     const { tokens } = await connect(person);
     const accessToken = tokens.body.access_token;
-    const shown = await tool(accessToken, 'allow_changes');
+    const shown = await tool(accessToken, 'request_write_access');
     return { person, accessToken, grantId: await grantOf(person), shown, code: codeIn(shown) };
   }
 
-  it('starts look-only: overview works, allow_changes lists in tools, and the connection says it can only look', async () => {
+  it('starts read-only: overview works, request_write_access lists in tools, and the connection is read-only', async () => {
     const person = await makeUser(ADMIN_ROLE_ID);
     const { tokens } = await connect(person);
     expect((await tool(tokens.body.access_token, 'overview')).isError).toBeUndefined();
     const listed = (await mcp(tokens.body.access_token, 'tools/list')).json!.result!.tools!.map((t) => t.name);
-    expect(listed).toEqual(expect.arrayContaining(['overview', 'allow_changes', 'make_thing']));
-    expect((await listConnections({ userId: person.id }))[0].changes).toEqual({ state: 'look-only', since: null });
+    expect(listed).toEqual(expect.arrayContaining(['overview', 'request_write_access', 'make_thing']));
+    expect((await listConnections({ userId: person.id }))[0].changes).toEqual({ state: 'read-only', since: null });
   });
 
-  it('allow_changes gives a code in the words the person is to pass on, the same code while it is live, and the connection then says it is waiting', async () => {
+  it('request_write_access gives a code in the words the person is to pass on, the same code while it is live, and the connection then says a code is pending', async () => {
     const { person, accessToken, shown, code } = await waiting();
     expect(shown.isError).toBeUndefined();
-    expect(shown.content[0].text).toMatch(new RegExp(`^To let Test app make changes, the person signed in \\(${person.email.replace('.', '\\.')}\\) enters this code in Interakt under Connected AI apps \\(My account\\): \\d{3}-\\d{3}\\. The code works for 10 minutes\\.$`));
-    expect(codeIn(await tool(accessToken, 'allow_changes'))).toBe(code);
-    expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('waiting');
+    expect(shown.content[0].text).toMatch(new RegExp(`^This connection is read-only\\. To grant Test app write access, the person signed in \\(${person.email.replace('.', '\\.')}\\) enters this code in Interakt \u2192 My account \u2192 Connected AI apps: \\d{3}-\\d{3}\\. The code expires in 10 minutes\\.$`));
+    expect(codeIn(await tool(accessToken, 'request_write_access'))).toBe(code);
+    expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('code-pending');
   });
 
   it('refuses a change before the code is entered: plain words with the code, nothing changed, and it is written to the record', async () => {
     const { accessToken, grantId, code } = await waiting();
     const refused = await tool(accessToken, 'make_thing', { name: 'A' });
     expect(refused.isError).toBe(true);
-    expect(refused.content[0].text).toContain('This connection can only look at Interakt so far.');
+    expect(refused.content[0].text).toContain('This connection is read-only.');
     expect(refused.content[0].text).toContain('Nothing was changed.');
     expect(codeIn(refused)).toBe(code);
     expect(setupStub.effects).toEqual([]);
     const rows = await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.grantId, grantId));
-    expect(rows).toMatchObject([{ tool: 'make_thing', outcome: 'refused', appName: 'Test app', summary: 'Refused "Make a thing": the connection could only look' }]);
+    expect(rows).toMatchObject([{ tool: 'make_thing', outcome: 'refused', appName: 'Test app', summary: 'Refused: write access not granted (make a thing)' }]);
   });
 
   it('refuses a change on a connection nobody asked a code for, and gives it one', async () => {
@@ -1735,7 +1737,7 @@ describe('an AI app can only look until its person enters the code it shows', ()
     expect(setupStub.effects).toEqual([]);
   });
 
-  it('a wrong code is refused and counted; the right one allows changes, and then the change runs, is recorded, and allow_changes says so', async () => {
+  it('a wrong code is refused and counted; the right one grants write access, and then the change runs, is recorded, and request_write_access says so', async () => {
     const { person, accessToken, grantId, code } = await waiting();
     const wrong = code === '000000' ? '111111' : '000000';
     const bad = await pair(person, grantId, wrong);
@@ -1747,13 +1749,13 @@ describe('an AI app can only look until its person enters the code it shows', ()
 
     expect((await pair(person, grantId, `${code.slice(0, 3)}-${code.slice(3)}`)).status).toBe(200);
     expect(await rowsOf(grantId).then((r) => r.map((x) => x.kind))).toEqual(['GrantPairing']);
-    expect((await listConnections({ userId: person.id }))[0].changes).toMatchObject({ state: 'allowed' });
-    expect((await tool(accessToken, 'allow_changes')).content[0].text).toBe('Changes are already allowed for this connection.');
+    expect((await listConnections({ userId: person.id }))[0].changes).toMatchObject({ state: 'write-access' });
+    expect((await tool(accessToken, 'request_write_access')).content[0].text).toBe('This connection has write access.');
     const done = await tool(accessToken, 'make_thing', { name: 'B' });
     expect(done.isError).toBeUndefined();
     expect(setupStub.effects).toEqual(['B']);
     const rows = await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.grantId, grantId));
-    expect(rows.map((r) => `${r.outcome}:${r.summary}`).sort()).toEqual(['done:Allowed changes', 'done:Created thing B', 'refused:Refused "Make a thing": the connection could only look'].sort());
+    expect(rows.map((r) => `${r.outcome}:${r.summary}`).sort()).toEqual(['done:Write access granted (code confirmed)', 'done:Created thing B', 'refused:Refused: write access not granted (make a thing)'].sort());
     expect(rows.find((r) => r.summary === 'Created thing B')?.target).toEqual({ type: 'thing', name: 'B' });
   });
 
@@ -1763,7 +1765,7 @@ describe('an AI app can only look until its person enters the code it shows', ()
     expect((await rowsOf(grantId))[0].payload.attempts).toBe(0);
   });
 
-  it('only the connection\'s own person can allow changes: another signed-in person, even an Admin who may manage them, gets 403, and nothing is allowed', async () => {
+  it('only the connection\'s own person can grant write access: another signed-in person, even an Admin who may manage them, gets 403, and nothing is granted', async () => {
     const { grantId, code } = await waiting();
     const other = await makeUser(ADMIN_ROLE_ID);
     const viewer = await makeUser(VIEWER);
@@ -1778,19 +1780,19 @@ describe('an AI app can only look until its person enters the code it shows', ()
     expect((await pair(other, 'no-such-grant', code)).status).toBe(404);
   });
 
-  it('an expired code is refused, and the next allow_changes makes a new one', async () => {
+  it('an expired code is refused, and the next request_write_access makes a new one', async () => {
     const { person, accessToken, grantId, code } = await waiting();
     await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(and(eq(oauthRecords.kind, 'PairingCode'), eq(oauthRecords.id, grantId)));
     const res = await pair(person, grantId, code);
     expect(res.status).toBe(400);
-    expect(await message(res)).toBe('There is no code waiting. Ask Test app for a new code.');
-    expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('look-only');
-    const fresh = await tool(accessToken, 'allow_changes');
-    expect(fresh.content[0].text).toContain('The code works for 10 minutes.');
+    expect(await message(res)).toBe('There is no code pending. Ask Test app for a new code.');
+    expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('read-only');
+    const fresh = await tool(accessToken, 'request_write_access');
+    expect(fresh.content[0].text).toContain('The code expires in 10 minutes.');
     expect((await pair(person, grantId, codeIn(fresh))).status).toBe(200);
   });
 
-  it('five wrong codes void the code, even the right one then; the next allow_changes makes a new one', async () => {
+  it('five wrong codes void the code, even the right one then; the next request_write_access makes a new one', async () => {
     const { person, accessToken, grantId, code } = await waiting();
     const wrong = code === '000000' ? '111111' : '000000';
     for (let i = 0; i < 4; i++) expect(await message(await pair(person, grantId, wrong))).toContain('doesn\'t match');
@@ -1798,9 +1800,9 @@ describe('an AI app can only look until its person enters the code it shows', ()
     expect(await message(fifth)).toBe('Too many wrong codes. Ask Test app for a new code.');
     const after = await pair(person, grantId, code);
     expect(after.status).toBe(400);
-    expect(await message(after)).toBe('There is no code waiting. Ask Test app for a new code.');
+    expect(await message(after)).toBe('There is no code pending. Ask Test app for a new code.');
     expect(await rowsOf(grantId)).toEqual([]);
-    expect((await pair(person, grantId, codeIn(await tool(accessToken, 'allow_changes')))).status).toBe(200);
+    expect((await pair(person, grantId, codeIn(await tool(accessToken, 'request_write_access')))).status).toBe(200);
   });
 
   it('counts a right code on the fifth try as right, not as too many', async () => {
@@ -1818,7 +1820,7 @@ describe('an AI app can only look until its person enters the code it shows', ()
     expect(res.headers.get('retry-after')).toBeTruthy();
   });
 
-  it('back to look-only: the next change is refused again and needs a new code; it is recorded', async () => {
+  it('revoked: the next change is refused again and needs a new code; it is recorded', async () => {
     const { person, accessToken, grantId, code } = await waiting();
     await pair(person, grantId, code);
     expect((await tool(accessToken, 'make_thing', { name: 'A' })).isError).toBeUndefined();
@@ -1828,8 +1830,8 @@ describe('an AI app can only look until its person enters the code it shows', ()
     expect(codeIn(refused)).not.toBe('');
     expect(setupStub.effects).toEqual(['A']);
     const rows = await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.grantId, grantId));
-    expect(rows.map((r) => r.summary)).toContain('Went back to look-only');
-    expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('waiting');
+    expect(rows.map((r) => r.summary)).toContain('Write access revoked');
+    expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('code-pending');
   });
 
   it('a pairing does not carry to another connection of the same person', async () => {
@@ -1845,13 +1847,13 @@ describe('an AI app can only look until its person enters the code it shows', ()
     it('disconnecting removes the code and the pairing', async () => {
       const { person, grantId, code } = await waiting();
       await pair(person, grantId, code);
-      await tool((await connect(person)).tokens.body.access_token, 'allow_changes');
+      await tool((await connect(person)).tokens.body.access_token, 'request_write_access');
       const { disconnect } = await import('./connections.service');
       await disconnect(grantId);
       expect(await rowsOf(grantId)).toEqual([]);
     });
 
-    it('a code waiting is removed with the connection too', async () => {
+    it('a pending code is removed with the connection too', async () => {
       const { grantId } = await waiting();
       expect(await rowsOf(grantId)).toHaveLength(1);
       const { disconnect } = await import('./connections.service');
@@ -1909,7 +1911,7 @@ describe('an AI app can only look until its person enters the code it shows', ()
       };
       const own = await read(person);
       expect(own.status).toBe(200);
-      expect(own.body.data!.map((r) => r.summary)).toEqual(['Created thing B', 'Allowed changes', 'Refused "Make a thing": the connection could only look']);
+      expect(own.body.data!.map((r) => r.summary)).toEqual(['Created thing B', 'Write access granted (code confirmed)', 'Refused: write access not granted (make a thing)']);
       expect((await read(await makeUser(ADMIN_ROLE_ID))).status).toBe(200);
       expect((await read(await makeUser(VIEWER))).status).toBe(404);
       const text = JSON.stringify(own.body) + JSON.stringify(await testDb.db.select().from(aiAppActivity));
@@ -1938,7 +1940,7 @@ describe('an AI app can only look until its person enters the code it shows', ()
       expect(failed).toMatchObject({ isError: true });
       expect(failed.content[0].text).toBe('That change could not be made. Try again shortly.');
       const rows = await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.tool, 'break_thing'));
-      expect(rows).toMatchObject([{ outcome: 'failed', summary: '"Break a thing" failed' }]);
+      expect(rows).toMatchObject([{ outcome: 'failed', summary: 'Failed: break a thing' }]);
       expect(JSON.stringify(rows)).not.toContain('hunter2');
     });
   });

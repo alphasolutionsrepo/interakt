@@ -1,7 +1,7 @@
 // src/features/mcp-oauth/pairing.ts
 
 /**
- * Pairing: an AI app's connection can only look until the person it acts as types a short code,
+ * Pairing: an AI app's connection is read-only until the person it acts as types a short code,
  * which the AI app showed them, into Interakt. Someone who started a sign-in in their own AI app
  * and sent the link to a colleague gets a connection that acts as the colleague; but the code is
  * shown inside the AI app that holds the connection, so only the person looking at that app has
@@ -31,7 +31,7 @@ import { decrypt, encrypt } from '@/features/secrets/secrets.encryption';
 export const PAIRING_CODE = 'PairingCode';
 export const GRANT_PAIRING = 'GrantPairing';
 
-export type ChangeState = { state: 'look-only' | 'waiting' | 'allowed'; since: string | null };
+export type ChangeState = { state: 'read-only' | 'code-pending' | 'write-access'; since: string | null };
 
 /** 482913 → "482-913" */
 export const showCode = (code: string): string => `${code.slice(0, 3)}-${code.slice(3)}`;
@@ -96,7 +96,7 @@ export async function tryCode(grantId: string, typed: string, by: string): Promi
   return 'paired';
 }
 
-/** Back to look-only: the next change needs a new code */
+/** Revokes write access: the next change needs a new code */
 export async function unpair(grantId: string): Promise<void> {
   await new PostgresOAuthAdapter(GRANT_PAIRING).destroy(grantId);
   await new PostgresOAuthAdapter(PAIRING_CODE).destroy(grantId);
@@ -110,16 +110,16 @@ export async function pairingStates(grantIds: string[]): Promise<Map<string, Cha
     .from(oauthRecords)
     .where(and(inArray(oauthRecords.kind, [PAIRING_CODE, GRANT_PAIRING]), inArray(oauthRecords.id, grantIds), sql`(${oauthRecords.expiresAt} is null or ${oauthRecords.expiresAt} > now())`));
   for (const row of rows) {
-    if (row.kind === GRANT_PAIRING) states.set(row.id, { state: 'allowed', since: typeof row.payload.pairedAt === 'string' ? row.payload.pairedAt : null });
-    else if (!states.has(row.id)) states.set(row.id, { state: 'waiting', since: null });
+    if (row.kind === GRANT_PAIRING) states.set(row.id, { state: 'write-access', since: typeof row.payload.pairedAt === 'string' ? row.payload.pairedAt : null });
+    else if (!states.has(row.id)) states.set(row.id, { state: 'code-pending', since: null });
   }
   return states;
 }
 
-/** The words a refused change (and allow_changes) gives the AI app to pass on: where the code is typed, and for how long it works */
+/** The words a refused change (and request_write_access) gives the AI app to pass on: where the code is typed, and for how long it works */
 export function codeInstructions(appName: string, email: string | null, code: string, secondsLeft: number): string {
   const minutes = Math.ceil(secondsLeft / 60);
   const works = minutes >= PAIRING.codeMinutes ? `${PAIRING.codeMinutes} minutes` : `${minutes} more minute${minutes === 1 ? '' : 's'}`;
   const who = email ? `the person signed in (${email})` : 'the person signed in';
-  return `To let ${appName} make changes, ${who} enters this code in Interakt under Connected AI apps (My account): ${showCode(code)}. The code works for ${works}.`;
+  return `This connection is read-only. To grant ${appName} write access, ${who} enters this code in Interakt → My account → Connected AI apps: ${showCode(code)}. The code expires in ${works}.`;
 }
