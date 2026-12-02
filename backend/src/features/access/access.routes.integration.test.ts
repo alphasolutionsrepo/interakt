@@ -14,7 +14,7 @@ import { eq, sql } from 'drizzle-orm';
 import { NextRequest, NextResponse } from 'next/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ADMIN_ROLE_ID, ALL_PERMISSIONS, DEMO_BUILDER_ROLE_ID, REQUIRED_WITH, roleRefusal, type Permission } from './permissions';
+import { ADMIN_ROLE_ID, ALL_PERMISSIONS, DEMO_BUILDER_DEFAULT_PERMISSIONS, DEMO_BUILDER_ROLE_ID, REQUIRED_WITH, roleRefusal, type Permission } from './permissions';
 import * as rolesRepository from './roles.repository';
 import { updateUserAccess } from './roles.repository';
 
@@ -22,6 +22,7 @@ import { updateUserAccess } from './roles.repository';
 
 import * as setupDemoRoute from '@/app/api/admin/setup-demo/route';
 import * as setupDocsRoute from '@/app/api/admin/setup-docs/route';
+import * as attachmentsRoute from '@/app/api/ai-experiences/[id]/mcp-connections/route';
 import * as aiExperienceRoute from '@/app/api/ai-experiences/[id]/route';
 import * as aiExperiencesRoute from '@/app/api/ai-experiences/route';
 import * as providersRoute from '@/app/api/ai-providers/route';
@@ -81,7 +82,6 @@ import * as promptTemplatesRoute from '@/app/api/prompt-templates/route';
 import * as promptDefaultsRoute from '@/app/api/prompt-templates/defaults/route';
 import * as allToolsRoute from '@/app/api/tools/all/route';
 import * as indexesRoute from '@/app/api/search-indexes/route';
-import * as attachmentsRoute from '@/app/api/ai-experiences/[id]/mcp-connections/route';
 import * as indexFieldsRoute from '@/app/api/search-indexes/[id]/fields/route';
 import * as exportRoute from '@/app/api/search-indexes/[id]/export/route';
 import * as promptTemplateRoute from '@/app/api/prompt-templates/[id]/route';
@@ -523,10 +523,10 @@ describe('a role with secrets:use', () => {
   it('gives the Demo builder role only to someone who holds everything it grants', async () => {
     const roleId = DEMO_BUILDER_ROLE_ID;
     const target = await makeUser(await makeRole(`No permissions ${n}`, []));
-    const without = await makeUser(await makeRole(`Users no secrets ${n}`, ['users:manage', 'search-indexes:edit', 'documents:edit', 'data-sources:edit', 'search-experiences:edit', 'playground:use']));
+    const without = await makeUser(await makeRole(`Users no secrets ${n}`, ['users:manage', ...DEMO_BUILDER_DEFAULT_PERMISSIONS.filter((p) => p !== 'secrets:use')]));
     as(without);
     expect((await call(userRoute.PUT, 'PUT', `/api/users/${target}`, { roleId }, { id: target })).status).toBe(403);
-    as(await makeUser(await makeRole(`Users with secrets ${n}`, ['users:manage', 'search-indexes:edit', 'documents:edit', 'data-sources:edit', 'search-experiences:edit', 'playground:use', 'secrets:use'])));
+    as(await makeUser(await makeRole(`Users with secrets ${n}`, ['users:manage', ...DEMO_BUILDER_DEFAULT_PERMISSIONS])));
     const ok = await call(userRoute.PUT, 'PUT', `/api/users/${target}`, { roleId }, { id: target });
     expect(ok.status, JSON.stringify(ok.body)).toBe(200);
   });

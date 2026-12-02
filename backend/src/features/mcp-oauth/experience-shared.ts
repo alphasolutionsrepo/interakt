@@ -1,0 +1,47 @@
+// src/features/mcp-oauth/experience-shared.ts
+
+/**
+ * What the search and the chat experience tools share: the sources they are told to use (managed
+ * indexes by id, external indexes by data source id), each checked to exist, with the fields a
+ * result of each can show, so both read the sources and refuse a bad id in the same words; and
+ * the address made from a name.
+ */
+
+import 'server-only';
+
+import { requireIndex } from './tool-guards';
+import { ToolRefusal } from './tool-types';
+
+import { getDataSourceById } from '@/features/data-source/data-source.service';
+import type { DisplayCandidate } from '@/features/search-experience/display-suggestions';
+import { getFieldsBySearchIndexId } from '@/features/search-index/search-index-fields.service';
+import { generateSlugFromName } from '@/shared/utils/slug';
+
+type Sources = { indexes: Array<{ id: string; name: string }>; externals: Array<{ id: string; name: string }>; candidates: DisplayCandidate[] };
+
+/** The sources named, each checked to exist, with the fields a result can show */
+export async function readSources(indexIds: string[], externalIds: string[]): Promise<Sources> {
+  const sources: Sources = { indexes: [], externals: [], candidates: [] };
+  for (const id of new Set(indexIds)) {
+    const index = await requireIndex(id);
+    sources.indexes.push({ id, name: index.displayName });
+    const fields = await getFieldsBySearchIndexId(id);
+    sources.candidates.push(...fields.filter((f) => f.includeInResponse).map((f) => ({ name: f.fieldName })));
+  }
+  for (const id of new Set(externalIds)) {
+    const source = await getDataSourceById(id).catch(() => null);
+    if (!source || source.type !== 'search_index_external') {
+      throw new ToolRefusal(`"${id}" is not an external index. Use connect_external_index to connect one, or the overview tool to see the data sources you can use.`);
+    }
+    sources.externals.push({ id, name: source.name });
+    sources.candidates.push(...(source.schema?.fields ?? []).filter((f) => f.isRetrievable !== false).map((f) => ({ name: f.name, role: f.role })));
+  }
+  return sources;
+}
+
+/** An experience address from its name: starts with a letter, lowercase letters, digits and hyphens. Empty when the name has no letters or digits */
+export function experienceSlug(name: string, prefix: 'search' | 'chat'): string {
+  const slug = generateSlugFromName(name);
+  if (!slug) return '';
+  return /^[a-z]/.test(slug) ? slug : `${prefix}-${slug}`.slice(0, 100);
+}

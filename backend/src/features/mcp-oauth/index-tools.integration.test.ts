@@ -17,12 +17,14 @@ import { READ_TOOLS, SETUP_TOOLS } from './setup-tools';
 import { ToolRefusal, type ToolContext } from './tool-types';
 
 import { aiAppActivity } from '@/db/schema/ai-app-activity.schema';
+import { aiExperiences, aiExperienceTools } from '@/db/schema/ai-experience.schema';
 import { dataSources } from '@/db/schema/data-sources.schema';
 import { demoItems } from '@/db/schema/demo-items.schema';
 import { searchExperienceExternalSources, searchExperienceIndexes, searchExperiences } from '@/db/schema/search-experience.schema';
 import { searchIndexFields } from '@/db/schema/search-index-fields.schema';
 import { searchIndex } from '@/db/schema/search-index.schema';
 import { secrets } from '@/db/schema/secrets.schema';
+import { tools } from '@/db/schema/tools.schema';
 import { user } from '@/db/schema/users.schema';
 import { AccessDeniedError } from '@/features/access/access-policy';
 import { ADMIN_ROLE_ID, ALL_PERMISSIONS, effectivePermissions, VIEWER_DEFAULT_PERMISSIONS, type Permission } from '@/features/access/permissions';
@@ -520,6 +522,9 @@ describe('every registered admin tool checks the role and the area before it doe
     await testDb.db.select().from(searchExperiences),
     await testDb.db.select().from(searchExperienceIndexes),
     await testDb.db.select().from(searchExperienceExternalSources),
+    await testDb.db.select().from(aiExperiences),
+    await testDb.db.select().from(aiExperienceTools),
+    await testDb.db.select().from(tools),
     await testDb.db.select().from(secrets),
     await testDb.db.select().from(demoItems),
     [...memoryEngines.of('elasticsearch').indexes].map(([name, i]) => [name, [...i.docs.entries()]]),
@@ -557,11 +562,12 @@ describe('every registered admin tool checks the role and the area before it doe
     }
   });
 
-  it('names the area of every tool that needs one: the index tools need Managed indexes, the experience tools Search (trying one also the Playground), connecting an external index none', () => {
+  it('names the area of every tool that needs one: the index tools need Managed indexes, the search tools Search, the chat tool Chat, trying an experience the Playground (and its kind\'s area itself), sharing and connecting an external index none', () => {
     expect(all.filter(([, t]) => t.areas?.includes('managed-indexes')).map(([, t]) => t.name).sort()).toEqual(['change_field', 'check_index', 'create_index', 'load_documents', 'make_upload_link', 'suggest_fields']);
-    expect(all.filter(([, t]) => t.areas?.includes('search')).map(([, t]) => t.name).sort()).toEqual(['create_search_experience', 'share_experience', 'try_experience']);
-    expect(all.find(([, t]) => t.name === 'try_experience')![1].areas).toEqual(['search', 'playground']);
-    expect(all.filter(([, t]) => !t.areas?.length).map(([, t]) => t.name)).toEqual(['connect_external_index']);
+    expect(all.filter(([, t]) => t.areas?.includes('search')).map(([, t]) => t.name).sort()).toEqual(['create_search_experience']);
+    expect(all.filter(([, t]) => t.areas?.includes('chat')).map(([, t]) => t.name)).toEqual(['create_chat_experience']);
+    expect(all.find(([, t]) => t.name === 'try_experience')![1].areas).toEqual(['playground']);
+    expect(all.filter(([, t]) => !t.areas?.length).map(([, t]) => t.name)).toEqual(['connect_external_index', 'share_experience']);
   });
 });
 

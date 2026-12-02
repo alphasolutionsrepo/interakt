@@ -1,0 +1,557 @@
+// src/features/mcp-oauth/chat-tools.integration.test.ts
+
+/**
+ * create_chat_experience, and try_experience and share_experience on a chat experience, on the
+ * real services, a real database (PGlite) and the in-memory search engine; an external source is
+ * stubbed at fetch (hosts under example.test, never a real engine and never the 9200 server).
+ * The AI model is stubbed at the AI service's chat, by the feature that asks: no test here
+ * spends AI tokens.
+ */
+
+import { eq } from 'drizzle-orm';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { registerReadTool, registerSetupTool, type McpConnection } from './admin-mcp-tools';
+import { demoInfo } from './demo-tag';
+import { publicBaseUrl } from './oauth-config';
+import { READ_TOOLS, SETUP_TOOLS } from './setup-tools';
+import type { ToolContext } from './tool-types';
+
+import { aiAppActivity } from '@/db/schema/ai-app-activity.schema';
+import { aiExperiences, aiExperienceTools } from '@/db/schema/ai-experience.schema';
+import { dataSources } from '@/db/schema/data-sources.schema';
+import { demoItems } from '@/db/schema/demo-items.schema';
+import { tools } from '@/db/schema/tools.schema';
+import { user } from '@/db/schema/users.schema';
+import { ADMIN_ROLE_ID, ALL_PERMISSIONS, DEMO_BUILDER_DEFAULT_PERMISSIONS, effectivePermissions, type Permission } from '@/features/access/permissions';
+import type { UserAccess } from '@/features/access/user-access';
+import { getAIExperienceById } from '@/features/ai-experience/ai-experience.service';
+import { BUNDLE_PATH, buildEmbedSnippet, DEFAULT_CONTAINER_ID } from '@/features/embed/build-snippet';
+import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
+import { rateLimiter } from '@/shared/api/rate-limit';
+import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
+import type { LogLine } from '@/shared/test/log-recorder';
+import { memoryEngines } from '@/shared/test/memory-search-engine';
+
+let testDb: AppTestDb;
+vi.mock('@/db/index', () => ({ get db() { return testDb.db; }, get analyticsDB() { return undefined; } }));
+// The engine behind an index is in memory, and so is the search over it: the real search provider would reach for a server on this machine
+vi.mock('@/features/search/providers', async (original) => {
+  const { providersWithMemoryEngine, memoryEngines: engines } = await import('@/shared/test/memory-search-engine');
+  const search = async ({ context, request }: { context: { indexName: string }; request: { query: string } }) => {
+    const docs = [...(engines.of('elasticsearch').indexes.get(context.indexName)?.docs ?? [])];
+    const hits = docs
+      .filter(([, doc]) => Object.values(doc as Record<string, unknown>).some((v) => String(v).toLowerCase().includes(request.query.toLowerCase())))
+      .map(([id, source]) => ({ id, score: 1, source: source as Record<string, unknown> }));
+    return { hits, total: { value: hits.length, relation: 'eq' }, took: 1 };
+  };
+  const engine = { name: 'elasticsearch', search, getDocument: vi.fn(), autocomplete: vi.fn() };
+  return { ...(await providersWithMemoryEngine(original)), providerRegistry: { list: () => [engine], get: () => engine }, initializeSearchProviders: vi.fn() };
+});
+vi.mock('./pairing', () => ({ isPaired: async () => true, currentCode: async () => ({ code: '000000', secondsLeft: 60 }), codeInstructions: () => 'Enter the code.' }));
+const logs = vi.hoisted(() => [] as LogLine[]);
+vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
+
+// The system defaults and the models on offer, on demand
+const defaults = vi.hoisted(() => ({ chat: true, embedding: true, providerOn: true, models: [] as Array<{ id: number; providerId: string; modelKey: string; provider: { providerKey: string; isEnabled: boolean } }> }));
+vi.mock('@/features/ai-providers/ai-providers.service', async (original) => ({
+  ...((await original()) as object),
+  getResolvedDefaults: async () => ({
+    chat: defaults.chat ? { providerId: 'p1', modelId: 1 } : { providerId: null, modelId: null },
+    embedding: defaults.embedding ? { providerId: 'p1', modelId: 2 } : { providerId: null, modelId: null },
+  }),
+  getProviderById: async () => ({ isEnabled: defaults.providerOn }),
+  listModelsWithProvider: async () => defaults.models,
+}));
+// What the topic rule learns when it is saved (the real one asks an embedding model)
+const topics = vi.hoisted(() => ({ calls: 0, fails: false }));
+vi.mock('@/features/guardrails/topic-gate.service', async (original) => ({
+  ...((await original()) as object),
+  setupTopicGateEmbeddings: async (domains: string[]) => {
+    topics.calls++;
+    if (topics.fails) throw new Error('embedding upstream detail');
+    return { expandedTerms: domains, termEmbeddings: domains.map(() => [0.1, 0.2]), threshold: 0.5, generalTerms: ['hello'], generalTermEmbeddings: [[0.3, 0.4]], generalThreshold: 0.5, lastExpandedAt: new Date().toISOString() };
+  },
+}));
+// The experience service, with its create made to fail on demand
+const creating = vi.hoisted(() => ({ failWith: undefined as Error | undefined }));
+vi.mock('@/features/ai-experience/ai-experience.service', async (original) => {
+  const real = (await original()) as typeof import('@/features/ai-experience/ai-experience.service');
+  return { ...real, createAIExperience: async (...args: Parameters<typeof real.createAIExperience>) => { if (creating.failWith) throw creating.failWith; return real.createAIExperience(...args); } };
+});
+// The model: what each step of a chat turn is told by the feature that asks, and how many times it was asked
+const model = vi.hoisted(() => ({ calls: [] as string[], fails: false, toolSlug: '' as string, answer: 'We have a red jacket and a blue jacket.' }));
+vi.mock('@/features/ai-service/ai-service.service', async (original) => {
+  const result = (content: string) => ({ message: { role: 'assistant', content }, usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 }, finishReason: 'stop', metadata: { requestId: 'r1', providerId: 'p1', providerKey: 'stub', modelId: 1, modelKey: 'stub', durationMs: 1 } });
+  return {
+    ...((await original()) as object),
+    chat: async (_messages: unknown, options: { feature?: string }) => {
+      model.calls.push(options.feature ?? 'unknown');
+      if (model.fails) throw new Error('upstream secret detail');
+      if (options.feature === 'turn-planner') {
+        return result(JSON.stringify({ actions: [{ toolSlug: model.toolSlug, intent: 'Find jackets', hints: '{"query":"jacket"}', dependsOnPrevious: false }], reasoning: 'The visitor wants jackets', directResponse: false, needsClarification: false, clarificationQuestion: null, confidence: 0.9 }));
+      }
+      if (options.feature === 'param-extraction') return result(JSON.stringify({ query: 'jacket' }));
+      return result(model.answer);
+    },
+  };
+});
+// The embedding model: a question about France points away from the topics learned (which point along [0.1, 0.2])
+vi.mock('@/features/embedding/embedding.service', async (original) => ({
+  ...((await original()) as object),
+  embed: async (text: string) => (text.includes('France') ? [0.2, -0.1] : [0.1, 0.2]),
+  embedBatch: async (texts: string[]) => texts.map((text) => (text.includes('France') ? [0.2, -0.1] : [0.1, 0.2])),
+}));
+// Where a turn says it came from
+const sources = vi.hoisted(() => [] as string[]);
+vi.mock('@/features/analytics/analytics-source-context', async (original) => {
+  const real = (await original()) as typeof import('@/features/analytics/analytics-source-context');
+  return { ...real, withAnalyticsSource: (source: never, fn: () => never) => { sources.push(source); return real.withAnalyticsSource(source, fn); } };
+});
+
+const USER = '00000000-0000-4000-8000-0000000000c2';
+const admin: UserAccess = { userId: USER, roleId: ADMIN_ROLE_ID, roleName: 'Admin', isAdmin: true, permissions: new Set(ALL_PERMISSIONS) };
+const role = (permissions: readonly Permission[]): UserAccess => ({ userId: USER, roleId: 'r1', roleName: 'Role', isAdmin: false, permissions: new Set(effectivePermissions([...permissions])) });
+const builder = role(DEMO_BUILDER_DEFAULT_PERMISSIONS);
+const editor = role(['ai-experiences:edit', 'tools:edit', 'data-sources:edit', 'playground:use']);
+
+const all = [...SETUP_TOOLS, ...READ_TOOLS];
+const ctx = (access: UserAccess): ToolContext => ({ access, clientId: 'app-1', grantId: 'g1' });
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- the answers are read field by field
+type Out = { data: Record<string, any>; summary?: string; outcome?: string };
+const call = (name: string, args: Record<string, unknown>, access: UserAccess = admin) => all.find((t) => t.name === name)!.run(args, ctx(access)) as Promise<Out>;
+
+let n = 0;
+const nextName = () => `Store assistant ${++n}`;
+
+const DOCS = [
+  { title: 'Red jacket', url: 'https://shop.example.test/red', description: 'A warm red jacket', price: 10 },
+  { title: 'Blue jacket', url: 'https://shop.example.test/blue', description: 'A light blue jacket', price: 20 },
+];
+const FIELDS = [
+  { name: 'title', path: 'title', type: 'text' },
+  { name: 'url', path: 'url', type: 'url' },
+  { name: 'description', path: 'description', type: 'text' },
+  { name: 'price', path: 'price', type: 'number' },
+];
+
+async function makeIndex(): Promise<string> {
+  const made = await call('create_index', { name: `Jackets ${++n}`, fields: FIELDS });
+  const id = made.data.indexId as string;
+  await call('load_documents', { indexId: id, documents: DOCS });
+  return id;
+}
+
+/** An external Elasticsearch source, its engine stubbed at fetch */
+async function makeExternal(): Promise<string> {
+  const made = await call('connect_external_index', { name: `Catalog ${++n}`, provider: 'elasticsearch', url: 'https://es.example.test', indexName: 'shop', authType: 'none' });
+  return made.data.dataSourceId as string;
+}
+
+function stubEngine() {
+  const realFetch = globalThis.fetch;
+  vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const target = new URL(input instanceof Request ? input.url : String(input));
+    if (target.hostname === '127.0.0.1') return realFetch(input, init);
+    const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+    if (target.host !== 'es.example.test') return json({});
+    if (target.pathname === '/') return json({});
+    if (target.pathname.endsWith('/_stats/docs,store')) return json({ _all: { primaries: { docs: { count: 1 }, store: { size_in_bytes: 1 } } } });
+    if (target.pathname.endsWith('/_mapping')) return json({ shop: { mappings: { properties: { name: { type: 'text' }, link: { type: 'keyword' }, cost: { type: 'float' } } } } });
+    return json({ hits: { total: { value: 1 }, hits: [{ _id: '9', _score: 1, _source: { name: 'Linen shirt', link: 'https://shop.example.test/linen', cost: 5 } }] } });
+  });
+}
+
+beforeAll(async () => {
+  testDb = await createAppTestDb();
+  await testDb.db.insert(user).values({ id: USER, email: 'maker2@x.test', roleId: ADMIN_ROLE_ID, isActive: true });
+}, 60_000);
+afterAll(async () => { await testDb.close(); });
+beforeEach(async () => {
+  memoryEngines.reset();
+  rateLimiter.clear();
+  logs.length = 0;
+  sources.length = 0;
+  model.calls = [];
+  model.fails = false;
+  model.answer = 'We have a red jacket and a blue jacket.';
+  defaults.chat = true;
+  defaults.embedding = true;
+  defaults.providerOn = true;
+  defaults.models = [{ id: 7, providerId: '00000000-0000-4000-8000-0000000000a1', modelKey: 'stub-chat', provider: { providerKey: 'stub', isEnabled: true } }];
+  topics.calls = 0;
+  topics.fails = false;
+  creating.failWith = undefined;
+  stubEngine();
+  clearFeatureSwitchCache();
+  await setFeatureSwitches({ 'managed-indexes': true, search: true, chat: true, playground: true, 'ai-summaries': true, 'ai-apps': true });
+});
+afterEach(() => vi.unstubAllGlobals());
+
+/** Everything create_chat_experience could write */
+const stored = async () => JSON.stringify([
+  await testDb.db.select().from(dataSources),
+  await testDb.db.select().from(tools),
+  await testDb.db.select().from(aiExperiences),
+  await testDb.db.select().from(aiExperienceTools),
+  await testDb.db.select().from(demoItems),
+]);
+const tagOf = async (id: string) => (await testDb.db.select().from(demoItems).where(eq(demoItems.itemId, id)))[0];
+
+describe('create_chat_experience', () => {
+  it('makes the data source and four tools on a managed index, and an experience that uses the ready ones, all tagged', async () => {
+    const indexId = await makeIndex();
+    const name = nextName();
+    const out = await call('create_chat_experience', { name, indexIds: [indexId], description: 'Answers questions about jackets.' });
+
+    expect(out.outcome).toBeUndefined();
+    expect(out.data).toMatchObject({ name, model: 'default', topics: 'off', demo: true, sources: [{ kind: 'index', name: expect.any(String) }] });
+    expect(out.data.tools.map((t: { operation: string }) => t.operation).sort()).toEqual(['enumerate', 'inspect', 'lookup', 'search']);
+    expect(out.data.tools.every((t: { made: boolean }) => t.made)).toBe(true);
+    expect(out.summary).toMatch(new RegExp(`^Created chat experience "${name}" with \\d tools on 1 source \\(topics off\\)$`));
+
+    const saved = (await getAIExperienceById(out.data.experienceId))!;
+    expect(saved).toMatchObject({ name, isActive: true, pipelineMode: 'deterministic', providerId: null, modelId: null });
+    expect(saved.personaConfig).toMatchObject({ tone: 'friendly' });
+    expect(saved.personaConfig.systemInstructions).toContain(`You are the AI assistant for "${name}".`);
+    expect(saved.personaConfig.responseFormats.enabledPresets).toContain('item_grid');
+    const inExperience = out.data.tools.filter((t: { inExperience: boolean }) => t.inExperience).length;
+    expect(saved.tools).toHaveLength(inExperience);
+    expect(inExperience + out.data.notes.length).toBe(4);
+    expect(inExperience).toBeGreaterThanOrEqual(3);
+
+    const sourceRows = await testDb.db.select().from(dataSources);
+    expect(sourceRows.filter((d) => d.type === 'search_index' && d.searchIndexId === indexId)).toHaveLength(1);
+    const [dataSourceTag] = await testDb.db.select().from(demoItems).where(eq(demoItems.kind, 'data-source'));
+    expect(dataSourceTag).toMatchObject({ userId: USER, clientId: 'app-1', grantId: 'g1', demoName: name });
+    expect(await tagOf(out.data.experienceId)).toMatchObject({ kind: 'ai-experience', demoName: name });
+    expect((await testDb.db.select().from(demoItems).where(eq(demoItems.kind, 'tool')))).toHaveLength(4);
+  });
+
+  it('shows search and find-record results as cards, from the fields found in the data, and leaves the other tools plain', async () => {
+    const out = await call('create_chat_experience', { name: nextName(), indexIds: [await makeIndex()] });
+    const rows = await testDb.db.select().from(tools);
+    const display = (operation: string) => rows.find((t) => t.operation === operation && out.data.tools.some((x: { name: string }) => x.name === t.name))?.displayConfig;
+    expect(display('search')).toMatchObject({ preferredPresets: ['item_grid', 'single_card'], fields: expect.arrayContaining([{ source: 'title', role: 'title', priority: 'primary' }, { source: 'price', role: 'price', priority: 'primary' }]) });
+    expect(display('lookup')).toBeTruthy();
+    expect(display('inspect') ?? null).toBeNull();
+    expect(display('enumerate') ?? null).toBeNull();
+  });
+
+  it('reuses the data source and the tools of an index that has them, tagging only the experience, and leaves their display as it was', async () => {
+    const indexId = await makeIndex();
+    await call('create_chat_experience', { name: nextName(), indexIds: [indexId] });
+    const [search] = await testDb.db.select().from(tools).where(eq(tools.operation, 'search'));
+    await testDb.db.update(tools).set({ displayConfig: { fields: [{ source: 'own', role: 'title' }] } }).where(eq(tools.id, search.id));
+    const sourcesBefore = (await testDb.db.select().from(dataSources)).length;
+    const toolsBefore = (await testDb.db.select().from(tools)).length;
+    const tagsBefore = (await testDb.db.select().from(demoItems)).length;
+
+    const second = await call('create_chat_experience', { name: nextName(), indexIds: [indexId] });
+    expect((await testDb.db.select().from(dataSources)).length).toBe(sourcesBefore);
+    expect((await testDb.db.select().from(tools)).length).toBe(toolsBefore);
+    expect((await testDb.db.select().from(demoItems)).length).toBe(tagsBefore + 1);
+    expect(second.data.tools.every((t: { made: boolean }) => !t.made)).toBe(true);
+    expect((await testDb.db.select().from(tools).where(eq(tools.id, search.id)))[0].displayConfig).toEqual({ fields: [{ source: 'own', role: 'title' }] });
+    expect((await getAIExperienceById(second.data.experienceId))!.tools.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('puts the tools on the data source of an external source, with the fields its engine reported', async () => {
+    const externalId = await makeExternal();
+    const sourcesBefore = (await testDb.db.select().from(dataSources)).length;
+    const out = await call('create_chat_experience', { name: nextName(), externalSourceIds: [externalId] });
+    expect((await testDb.db.select().from(dataSources)).length).toBe(sourcesBefore);
+    expect(out.data.sources).toEqual([{ kind: 'external index', name: expect.stringContaining('Catalog') }]);
+    const made = await testDb.db.select().from(tools).where(eq(tools.dataSourceId, externalId));
+    expect(made.map((t) => t.operation).sort()).toEqual(['enumerate', 'inspect', 'lookup', 'search']);
+    // The stubbed engine names its fields name, link and cost
+    expect(made.find((t) => t.operation === 'search')!.displayConfig).toMatchObject({ fields: expect.arrayContaining([{ source: 'name', role: 'title', priority: 'primary' }]) });
+  });
+
+  it('answers with the model it was given, and tells the others when the name is unknown', async () => {
+    const indexId = await makeIndex();
+    const out = await call('create_chat_experience', { name: nextName(), indexIds: [indexId], model: 'stub-chat' });
+    expect(out.data.model).toBe('stub-chat');
+    expect(await getAIExperienceById(out.data.experienceId)).toMatchObject({ providerId: '00000000-0000-4000-8000-0000000000a1', modelId: 7 });
+    const before = await stored();
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId], model: 'nope' })).rejects.toThrow(/No available chat model is named "nope"\. The chat models you can use are: stub-chat\./);
+    defaults.models.push({ id: 8, providerId: '00000000-0000-4000-8000-0000000000a2', modelKey: 'stub-chat', provider: { providerKey: 'other', isEnabled: true } });
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId], model: 'stub-chat' })).rejects.toThrow(/More than one AI provider offers "stub-chat": stub, other\. Say which one in provider\./);
+    expect((await call('create_chat_experience', { name: nextName(), indexIds: [indexId], model: 'stub-chat', provider: 'other' })).data.model).toBe('stub-chat');
+    expect(await stored()).not.toBe(before);
+  });
+
+  it('saves the topic rule as the guardrails page does, with what it learned, and turns the input guardrail on', async () => {
+    const out = await call('create_chat_experience', { name: nextName(), indexIds: [await makeIndex()], topics: ['jackets', 'sizing'] });
+    expect(out.data).toMatchObject({ topics: 'on', notes: expect.not.arrayContaining([expect.stringContaining('topic rule')]) });
+    expect(out.summary).toMatch(/\(topics on\)$/);
+    expect(topics.calls).toBe(1);
+    const { guardrailConfig } = (await getAIExperienceById(out.data.experienceId))!;
+    expect(guardrailConfig?.inputGuardrail).toMatchObject({ enabled: true, rules: [{ id: 'topic-gate-1', name: 'Domain Scope', type: 'topic_gate', action: 'block', enabled: true, config: { allowedDomains: ['jackets', 'sizing'], domainFilterEnabled: true, termEmbeddings: [[0.1, 0.2], [0.1, 0.2]] } }] });
+    expect(guardrailConfig?.outputGuardrail.enabled).toBe(false);
+    expect((await getAIExperienceById(out.data.experienceId))!.personaConfig.businessDomains).toEqual(['jackets', 'sizing']);
+  });
+
+  it('tells when the topic rule was saved without what it learned', async () => {
+    topics.fails = true;
+    const out = await call('create_chat_experience', { name: nextName(), indexIds: [await makeIndex()], topics: ['jackets'] });
+    expect(out.data.notes).toEqual([expect.stringContaining('saved without the terms it matches on')]);
+    expect(JSON.stringify([out, logs.filter((l) => l.level !== 'error')])).not.toContain('embedding upstream detail');
+  });
+
+  it('uses the persona it was given', async () => {
+    const out = await call('create_chat_experience', { name: nextName(), indexIds: [await makeIndex()], persona: { assistantName: 'Jo', tone: 'concise', instructions: 'Answer in one sentence about jackets.', focus: ['jackets'] } });
+    expect((await getAIExperienceById(out.data.experienceId))!.personaConfig).toMatchObject({ name: 'Jo', tone: 'concise', systemInstructions: 'Answer in one sentence about jackets.', focusAreas: ['jackets'] });
+  });
+
+  it('leaves out a tool that is not set up, and says so', async () => {
+    // Fields that give Find Record no name or code field to start with
+    const bare = (await call('create_index', { name: `Bare ${++n}`, fields: [{ name: 'weight', path: 'weight', type: 'number' }] })).data.indexId as string;
+    const out = await call('create_chat_experience', { name: nextName(), indexIds: [bare] });
+    expect(out.data.tools).toHaveLength(4);
+    const left = out.data.tools.filter((t: { inExperience: boolean }) => !t.inExperience);
+    expect(left.map((t: { operation: string }) => t.operation)).toEqual(['lookup']);
+    expect(out.data.notes).toEqual([expect.stringContaining('Left out of the assistant: Find Record tool')]);
+    expect((await getAIExperienceById(out.data.experienceId))!.tools).toHaveLength(3);
+  });
+
+  it.each([
+    ['there is no default chat model', () => { defaults.chat = false; }, /A chat needs a default chat model \(Settings → System defaults\)\. Name a chat model in model/],
+    ['its provider is turned off', () => { defaults.providerOn = false; }, /provider that answers chats is turned off/],
+    ['Chat is off', () => { void setFeatureSwitches({ chat: false }).then(() => clearFeatureSwitchCache()); }, /Chat is turned off\. An admin can turn them on in Settings → Features\./],
+  ])('refuses when %s, and creates nothing', async (_why, setUp, message) => {
+    const indexId = await makeIndex();
+    setUp();
+    await new Promise((r) => setTimeout(r, 20));
+    const before = await stored();
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId] })).rejects.toThrow(message);
+    expect(await stored()).toBe(before);
+  });
+
+  it('refuses topics without a default embedding model, before making anything', async () => {
+    const indexId = await makeIndex();
+    defaults.embedding = false;
+    const before = await stored();
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId], topics: ['jackets'] })).rejects.toThrow(/Topics need a default embedding model.*Call again without topics/);
+    expect(topics.calls).toBe(0);
+    expect(await stored()).toBe(before);
+  });
+
+  it('refuses plainly: no source, a source that is not there, a taken address and a name with no letters, creating nothing', async () => {
+    const indexId = await makeIndex();
+    const name = nextName();
+    await call('create_chat_experience', { name, indexIds: [indexId] });
+    const before = await stored();
+    await expect(call('create_chat_experience', { name: nextName() })).rejects.toThrow(/Say what the assistant answers from/);
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: ['00000000-0000-4000-8000-000000000999'] })).rejects.toThrow(/That index was not found/);
+    await expect(call('create_chat_experience', { name: nextName(), externalSourceIds: [indexId] })).rejects.toThrow(/is not an external index/);
+    await expect(call('create_chat_experience', { name, indexIds: [indexId] })).rejects.toThrow(/already exists. Choose another name/);
+    await expect(call('create_chat_experience', { name: '!!', indexIds: [indexId] })).rejects.toThrow(/too few letters or digits/);
+    expect(await stored()).toBe(before);
+  });
+
+  it('is refused to a role without the permissions, and one that cannot make the data source an index needs, creating nothing', async () => {
+    const indexId = await makeIndex();
+    const externalId = await makeExternal();
+    const before = await stored();
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId] }, role(['ai-experiences:edit']))).rejects.toThrow(/does not hold tools:edit/);
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId] }, role(['tools:edit']))).rejects.toThrow(/does not hold ai-experiences:edit/);
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId] }, role(['ai-experiences:edit', 'tools:edit']))).rejects.toThrow(/does not hold data-sources:edit/);
+    await expect(call('create_chat_experience', { name: nextName(), externalSourceIds: [externalId] }, role(['ai-experiences:edit', 'tools:edit']))).rejects.toThrow(/does not hold playground:use/);
+    expect(await stored()).toBe(before);
+  });
+
+  it('refuses a data source of the built-in help to an Editor, and allows the Demo builder role what it needs', async () => {
+    const externalId = await makeExternal();
+    await testDb.db.update(dataSources).set({ isBuiltIn: true }).where(eq(dataSources.id, externalId));
+    const before = await stored();
+    await expect(call('create_chat_experience', { name: nextName(), externalSourceIds: [externalId] }, editor)).rejects.toThrow(/Admin/);
+    expect(await stored()).toBe(before);
+    expect((await call('create_chat_experience', { name: nextName(), indexIds: [await makeIndex()] }, builder)).outcome).toBeUndefined();
+  });
+
+  it('takes away what it made when the experience cannot be made, and says why', async () => {
+    const indexId = await makeIndex();
+    const before = await stored();
+    creating.failWith = new Error('Tool "x" is not active');
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId] })).rejects.toThrow('Tool "x" is not active. Nothing was created.');
+    expect(await stored()).toBe(before);
+  });
+
+  it('takes away what it made when something unexpected fails, and tells nothing of it', async () => {
+    const indexId = await makeIndex();
+    const before = await stored();
+    creating.failWith = new Error('connection reset by 10.0.0.5');
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId] })).rejects.toThrow('connection reset by 10.0.0.5');
+    expect(await stored()).toBe(before);
+    let handler!: (a: Record<string, unknown>) => Promise<unknown>;
+    registerSetupTool({ registerTool: (_n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handler = h; } } as never, { access: admin, clientId: 'app-1', grantId: 'g1' }, all.find((t) => t.name === 'create_chat_experience') as never);
+    const answer = (await handler({ name: nextName(), indexIds: [indexId] })) as { isError?: boolean; content: Array<{ text: string }> };
+    expect(answer.isError).toBe(true);
+    expect(answer.content[0].text).toBe('That change could not be made. Try again shortly.');
+  });
+
+  it('has the counts and the name only in the change record', async () => {
+    const indexId = await makeIndex();
+    await testDb.db.delete(aiAppActivity);
+    let handler!: (a: Record<string, unknown>) => Promise<unknown>;
+    registerSetupTool({ registerTool: (_n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handler = h; } } as never, { access: admin, clientId: 'app-1', grantId: 'g1' }, all.find((t) => t.name === 'create_chat_experience') as never);
+    const name = nextName();
+    const answer = (await handler({ name, indexIds: [indexId], description: 'SECRET-DESCRIPTION', topics: ['SECRET-TOPIC'] })) as { content: Array<{ text: string }> };
+    const id = JSON.parse(answer.content[0].text).experienceId as string;
+    const [row] = await testDb.db.select().from(aiAppActivity);
+    expect(row).toMatchObject({ tool: 'create_chat_experience', outcome: 'done', target: { type: 'ai-experience', id, name } });
+    expect(row.summary).toMatch(/^Created chat experience ".*" with \d tools on 1 source \(topics on\)$/);
+    expect(JSON.stringify(row)).not.toContain('SECRET');
+    expect((await demoInfo('ai-experience', [id])).get(id)?.demoName).toBe(name);
+  });
+});
+
+/** A chat experience on a managed index, with the model told which tool to plan */
+async function makeChat(extra: Record<string, unknown> = {}): Promise<string> {
+  const out = await call('create_chat_experience', { name: nextName(), indexIds: [await makeIndex()], ...extra });
+  const search = out.data.tools.find((t: { operation: string }) => t.operation === 'search');
+  const [row] = await testDb.db.select().from(tools).where(eq(tools.name, search.name));
+  model.toolSlug = row.slug;
+  return out.data.experienceId as string;
+}
+
+describe('try_experience on a chat experience', () => {
+  it('asks the question, and returns the answer, the tools it used with their result counts, the tokens, and says it spent tokens', async () => {
+    const experienceId = await makeChat();
+    const out = await call('try_experience', { experienceId, query: 'Do you have jackets?' });
+    expect(out.data.answer).toBe('We have a red jacket and a blue jacket.');
+    expect(out.data.toolsUsed).toEqual([{ name: expect.any(String), ok: true, results: 2 }]);
+    expect(out.data.tokens).toBeGreaterThan(0);
+    expect(out.data.note).toBe('This question spent AI tokens.');
+    expect(model.calls).toContain('turn-planner');
+    expect(sources).toContain('admin_test');
+  });
+
+  it('cuts a long answer', async () => {
+    const experienceId = await makeChat();
+    model.answer = 'x'.repeat(2000);
+    const out = await call('try_experience', { experienceId, query: 'Do you have jackets?' });
+    expect(out.data.answer.length).toBeLessThanOrEqual(601);
+    expect(out.data.answer.endsWith('…')).toBe(true);
+  });
+
+  it('says a failed turn in words and never shows what the model said went wrong', async () => {
+    const experienceId = await makeChat();
+    model.fails = true;
+    const out = await call('try_experience', { experienceId, query: 'Do you have jackets?' });
+    expect(JSON.stringify([out, logs.filter((l) => l.level !== 'error' && l.level !== 'warn')])).not.toContain('upstream secret detail');
+    expect(out.data.answer ?? out.data.failed).toBeTruthy();
+    expect(out.data.note).toBe('This question spent AI tokens.');
+  });
+
+  it('turns away a question outside the topics, saying so, without asking the model to plan', async () => {
+    const experienceId = await makeChat({ topics: ['jackets'] });
+    const before = model.calls.length;
+    const out = await call('try_experience', { experienceId, query: 'What is the capital of France?' });
+    expect(out.data.turnedAway).toBe('The question was outside the topics, so it was turned away.');
+    expect(model.calls.slice(before)).toContain('lightweight-synthesis');
+    expect(out.data.toolsUsed).toEqual([]);
+    expect(model.calls.slice(before)).not.toContain('turn-planner');
+  });
+
+  it('counts chats in their own bucket: 10 a minute for a person, then a plain refusal, while a search try is not limited', async () => {
+    const experienceId = await makeChat();
+    for (let i = 0; i < 10; i++) await call('try_experience', { experienceId, query: 'Do you have jackets?' });
+    const asked = model.calls.length;
+    await expect(call('try_experience', { experienceId, query: 'Do you have jackets?' })).rejects.toThrow(/more than 10 chat questions in a minute.*Try again in \d+ seconds/);
+    expect(model.calls.length).toBe(asked);
+    const search = await call('create_search_experience', { name: `Search ${++n}`, indexIds: [await makeIndex()] });
+    expect((await call('try_experience', { experienceId: search.data.experienceId, query: 'jacket' })).data.total).toBe(2);
+  });
+
+  it('refuses a summary, a deactivated experience, no model and a provider that is off, without asking the model', async () => {
+    const experienceId = await makeChat();
+    const before = model.calls.length;
+    await expect(call('try_experience', { experienceId, query: 'jackets', summary: true })).rejects.toThrow(/A chat experience has no AI summary/);
+    defaults.chat = false;
+    await expect(call('try_experience', { experienceId, query: 'jackets' })).rejects.toThrow(/A chat needs a default chat model/);
+    defaults.chat = true;
+    defaults.providerOn = false;
+    await expect(call('try_experience', { experienceId, query: 'jackets' })).rejects.toThrow(/provider that answers chats is turned off/);
+    defaults.providerOn = true;
+    await testDb.db.update(aiExperiences).set({ isActive: false }).where(eq(aiExperiences.id, experienceId));
+    await expect(call('try_experience', { experienceId, query: 'jackets' })).rejects.toThrow(/deactivated.*Activate it in its settings in Interakt/);
+    expect(model.calls.length).toBe(before);
+  });
+
+  it('follows the area of its kind: Chat off refuses a chat even with Search on, and Search off does not stop a chat', async () => {
+    const experienceId = await makeChat();
+    await setFeatureSwitches({ chat: false });
+    clearFeatureSwitchCache();
+    await expect(call('try_experience', { experienceId, query: 'jackets' })).rejects.toThrow('Chat is turned off');
+    await setFeatureSwitches({ chat: true, search: false });
+    clearFeatureSwitchCache();
+    expect((await call('try_experience', { experienceId, query: 'jackets' })).data.answer).toBeTruthy();
+  });
+
+  it('allows a question of 1000 characters, refuses a search phrase of more than 200, and writes no change record', async () => {
+    const experienceId = await makeChat();
+    const search = await call('create_search_experience', { name: `Search ${++n}`, indexIds: [await makeIndex()] });
+    await testDb.db.delete(aiAppActivity);
+    expect((await call('try_experience', { experienceId, query: 'q'.repeat(1000) })).data.answer).toBeTruthy();
+    await expect(call('try_experience', { experienceId: search.data.experienceId, query: 'q'.repeat(201) })).rejects.toThrow(/at most 200 characters; this one has 201/);
+    const server = { registerTool: (_n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handler = h; } };
+    let handler!: (a: Record<string, unknown>) => Promise<unknown>;
+    registerReadTool(server as never, { access: admin, clientId: 'app-1', grantId: 'g1' } satisfies McpConnection, all.find((t) => t.name === 'try_experience') as never);
+    expect(((await handler({ experienceId, query: 'jackets' })) as { isError?: boolean }).isError).toBeUndefined();
+    expect(await testDb.db.select().from(aiAppActivity)).toEqual([]);
+  });
+
+  it('needs playground:use, and says when an id names no experience', async () => {
+    const experienceId = await makeChat();
+    await expect(call('try_experience', { experienceId, query: 'jackets' }, role(['ai-experiences:view']))).rejects.toThrow(/does not hold playground:use/);
+    await expect(call('try_experience', { experienceId: '00000000-0000-4000-8000-000000000999', query: 'jackets' })).rejects.toThrow(/That experience was not found/);
+  });
+});
+
+describe('share_experience on a chat experience', () => {
+  it('returns the same snippet the admin page builds, with the embed settings, and the admin page address', async () => {
+    const experienceId = await makeChat();
+    const experience = (await getAIExperienceById(experienceId))!;
+    await testDb.db.update(aiExperiences).set({ accessConfig: { ...experience.accessConfig, embedConfig: { widgetTheme: 'dark', widgetPosition: 'bottom-left', showBranding: false } } }).where(eq(aiExperiences.id, experienceId));
+    const configured = (await getAIExperienceById(experienceId))!;
+    const out = await call('share_experience', { experienceId });
+    expect(out.data.snippet).toBe(buildEmbedSnippet({ widget: 'chat', scriptUrl: `${publicBaseUrl()}${BUNDLE_PATH}`, containerId: DEFAULT_CONTAINER_ID.chat, accessToken: configured.accessToken, experienceName: configured.name, embedConfig: configured.accessConfig.embedConfig! }));
+    expect(out.data.snippet).toContain('dark');
+    expect(out.data.adminPage).toBe(`${publicBaseUrl()}/ai-experiences/${experienceId}`);
+    expect(out.data.note).toMatch(/Any website may use this code/);
+    expect(out.summary).toBe(`Shared chat experience "${configured.name}"`);
+  });
+
+  it('refuses the AI-app address for a chat, and Chat off refuses sharing it', async () => {
+    const experienceId = await makeChat();
+    await expect(call('share_experience', { experienceId, aiAppLink: true })).rejects.toThrow(/has no AI-app address/);
+    await setFeatureSwitches({ chat: false });
+    clearFeatureSwitchCache();
+    await expect(call('share_experience', { experienceId })).rejects.toThrow('Chat is turned off');
+  });
+
+  it('keeps a built-in chat experience from an Editor, allows it to an Admin, and a search editor cannot share a chat', async () => {
+    const experienceId = await makeChat();
+    await testDb.db.update(aiExperiences).set({ isBuiltIn: true }).where(eq(aiExperiences.id, experienceId));
+    await expect(call('share_experience', { experienceId }, editor)).rejects.toThrow(/Admin/);
+    expect((await call('share_experience', { experienceId })).data.snippet).toContain('<script');
+    await expect(call('share_experience', { experienceId }, role(['search-experiences:edit']))).rejects.toThrow(/does not hold ai-experiences:edit/);
+    await expect(call('share_experience', { experienceId }, role(['playground:use']))).rejects.toThrow(/does not hold search-experiences:edit or ai-experiences:edit/);
+  });
+
+  it('keeps the access token and the snippet out of the change record and the logs', async () => {
+    const experienceId = await makeChat();
+    const { accessToken } = (await getAIExperienceById(experienceId))!;
+    await testDb.db.delete(aiAppActivity);
+    let handler!: (a: Record<string, unknown>) => Promise<unknown>;
+    registerSetupTool({ registerTool: (_n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handler = h; } } as never, { access: admin, clientId: 'app-1', grantId: 'g1' }, all.find((t) => t.name === 'share_experience') as never);
+    const answer = (await handler({ experienceId })) as { content: Array<{ text: string }> };
+    expect(answer.content[0].text).toContain(accessToken);
+    const rows = await testDb.db.select().from(aiAppActivity);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ tool: 'share_experience', outcome: 'done', target: { type: 'ai-experience', id: experienceId } });
+    expect(JSON.stringify([rows, logs])).not.toContain(accessToken);
+  });
+});

@@ -20,15 +20,16 @@ import type { SeedProgressEvent } from './demo-steps';
 
 import { db } from '@/db/index';
 import { SEED_TYPES } from '@/db/schema/seed-registry.schema';
+import type { ToolDisplayConfig } from '@/db/schema/tools.schema';
 import { user } from '@/db/schema/users.schema';
 import { ADMIN_ROLE_ID } from '@/features/access/permissions';
 import { createAIExperience, getAIExperienceBySlug, deleteAIExperience } from '@/features/ai-experience/ai-experience.service';
+import { DEFAULT_BLOCK_MESSAGE } from '@/features/ai-experience/chat-setup';
 import { getModelByProviderAndKey } from '@/features/ai-providers/ai-providers.repository';
 import { createModel, formatModelDisplayName, getProviderByKey, updateModel, updateProvider, updateSystemDefaults } from '@/features/ai-providers/ai-providers.service';
 import {
   createDataSource,
   getDataSourceBySlug,
-  performHealthCheck,
   deleteDataSource,
 } from '@/features/data-source/data-source.service';
 import { indexDocuments } from '@/features/document-indexing/document-indexer.service';
@@ -46,7 +47,8 @@ import {
   type MappingEntryInput,
 } from '@/features/search-index/search-index-fields.service';
 import { createSearchIndex, getSearchIndexByName, deleteSearchIndex } from '@/features/search-index/search-index.service';
-import { createToolsForDataSource, getToolsByDataSourceId, splitReadyToAssign, updateTool, deleteTool } from '@/features/tools/tools.service';
+import { applyResultDisplay, ensureToolsForDataSource } from '@/features/tools/data-source-tools';
+import { getToolsByDataSourceId, splitReadyToAssign, deleteTool } from '@/features/tools/tools.service';
 import { AppError, ConflictError, NotFoundError, SetupRequiredError, ValidationError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
 import {
@@ -489,24 +491,9 @@ async function seedDataSourceAndTools(manifest: LoadedDemoManifest['manifest'], 
     logger.info('Created data source', { slug: cfg.slug, id: dataSource.id });
   }
 
-  // Best-effort: discover the schema from the index so tool descriptions are richer.
-  try {
-    await performHealthCheck(dataSource.id);
-  } catch (e) {
-    logger.warn('Data source health check failed (non-fatal)', { error: (e as Error).message });
-  }
-  const refreshed = await getDataSourceBySlug(cfg.slug);
-  const schema = (refreshed as { schema?: unknown } | undefined)?.schema as
-    | Parameters<typeof createToolsForDataSource>[4]
-    | undefined;
-
-  let tools = await getToolsByDataSourceId(dataSource.id);
-  if (tools.length === 0) {
-    tools = await createToolsForDataSource(dataSource.id, cfg.name, cfg.slug, 'search_index', schema ?? null, adminId);
-    logger.info('Scaffolded tools', { count: tools.length, operations: tools.map((t) => t.operation) });
-  } else {
-    logger.info('Tools exist — reusing', { count: tools.length });
-  }
+  // Checks the data source (so tool descriptions know the fields) and makes the tools it lacks
+  let { all: tools } = await ensureToolsForDataSource(dataSource.id, adminId);
+  logger.info('Tools ready', { count: tools.length, operations: tools.map((t) => t.operation) });
 
   // Give the result-returning tools a display config so chat renders visual
   // presets (cards/grids) instead of always falling back to rich_text. Set on
@@ -514,15 +501,7 @@ async function seedDataSourceAndTools(manifest: LoadedDemoManifest['manifest'], 
   // inheritance) so re-seeding also heals tools created before this existed.
   const toolDisplayConfig = manifest.tools.displayConfig;
   if (toolDisplayConfig) {
-    const RESULT_OPERATIONS = new Set(['search', 'lookup']);
-    const targets = tools.filter((t) => t.operation && RESULT_OPERATIONS.has(t.operation));
-    for (const t of targets) {
-      await updateTool(t.id, { displayConfig: toolDisplayConfig } as Parameters<typeof updateTool>[1], adminId);
-    }
-    if (targets.length > 0) {
-      tools = await getToolsByDataSourceId(dataSource.id); // reflect the update in the returned list
-      logger.info('Applied tool display config', { tools: targets.map((t) => t.slug) });
-    }
+    tools = await applyResultDisplay(dataSource.id, tools, toolDisplayConfig as unknown as ToolDisplayConfig, adminId);
   }
 
   return { dataSourceId: dataSource.id, toolIds: tools.map((t) => t.id), tools };
@@ -582,7 +561,7 @@ async function seedChatExperience(manifest: LoadedDemoManifest['manifest'], data
   for (const reason of notReady) logger.warn('Leaving a tool out of the chat experience', { reason });
   const toolIds = ready.map((t) => t.id);
 
-  const blockMsg = 'Your message was blocked by content policy.';
+  const blockMsg = DEFAULT_BLOCK_MESSAGE;
   const guard = cfg.guardrails ?? {};
   const guardrailConfig = {
     inputGuardrail: {

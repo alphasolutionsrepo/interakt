@@ -340,7 +340,7 @@ describe('try_experience', () => {
     const experienceId = await makeExperience();
     await updateSearchExperience(experienceId, { isActive: false }, USER);
     await expect(call('try_experience', { experienceId, query: 'jacket' })).rejects.toThrow(/deactivated.*Activate it in its settings in Interakt/);
-    await expect(call('try_experience', { experienceId: '00000000-0000-4000-8000-000000000999', query: 'jacket' })).rejects.toThrow(/That search experience was not found/);
+    await expect(call('try_experience', { experienceId: '00000000-0000-4000-8000-000000000999', query: 'jacket' })).rejects.toThrow(/That experience was not found/);
   });
 
   it('needs playground:use and the Playground area', async () => {

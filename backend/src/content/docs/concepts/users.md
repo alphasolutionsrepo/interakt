@@ -34,7 +34,7 @@ A role is a name and a set of permissions. Interakt ships with three, and adds a
 | **Admin** | Everything, including users and roles, secrets, AI provider keys, and the demo and docs setup. Built in: it always holds every permission, including ones added in later versions, and can't be edited or deleted. |
 | **Editor** | Builds and runs the search: experiences, indexes and documents, data sources, tools and MCP connections, prompts and knowledge, analytics and tracing settings, system settings, and the playgrounds. Views AI providers and background jobs. |
 | **Viewer** | Read-only: experiences, indexes, data sources, tools, prompts and analytics. |
-| **Demo builder** | Builds search demos: indexes and documents, data sources, search experiences and the playgrounds. Can attach a stored key to a data source, with any address they enter, only when an Admin has marked that key for demo use; they never see the key in Interakt. |
+| **Demo builder** | Builds search and chat demos: indexes and documents, data sources, search and chat experiences with their tools, and the playgrounds. Can attach a stored key to a data source, with any address they enter, only when an Admin has marked that key for demo use; they never see the key in Interakt. |
 
 Editor, Viewer and Demo builder are ordinary roles (if you already had a role called Demo builder, it is left as it was): rename them, change their permissions, or delete them. Add your own roles on the **Roles** tab with **Add Role**, for example an *Analyst* role with only the analytics permissions.
 

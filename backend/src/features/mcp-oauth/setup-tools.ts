@@ -11,10 +11,11 @@
 
 import 'server-only';
 
+import { CHAT_SETUP_TOOLS } from './chat-tools';
 import { EXPERIENCE_READ_TOOLS, EXPERIENCE_SETUP_TOOLS } from './experience-tools';
 import { EXTERNAL_SETUP_TOOLS } from './external-tools';
 import { INDEX_READ_TOOLS, INDEX_SETUP_TOOLS } from './index-tools';
 
-export const SETUP_TOOLS = [...INDEX_SETUP_TOOLS, ...EXTERNAL_SETUP_TOOLS, ...EXPERIENCE_SETUP_TOOLS];
+export const SETUP_TOOLS = [...INDEX_SETUP_TOOLS, ...EXTERNAL_SETUP_TOOLS, ...EXPERIENCE_SETUP_TOOLS, ...CHAT_SETUP_TOOLS];
 
 export const READ_TOOLS = [...INDEX_READ_TOOLS, ...EXPERIENCE_READ_TOOLS];

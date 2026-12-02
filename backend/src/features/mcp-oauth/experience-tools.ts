@@ -10,6 +10,8 @@
  *    the top hits and, only when asked for, an AI summary (which spends AI tokens).
  *  - share_experience (change): the embed snippet, the admin page and, when asked, the AI-app
  *    (MCP) address of the experience.
+ * try_experience and share_experience also take a chat experience: the kind is found from the id
+ * and chat-tools.ts does the rest.
  *
  * As the other tools: each checks the person's role and area as the matching admin route does
  * (tool-guards.ts) and then calls the services the admin screens call. A summary written here
@@ -19,15 +21,16 @@
 
 import 'server-only';
 
+import { tryChat, shareChat } from './chat-tools';
 import { tagDemo } from './demo-tag';
+import { experienceSlug, readSources } from './experience-shared';
+import { chatModelProblem } from './model-check';
 import { publicBaseUrl } from './oauth-config';
-import { requireAll, requireArea, requireChangeable, requireExperience, requireIndex } from './tool-guards';
+import { requireAll, requireAnyExperience, requireAnyOf, requireArea, requireChangeable } from './tool-guards';
 import { readTool, setupTool, ToolRefusal, type ReadTool, type SetupTool } from './tool-types';
 
-import { getProviderById, getResolvedDefaults } from '@/features/ai-providers/ai-providers.service';
 import { withAnalyticsSource } from '@/features/analytics/analytics-source-context';
 import { createSummaryStream } from '@/features/chat/summary-stream';
-import { getDataSourceById } from '@/features/data-source/data-source.service';
 import { BUNDLE_PATH, buildEmbedSnippet, DEFAULT_CONTAINER_ID } from '@/features/embed/build-snippet';
 import { isAreaOn } from '@/features/feature-switches/feature-switches.service';
 import { shapeHit } from '@/features/mcp/mcp-results';
@@ -38,12 +41,10 @@ import { executeExperienceSearch, NoSourcesError } from '@/features/search-exper
 import { createSearchExperienceSchema, summarizeAPIRequestSchema } from '@/features/search-experience/search-experience.schemas';
 import { createSearchExperience, isSlugAvailable, updateSearchExperience, ValidationError } from '@/features/search-experience/search-experience.service';
 import type { SearchExperienceWithIndexes } from '@/features/search-experience/search-experience.types';
-import { getFieldsBySearchIndexId } from '@/features/search-index/search-index-fields.service';
 import { runWithTelemetryLevel } from '@/features/telemetry';
 import { rateLimiter } from '@/shared/api/rate-limit';
 import { streamEvents } from '@/shared/api/stream-events';
 import { createLogger } from '@/shared/logger/logger';
-import { generateSlugFromName } from '@/shared/utils/slug';
 import { z } from '@/shared/validation/zod';
 
 const logger = createLogger('admin-mcp-experience-tools');
@@ -51,22 +52,8 @@ const logger = createLogger('admin-mcp-experience-tools');
 const MAX_SOURCES = 10;
 const MAX_FIELD_NAMES_TOLD = 30;
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text);
-
-// ── the AI summary: whether it can run ───────────────────────────────────────
-
-/**
- * Why an AI summary cannot run for these settings, in words for the person, or null when it can:
- * the experience's own model, else the system default chat model, must be set and its provider on
- * (the summary would otherwise fail only once it was asked for).
- */
-async function summaryModelProblem(config: { providerId?: string | null; modelId?: number | null }, ifNot: string): Promise<string | null> {
-  let { providerId, modelId } = config;
-  if (!providerId || !modelId) ({ providerId, modelId } = (await getResolvedDefaults()).chat);
-  if (!providerId || !modelId) return `An AI summary needs a default chat model (Settings → System defaults). ${ifNot}`;
-  const provider = await getProviderById(providerId);
-  if (!provider?.isEnabled) return `The AI provider that writes summaries is turned off (Settings → AI providers). ${ifNot}`;
-  return null;
-}
+/** What the AI summary's model problems are worded for */
+const SUMMARY = { needs: 'An AI summary', providerJob: 'writes summaries' };
 
 // ── create_search_experience ─────────────────────────────────────────────────
 
@@ -87,35 +74,6 @@ const createSchema = z.object({
     price: fieldName.optional(),
   }).optional().describe('Field names to show for each result. Left out, they are chosen from the field names (title, description, url, image, price)'),
 });
-
-/** An experience address from its name: starts with a letter, lowercase letters, digits and hyphens */
-function slugFrom(name: string): string {
-  const slug = generateSlugFromName(name);
-  if (!slug) return '';
-  return /^[a-z]/.test(slug) ? slug : `search-${slug}`.slice(0, 100);
-}
-
-type Sources = { indexes: Array<{ id: string; name: string }>; externals: Array<{ id: string; name: string }>; candidates: DisplayCandidate[] };
-
-/** The sources named, each checked to exist, with the fields a result can show */
-async function readSources(indexIds: string[], externalIds: string[]): Promise<Sources> {
-  const sources: Sources = { indexes: [], externals: [], candidates: [] };
-  for (const id of new Set(indexIds)) {
-    const index = await requireIndex(id);
-    sources.indexes.push({ id, name: index.displayName });
-    const fields = await getFieldsBySearchIndexId(id);
-    sources.candidates.push(...fields.filter((f) => f.includeInResponse).map((f) => ({ name: f.fieldName })));
-  }
-  for (const id of new Set(externalIds)) {
-    const source = await getDataSourceById(id).catch(() => null);
-    if (!source || source.type !== 'search_index_external') {
-      throw new ToolRefusal(`"${id}" is not an external index. Use connect_external_index to connect one, or the overview tool to see the data sources you can use.`);
-    }
-    sources.externals.push({ id, name: source.name });
-    sources.candidates.push(...(source.schema?.fields ?? []).filter((f) => f.isRetrievable !== false).map((f) => ({ name: f.name, role: f.role })));
-  }
-  return sources;
-}
 
 /** The fields the person named must be fields a result can show; refused with the ones that can be */
 function checkChosen(chosen: DisplayPicks, candidates: DisplayCandidate[]): void {
@@ -142,12 +100,12 @@ const createSearchExperienceTool = setupTool({
     if (input.indexIds.length + input.externalSourceIds.length === 0) {
       throw new ToolRefusal('Say what to search: indexIds (from create_index) and/or externalSourceIds (from connect_external_index).');
     }
-    const slug = slugFrom(input.name);
+    const slug = experienceSlug(input.name, 'search');
     if (slug.length < 3) throw new ToolRefusal('That name has too few letters or digits to make an address from. Choose another name.');
     if (!(await isSlugAvailable(slug))) throw new ToolRefusal(`A search experience with the address "${slug}" already exists. Choose another name.`);
     if (input.aiSummary) {
       await requireArea('ai-summaries');
-      const problem = await summaryModelProblem({}, 'Call again with aiSummary false, or ask an admin to set one.');
+      const problem = await chatModelProblem({}, SUMMARY, 'Call again with aiSummary false, or ask an admin to set one.');
       if (problem) throw new ToolRefusal(problem);
     }
 
@@ -199,10 +157,12 @@ const TOP_HITS = 5;
 const SUMMARY_TEXT_CHARS = 600;
 const SUMMARIES_PER_MINUTE = 10;
 const SUMMARY_FAILED_CHARS = 200;
+const MAX_SEARCH_PHRASE = 200;
+const MAX_CHAT_QUESTION = 1000;
 
 const trySchema = z.object({
-  experienceId: z.string().uuid().describe('The id of the search experience (from create_search_experience or the overview tool)'),
-  query: z.string().min(1).max(200).describe('What to search for'),
+  experienceId: z.string().uuid().describe('The id of the search or chat experience (from create_search_experience, create_chat_experience or the overview tool)'),
+  query: z.string().min(1).max(MAX_CHAT_QUESTION).describe('What to search for (at most 200 characters), or the question to ask a chat experience (at most 1000)'),
   summary: z.boolean().default(false).describe('Also write the AI summary. Spends AI tokens: leave it out unless the person wants to see the summary. Only when the experience has an AI summary on'),
 });
 
@@ -231,24 +191,28 @@ async function summarize(experience: SearchExperienceWithIndexes, query: string,
 const tryExperienceTool = readTool({
   name: 'try_experience',
   title: 'Try search experience',
-  areas: ['search', 'playground'],
+  areas: ['playground'],
   description:
-    'Searches an experience for a phrase, as the Test page does, and returns the number of results and the top 5 (title and link). Nothing is changed, and the search is not counted as real traffic. '
-    + 'Set summary to true to also write the AI summary: that spends AI tokens (at most 10 summaries a minute), so do it only when the person wants to see it. '
+    'Tries a search experience or a chat experience (found from its id), as the Test page does. Nothing is changed, and it is not counted as real traffic. '
+    + 'A search experience: searches for a phrase and returns the number of results and the top 5 (title and link). Set summary to true to also write the AI summary: that spends AI tokens (at most 10 summaries a minute), so do it only when the person wants to see it. '
+    + 'A chat experience: asks it one question (up to 1000 characters) in a new conversation and returns its answer, the tools it used and the card layout it chose. Every chat try spends AI tokens (at most 10 a minute), and summary does not apply. '
     + 'If the results look wrong (no title, no link), check the fields with check_index or the notes from create_search_experience.',
   inputSchema: trySchema,
   async run({ experienceId, query, summary: wantSummary }, { access }) {
     requireAll(access, 'playground:use');
-    await requireArea('search');
     await requireArea('playground');
+    const kindFound = await requireAnyExperience(experienceId);
+    if (kindFound.kind === 'chat') return tryChat(kindFound.experience, query, wantSummary, access);
+    await requireArea('search');
+    if (query.length > MAX_SEARCH_PHRASE) throw new ToolRefusal(`A search phrase can be at most ${MAX_SEARCH_PHRASE} characters; this one has ${query.length}. Shorten it and try again.`);
     if (wantSummary) await requireArea('ai-summaries');
-    const experience = await requireExperience(experienceId);
+    const { experience } = kindFound;
     if (!experience.isActive) throw new ToolRefusal('That search experience is deactivated, so it cannot be searched. Activate it in its settings in Interakt, then try again.');
     if (wantSummary) {
       if (!experience.aiConfig.enabled || !experience.aiConfig.summary.enabled) {
         throw new ToolRefusal('This experience has no AI summary, so none was made. Turn it on in its settings in Interakt, or call again without summary.');
       }
-      const problem = await summaryModelProblem(experience.aiConfig, 'Call again without summary, or ask an admin to set one.');
+      const problem = await chatModelProblem(experience.aiConfig, SUMMARY, 'Call again without summary, or ask an admin to set one.');
       if (problem) throw new ToolRefusal(problem);
       const { allowed, retryAfter } = rateLimiter.check(`admin-mcp-summary:${access.userId}`, SUMMARIES_PER_MINUTE, 60_000);
       if (!allowed) throw new ToolRefusal(`That is more than ${SUMMARIES_PER_MINUTE} AI summaries in a minute. Try again in ${retryAfter ?? 60} seconds, or search without summary.`);
@@ -300,23 +264,25 @@ const tryExperienceTool = readTool({
 // ── share_experience ─────────────────────────────────────────────────────────
 
 const shareSchema = z.object({
-  experienceId: z.string().uuid().describe('The id of the search experience'),
+  experienceId: z.string().uuid().describe('The id of the search or chat experience'),
   aiAppLink: z.boolean().optional().describe('true: let AI apps such as Claude and ChatGPT search this experience at its own address (anyone with the address can search what it shows). false: stop that. Left out: unchanged'),
 });
 
 const shareExperienceTool = setupTool({
   name: 'share_experience',
   title: 'Share search experience',
-  areas: ['search'],
   description:
-    'Returns what the person needs to use the experience: the code to paste into a web page (the search widget), and the page in Interakt where they manage it. '
-    + 'With aiAppLink true it also turns on the experience\'s own AI-app (MCP) address, which anyone who has it can use to search what the experience shows; false turns it off again. '
+    'Returns what the person needs to use a search or chat experience (found from its id): the code to paste into a web page (the search or chat widget), and the page in Interakt where they manage it. '
+    + 'With aiAppLink true on a search experience it also turns on its own AI-app (MCP) address, which anyone who has it can use to search what the experience shows; false turns it off again. A chat experience has no AI-app address, and aiAppLink is refused for it. '
     + 'The embed code holds the experience\'s public access token: give it to the person only. Works on any experience you may change.',
   inputSchema: shareSchema,
   async run({ experienceId, aiAppLink }, { access }) {
+    requireAnyOf(access, 'search-experiences:edit', 'ai-experiences:edit');
+    const found = await requireAnyExperience(experienceId);
+    if (found.kind === 'chat') return shareChat(found.experience, aiAppLink, access);
     requireAll(access, 'search-experiences:edit');
     await requireArea('search');
-    const experience = await requireExperience(experienceId);
+    const { experience } = found;
     await requireChangeable(access, experienceId, 'search-experience');
 
     if (aiAppLink !== undefined && (experience.mcpAccess === 'open') !== aiAppLink) {

@@ -99,9 +99,10 @@ const later = vi.hoisted(() => ({
 vi.mock('@/features/data-source/data-source.service', () => ({
   getDataSourceBySlug: later.getDataSourceBySlug, createDataSource: later.createDataSource, deleteDataSource: later.deleteDataSource,
   performHealthCheck: vi.fn(),
+  getDataSourceById: async () => ({ id: 'ds1', name: 'Shop', slug: 'shop', type: 'search_index', schema: null }),
 }));
 vi.mock('@/features/tools/tools.service', () => ({
-  createToolsForDataSource: vi.fn(), getToolsByDataSourceId: later.getToolsByDataSourceId, splitReadyToAssign: later.splitReadyToAssign,
+  createToolsForDataSource: vi.fn(async () => []), getToolsByDataSourceId: later.getToolsByDataSourceId, splitReadyToAssign: later.splitReadyToAssign,
   updateTool: vi.fn(), deleteTool: vi.fn(),
 }));
 vi.mock('@/features/search-experience/search-experience.service', () => ({
