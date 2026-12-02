@@ -30,6 +30,7 @@ import * as service from '@/features/search-experience/search-experience.service
 import type { SearchExperienceWithIndexes } from '@/features/search-experience/search-experience.types';
 import { clientKey, clientLabel, limitFor } from '@/shared/api/client-ip';
 import { rateLimiter } from '@/shared/api/rate-limit';
+import { readCappedText } from '@/shared/api/read-capped-text';
 import { apiResponse } from '@/shared/api/response';
 import { createLogger } from '@/shared/logger/logger';
 
@@ -80,29 +81,6 @@ function parseError(): NextResponse {
   return NextResponse.json({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, { status: 400 });
 }
 
-/**
- * The request body as text, read in pieces and abandoned once it passes the cap, so a body sent
- * in chunks (no Content-Length) is never held whole. null when it is too large.
- */
-async function readCapped(request: NextRequest): Promise<string | null> {
-  if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY_BYTES) return null;
-  const reader = request.body?.getReader();
-  if (!reader) return '';
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.byteLength;
-    if (size > MAX_BODY_BYTES) {
-      await reader.cancel().catch(() => undefined);
-      return null;
-    }
-    chunks.push(value);
-  }
-  return Buffer.concat(chunks).toString('utf8');
-}
-
 /** How many tools/call messages the body holds (a batch counts each). */
 function toolCallsIn(body: unknown): number {
   const messages = Array.isArray(body) ? body : [body];
@@ -129,7 +107,7 @@ export async function handleMcpRequest(request: NextRequest, slug: string): Prom
   if (off) return off;
 
   // One read of the body: counted here, then handed to the SDK as it is
-  const text = await readCapped(request);
+  const text = await readCappedText(request, MAX_BODY_BYTES);
   if (text === null) return tooLarge();
   let body: unknown;
   try {

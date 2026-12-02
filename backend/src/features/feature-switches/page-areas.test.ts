@@ -32,6 +32,11 @@ describe('which areas a page needs', () => {
     }
   });
 
+  it('keeps the Connected AI apps page open with AI apps: admin access off (people can still remove what is connected)', () => {
+    expect(pageAreaRule('/account/ai-apps')).toBeUndefined();
+    expect(pageAreasOn('/account/ai-apps', (a) => a !== 'ai-apps-admin')).toBe(true);
+  });
+
   it('closes index pages with Managed indexes off, but not data sources', () => {
     expect(pageAreasOn('/search-indexes', offOf('managed-indexes'))).toBe(false);
     expect(pageAreasOn('/search-indexes/x/upload', offOf('managed-indexes'))).toBe(false);

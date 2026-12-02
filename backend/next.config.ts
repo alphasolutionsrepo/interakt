@@ -13,6 +13,9 @@ function publicFileCacheControl(): string {
     : "public, max-age=0, must-revalidate";
 }
 
+/** Every path except /oauth and what is under it (the root path included) */
+const CORS_SOURCE = "/:path((?!oauth(?:/|$)).*)";
+
 const nextConfig: NextConfig = {
   /* config options here */
   compress: true,
@@ -26,6 +29,7 @@ const nextConfig: NextConfig = {
   // These packages use Node.js-specific features (worker_threads, streams)
   // and should be loaded directly from node_modules at runtime
   serverExternalPackages: [
+    'oidc-provider',
     'pino',
     'pino-pretty',
     'thread-stream',
@@ -37,9 +41,11 @@ const nextConfig: NextConfig = {
   ],
   async headers() {
     return [
-      // CORS headers for all routes
+      // CORS headers for all routes except sign-in for AI apps: its endpoints (/oauth/*) are
+      // called by the AI apps' servers, never by a page in a browser, and its sign-in page must
+      // not be readable by another site. The discovery documents (/.well-known/*) keep them.
       {
-        source: "/:path*",
+        source: CORS_SOURCE,
         headers: [
           {
             key: "Access-Control-Allow-Origin",
@@ -57,6 +63,15 @@ const nextConfig: NextConfig = {
             key: "Access-Control-Max-Age",
             value: "86400",
           },
+        ],
+      },
+      // The sign-in and consent pages are never shown inside another site's frame
+      {
+        source: "/oauth/:path*",
+        headers: [
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          { key: "Cache-Control", value: "no-store" },
         ],
       },
       // Files in public/ keep a fixed name across releases (the widget bundle at

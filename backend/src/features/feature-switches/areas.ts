@@ -54,11 +54,17 @@ export const AREAS = [
     needsAnyOf: ['search', 'chat'],
   },
   {
+    id: 'ai-apps-admin',
+    label: 'AI apps: admin access',
+    description: 'Lets people connect Claude, ChatGPT and other AI apps to Interakt as themselves, to see indexes, experiences and data sources within their role. Each person manages their connections under Connected AI apps in their user menu; user managers see those of the people they manage on the Users page. Switching it off stops sign-in and the admin address but leaves the apps already connected listed and removable. Off until an Admin turns it on.',
+    defaultOff: true,
+  },
+  {
     id: 'help-assistant',
     label: 'Help assistant',
     description: 'The Help drawer (docs search and Ask), its setup and the docs build at start-up. Keeps working when Chat is off.',
   },
-] as const satisfies ReadonlyArray<{ id: string; label: string; description: string; needsAnyOf?: readonly string[] }>;
+] as const satisfies ReadonlyArray<{ id: string; label: string; description: string; needsAnyOf?: readonly string[]; defaultOff?: true }>;
 
 export type Area = (typeof AREAS)[number]['id'];
 
@@ -67,6 +73,12 @@ export const AREA_IDS: readonly Area[] = AREAS.map((a) => a.id);
 export function isArea(value: unknown): value is Area {
   return typeof value === 'string' && (AREA_IDS as readonly string[]).includes(value);
 }
+
+/**
+ * The areas that are off until an Admin turns them on (new capabilities that must not change an
+ * existing installation). Everything else is on until switched off.
+ */
+export const DEFAULT_OFF_AREAS: readonly Area[] = AREAS.flatMap((a) => ('defaultOff' in a ? [a.id] : []));
 
 /** The areas of which at least one must be on for this one to work (none: it stands alone). */
 export function needsOf(area: Area): readonly Area[] {

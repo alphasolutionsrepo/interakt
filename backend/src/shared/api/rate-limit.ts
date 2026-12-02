@@ -114,7 +114,7 @@ export const rateLimiter = {
     identifier: string,
     maxRequests: number = 60,
     windowMs: number = 60_000
-  ): { allowed: boolean; retryAfter?: number; remaining: number } {
+  ): { allowed: boolean; retryAfter?: number; remaining: number; windowStart: number } {
     cleanup();
 
     const now = Date.now();
@@ -124,17 +124,34 @@ export const rateLimiter = {
     if (entry && now - entry.windowStart < windowMs) {
       if (entry.count >= maxRequests) {
         const retryAfter = Math.ceil((entry.windowStart + windowMs - now) / 1000);
-        return { allowed: false, retryAfter, remaining: 0 };
+        return { allowed: false, retryAfter, remaining: 0, windowStart: entry.windowStart };
       }
       entry.count++;
-      return { allowed: true, remaining: maxRequests - entry.count };
+      return { allowed: true, remaining: maxRequests - entry.count, windowStart: entry.windowStart };
     }
 
     // A new window goes to the end, so the Map's order stays the order windows started
     if (entry) store.delete(key);
     if (store.size >= maxEntries) makeRoom(now);
     store.set(key, { count: 1, windowStart: now, windowMs });
-    return { allowed: true, remaining: maxRequests - 1 };
+    return { allowed: true, remaining: maxRequests - 1, windowStart: now };
+  },
+
+  /**
+   * Gives back one unit taken by check (for a request that was refused further on and should not
+   * count), into the window it was taken from: `windowStart` is what check returned. A window that
+   * has since ended is left alone, so the refund never takes a unit from a newer window.
+   */
+  refund(identifier: string, windowStart: number): void {
+    const entry = store.get(identifier);
+    if (entry && entry.windowStart === windowStart && entry.count > 0) entry.count--;
+  },
+
+  /** What a key has left in its window, without counting anything (use check to count) */
+  peek(identifier: string, maxRequests: number, windowMs: number): { remaining: number; retryAfter?: number } {
+    const entry = store.get(identifier);
+    if (!entry || Date.now() - entry.windowStart >= windowMs) return { remaining: maxRequests };
+    return { remaining: Math.max(0, maxRequests - entry.count), retryAfter: Math.ceil((entry.windowStart + windowMs - Date.now()) / 1000) };
   },
 
   /** Change the most entries held (for testing); no argument restores the default. */

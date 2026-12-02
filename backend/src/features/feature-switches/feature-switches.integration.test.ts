@@ -15,7 +15,7 @@ import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { FEATURES_OFF_ENV, PINNED_OFF_MESSAGE, TURNED_OFF_CODE, TURNED_OFF_MESSAGE } from './areas';
+import { AREA_IDS, FEATURES_OFF_ENV, PINNED_OFF_MESSAGE, TURNED_OFF_CODE, TURNED_OFF_MESSAGE } from './areas';
 import { clearFeatureSwitchCache, isAreaOn } from './feature-switches.service';
 
 import * as aiExperiencesRoute from '@/app/api/ai-experiences/route';
@@ -857,7 +857,7 @@ describe('who switches areas, and when it applies', () => {
     as(viewer);
     const read = await call(settingsRoute.GET, 'GET', '/api/settings/features');
     expect(read.status).toBe(200);
-    expect((read.body?.data as { areas: unknown[] }).areas).toHaveLength(8);
+    expect((read.body?.data as { areas: unknown[] }).areas).toHaveLength(AREA_IDS.length);
     expect((await call(settingsRoute.PUT, 'PUT', '/api/settings/features', { body: { areas: { chat: false } } })).status).toBe(403);
 
     // Even a role that may change settings isn't enough

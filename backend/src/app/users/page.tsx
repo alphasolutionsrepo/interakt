@@ -16,6 +16,7 @@ import { useRoles } from './_lib/hooks/useRoles';
 import { useUsers } from './_lib/hooks/useUsers';
 import { roleChoices, rolePickerGate } from './_lib/user-gates';
 
+import { ConnectionsList } from '@/app/account/ai-apps/_components/ConnectionsList';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -97,7 +98,10 @@ export default function UsersPage() {
   } = useUsers();
   const { roles, isLoading: rolesLoading, error: rolesError } = useRoles();
   const rolesState = rolesLoading ? 'loading' : rolesError ? 'failed' : 'ready';
-  const { access, isAdmin, isLoading: accessLoading } = useAccess();
+  const { access, isAdmin, isLoading: accessLoading, can } = useAccess();
+  // The list of the connected AI apps of the people you manage needs users:manage (the API refuses without it);
+  // it is there with the feature switch off too, because apps stay connected and are removed here
+  const showAiApps = can('users:manage');
   const caller = { isLoading: accessLoading, isAdmin, userId: access?.userId, permissions: access?.permissions ?? [] };
   // Every role, the ones this user can't give locked with the reason (the server checks too)
   const choices = roleChoices(caller, roles);
@@ -225,7 +229,13 @@ export default function UsersPage() {
         <TabsList>
           <TabsTrigger value="users">Users</TabsTrigger>
           <TabsTrigger value="roles">Roles</TabsTrigger>
+          {showAiApps && <TabsTrigger value="ai-apps">Connected AI apps</TabsTrigger>}
         </TabsList>
+        {showAiApps && (
+          <TabsContent value="ai-apps">
+            <ConnectionsList scope="all" />
+          </TabsContent>
+        )}
         <TabsContent value="roles">
           <RolesPanel />
         </TabsContent>

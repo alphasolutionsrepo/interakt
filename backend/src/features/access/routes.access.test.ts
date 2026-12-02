@@ -304,7 +304,9 @@ describe('every admin API route is gated', () => {
     it("tells a caller with the experience's token that the area is off", async () => {
       accessStub.session = null;
       const wrong: string[] = [];
-      for (const r of publicRoutes) {
+      // The admin MCP address is a plain 404, as if it were not there, not the "turned off" answer
+      // (an AI app has no widget to tell; mcp-oauth/oauth-flow.integration.test.ts checks it)
+      for (const r of publicRoutes.filter((route) => !/^v1\/admin\/mcp$/.test(route.route))) {
         featureSwitchesStub.off = offFor(r);
         const res = await callPublic(r, { 'X-Access-Token': PUBLIC_TOKEN });
         if (res.status !== 404 || res.code !== TURNED_OFF_CODE) wrong.push(`${r.method} /api/${r.route} -> ${res.status} ${res.code}`);
@@ -315,8 +317,12 @@ describe('every admin API route is gated', () => {
     it('answers a caller without a valid credential exactly as with the area on', async () => {
       const wrong: string[] = [];
       // The MCP route has no credential to check: it is open to any caller when its experience
-      // allows it, and one that doesn't allow it answers 404 (mcp-endpoint.test.ts)
-      for (const r of publicRoutes.filter((route) => !/^v1\/mcp\//.test(route.route))) {
+      // allows it, and one that doesn't allow it answers 404 (mcp-endpoint.test.ts). The admin
+      // MCP address answers 404 to everyone while its switch is off, as its sign-in addresses
+      // do (they can't be told apart from "not there"): mcp-oauth/oauth-flow.integration.test.ts
+      // ('answers 404 on every address') and, for every route found under app/oauth and
+      // app/.well-known, mcp-oauth/oauth-routes.enumerated.test.ts
+      for (const r of publicRoutes.filter((route) => !/^v1\/(mcp|admin\/mcp)(\/|$)/.test(route.route))) {
         for (const headers of [{}, { 'X-Access-Token': 'not-the-token' }, { Authorization: 'Bearer not-the-token' }]) {
           accessStub.session = null;
           featureSwitchesStub.off = new Set();

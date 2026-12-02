@@ -1,7 +1,9 @@
 // src/shared/ui/custom/DeleteConfirmDialog/DeleteConfirmDialog.tsx
 'use client';
 
+import { Loader2 } from 'lucide-react';
 import * as React from 'react';
+
 import {
     AlertDialog,
     AlertDialogAction,
@@ -12,7 +14,6 @@ import {
     AlertDialogHeader,
     AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { Loader2 } from 'lucide-react';
 
 // ============================================================================
 // TYPES
@@ -37,6 +38,26 @@ export interface DeleteConfirmDialogProps {
     confirmText?: string;
     /** Custom cancel button text */
     cancelText?: string;
+    /** Shown in the dialog when the action failed (it stays open) */
+    error?: string;
+    /** Text on the confirm button while working (default "Deleting...") */
+    loadingText?: string;
+    /**
+     * Keep the dialog open until onConfirm finishes (closing on success, staying open on failure
+     * so `error` shows). Off by default: the confirm button then closes the dialog at once.
+     */
+    stayOpenUntilDone?: boolean;
+}
+
+/**
+ * What a click on the confirm button does. The dialog library closes the dialog on that click
+ * unless the event's default is prevented, so a dialog that waits for the work prevents it.
+ */
+export function confirmClick(stayOpenUntilDone: boolean, confirm: () => void) {
+    return (event: { preventDefault: () => void }) => {
+        if (stayOpenUntilDone) event.preventDefault();
+        confirm();
+    };
 }
 
 // ============================================================================
@@ -53,6 +74,9 @@ export function DeleteConfirmDialog({
     isLoading = false,
     confirmText = 'Delete',
     cancelText = 'Cancel',
+    loadingText = 'Deleting...',
+    error,
+    stayOpenUntilDone = false,
 }: DeleteConfirmDialogProps) {
     const [isDeleting, setIsDeleting] = React.useState(false);
 
@@ -84,19 +108,20 @@ export function DeleteConfirmDialog({
                         {description || defaultDescription}
                     </AlertDialogDescription>
                 </AlertDialogHeader>
+                {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
                 <AlertDialogFooter>
                     <AlertDialogCancel disabled={isProcessing}>
                         {cancelText}
                     </AlertDialogCancel>
                     <AlertDialogAction
-                        onClick={handleConfirm}
+                        onClick={confirmClick(stayOpenUntilDone, () => void handleConfirm())}
                         disabled={isProcessing}
                         className="bg-red-500 text-white hover:bg-red-600 focus:ring-red-500"
                     >
                         {isProcessing ? (
                             <>
                                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
-                                Deleting...
+                                {loadingText}
                             </>
                         ) : (
                             confirmText

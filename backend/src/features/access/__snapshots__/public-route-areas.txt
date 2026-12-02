@@ -1,3 +1,6 @@
+GET    /api/v1/admin/mcp  ai-apps-admin
+POST   /api/v1/admin/mcp  ai-apps-admin
+DELETE /api/v1/admin/mcp  ai-apps-admin
 POST   /api/v1/ai-experiences/[slug]/chat  chat
 POST   /api/v1/ai-experiences/chat  chat
 GET    /api/v1/ai-experiences/widget-config  chat

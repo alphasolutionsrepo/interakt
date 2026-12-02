@@ -15,11 +15,12 @@ import { PICKER_READERS, type Permission } from './permissions';
 import { checkAccess, SIGNED_IN, withPermission } from './route-guard';
 import { can } from './user-access';
 
-type Row = Record<string, unknown>;
+export type Row = Record<string, unknown>;
 
 const isRow = (v: unknown): v is Row => !!v && typeof v === 'object' && !Array.isArray(v);
 
-const only = (keys: readonly string[]) => (row: Row): Row =>
+/** Keeps only the named keys of a row (an allow-list) */
+export const only = (keys: readonly string[]) => (row: Row): Row =>
   Object.fromEntries(keys.filter((k) => k in row).map((k) => [k, row[k]]));
 
 /** A field's name and how it can be used, without the values sampled from documents (`profile`) */
