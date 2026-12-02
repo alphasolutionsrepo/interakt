@@ -6,13 +6,14 @@
  * sign-in step is ../route.ts, which is where the browser arrives first.
  */
 
-import { Bot, ShieldAlert } from 'lucide-react';
+import { Bot, CircleCheck, ShieldAlert } from 'lucide-react';
+import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { auth } from '@/features/auth/auth.api.handlers';
-import { isProblem, PROBLEM_TEXT, problemFor, showConsent, type InteractionStep, type Problem } from '@/features/mcp-oauth/interaction-flow';
+import { connectedAfterAllow, isProblem, PROBLEM_TEXT, problemFor, showConsent, type InteractionStep, type Problem } from '@/features/mcp-oauth/interaction-flow';
 import { currentRequest } from '@/features/mcp-oauth/interaction-request';
 import { CONNECTION_LIFETIME_TEXT, CONNECTION_LIFETIME_TEXT_NO_REFRESH, OAUTH_PATHS } from '@/features/mcp-oauth/oauth-config';
 import { isInteractionUid } from '@/features/mcp-oauth/oauth-paths';
@@ -35,6 +36,24 @@ function ProblemPage({ problem }: { problem: Problem }) {
           <CardTitle>This sign-in can&apos;t continue</CardTitle>
           <CardDescription>{PROBLEM_TEXT[problem]}</CardDescription>
         </CardHeader>
+      </Card>
+    </Shell>
+  );
+}
+
+/** A person who finished this sign-in a moment ago and came back to it (see connectedAfterAllow) */
+function ConnectedPage({ appName }: { appName: string }) {
+  return (
+    <Shell>
+      <Card className="w-full max-w-md rounded-2xl p-6">
+        <CardHeader className="space-y-2">
+          <div className="flex size-12 items-center justify-center rounded-xl bg-primary/10 text-primary"><CircleCheck className="size-6" /></div>
+          <CardTitle>You&apos;re connected</CardTitle>
+          <CardDescription>{appName} can now use Interakt as you. You can close this tab, or go back to {appName}.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Link href="/account/ai-apps" className="text-sm underline">Connected AI apps</Link>
+        </CardContent>
       </Card>
     </Shell>
   );
@@ -64,7 +83,13 @@ export default async function ConsentPage({ params, searchParams }: Props) {
   }
   if (step.kind === 'redirect') redirect(step.to);
 
-  if (step.kind === 'error') return <ProblemPage problem={step.problem} />;
+  if (step.kind === 'error') {
+    if (step.problem === 'expired') {
+      const connected = await connectedAfterAllow(uid, { userId });
+      if (connected) return <ConnectedPage appName={connected.appName} />;
+    }
+    return <ProblemPage problem={step.problem} />;
+  }
 
   const { view } = step;
   return (

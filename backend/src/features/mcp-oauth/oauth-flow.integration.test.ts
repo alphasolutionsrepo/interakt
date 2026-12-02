@@ -918,6 +918,79 @@ describe('the consent form', () => {
     return atConsent({ browser: first.browser, clientId: first.clientId, admin: first.admin, scope: 'mcp:admin openid' });
   }
 
+  describe('coming back to a sign-in that was just allowed', () => {
+    const csrfOf = (c: Awaited<ReturnType<typeof atConsent>>) => (c.step.kind === 'consent' ? c.step.view.csrf : '');
+    const expiredLocation = (uid: string) => `/oauth/interaction/${uid}/consent?problem=expired`;
+    const pageAt = async (c: { browser: Browser; uid: string }, problem?: string) => {
+      stubs.pageCookie = [...c.browser.jar].map(([k, v]) => `${k}=${v}`).join('; ');
+      return renderToStaticMarkup(await consentPage.default({ params: Promise.resolve({ uid: c.uid }), searchParams: Promise.resolve(problem ? { problem } : {}) }));
+    };
+    const allowed = async () => {
+      const c = await atConsent();
+      const res = await post(c, { action: 'allow', csrf: csrfOf(c) });
+      await c.browser.oauth(res.headers.get('location')!);
+      return c;
+    };
+
+    it('shows "You\'re connected" with the app name when the same person posts Allow again, and on the page itself', async () => {
+      const c = await allowed();
+      const again = await post(c, { action: 'allow', csrf: csrfOf(c) });
+      expect(again.headers.get('location')).toBe(expiredLocation(c.uid));
+      const html = await pageAt(c, 'expired');
+      expect(html).toContain('You&#x27;re connected');
+      expect(html).toContain('Test app can now use Interakt as you');
+      expect(html).not.toContain(PROBLEM_TEXT.expired);
+      const reloaded = await pageAt(c);
+      expect(reloaded).toContain('You&#x27;re connected');
+      expect(reloaded).toContain('/account/ai-apps');
+    });
+
+    it('stores the marker for ten minutes, so the hourly cleanup removes it', async () => {
+      const c = await allowed();
+      const rows = await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'InteractionDone'));
+      expect(rows).toHaveLength(1);
+      const left = rows[0].expiresAt!.getTime() - Date.now();
+      expect(left).toBeGreaterThan(9 * 60_000);
+      expect(left).toBeLessThanOrEqual(10 * 60_000);
+      expect(rows[0].payload).toMatchObject({ userId: c.admin.id, clientId: c.clientId });
+    });
+
+    it('keeps "expired" once the person has disconnected the app in the meantime', async () => {
+      const c = await allowed();
+      const { disconnect } = await import('./connections.service');
+      expect(await pageAt(c, 'expired')).toContain('You&#x27;re connected');
+      await disconnect(c.step.kind === 'consent' ? (await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'Grant')))[0].id : '');
+      const again = await post(c, { action: 'allow', csrf: csrfOf(c) });
+      expect(again.headers.get('location')).toBe(expiredLocation(c.uid));
+      expect(await pageAt(c, 'expired')).toContain(PROBLEM_TEXT.expired);
+      expect(await pageAt(c)).toContain(PROBLEM_TEXT.expired);
+    });
+
+    it('keeps "expired" for a different signed-in person', async () => {
+      const c = await allowed();
+      as(await makeUser(ADMIN_ROLE_ID));
+      expect(await pageAt(c, 'expired')).toContain(PROBLEM_TEXT.expired);
+      expect(await pageAt(c)).toContain(PROBLEM_TEXT.expired);
+    });
+
+    it('keeps "expired" after a Cancel, and writes no marker', async () => {
+      const c = await atConsent();
+      const res = await post(c, { action: 'deny', csrf: csrfOf(c) });
+      await c.browser.oauth(res.headers.get('location')!);
+      expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'InteractionDone'))).toHaveLength(0);
+      const again = await post(c, { action: 'allow', csrf: csrfOf(c) });
+      expect(again.headers.get('location')).toBe(expiredLocation(c.uid));
+      expect(await pageAt(c, 'expired')).toContain(PROBLEM_TEXT.expired);
+    });
+
+    it('keeps "expired" for an unknown sign-in and once the marker has run out', async () => {
+      const c = await allowed();
+      expect(await pageAt({ browser: c.browser, uid: 'u'.repeat(21) }, 'expired')).toContain(PROBLEM_TEXT.expired);
+      await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(oauthRecords.kind, 'InteractionDone'));
+      expect(await pageAt(c, 'expired')).toContain(PROBLEM_TEXT.expired);
+    });
+  });
+
   it('answers "expired" when the grant a returning app was extending is gone', async () => {
     const again = await returningApp();
     await testDb.db.delete(oauthRecords).where(eq(oauthRecords.kind, 'Grant'));

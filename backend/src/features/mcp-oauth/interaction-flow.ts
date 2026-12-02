@@ -14,10 +14,11 @@
 import 'server-only';
 
 import { displayAppName } from './app-name';
+import { hasGrantFor } from './connections.service';
 import { consentCsrfToken, isValidConsentCsrf } from './consent-csrf';
 import { recordGrantDevice } from './grant-device';
 import { capturingResponse, toNodeRequest } from './node-bridge';
-import { isVerifiedClient, markOAuthClientUsed } from './oauth-adapter';
+import { isVerifiedClient, markOAuthClientUsed, PostgresOAuthAdapter } from './oauth-adapter';
 import { ALLOWED_METADATA_CLIENT_IDS, ALLOWED_METADATA_CLIENTS, OAUTH_PATHS, SCOPE_TEXT } from './oauth-config';
 import { OAuthSetupError } from './oauth-keys';
 import { getOAuthProvider } from './oauth-provider';
@@ -110,6 +111,48 @@ function destinationOf(redirectUri: string): string | null {
   }
 }
 
+/** The name an app is shown under (on the allow-list, or marked verified by the registration guard, it is its own; else a claim) */
+async function appNameOf(clientId: string, clientName: string | undefined): Promise<{ appName: string; verified: boolean }> {
+  const verified = ALLOWED_METADATA_CLIENT_IDS.has(clientId) || (await isVerifiedClient(clientId));
+  return { appName: ALLOWED_METADATA_CLIENTS[clientId] ?? displayAppName(clientName, verified), verified };
+}
+
+const INTERACTION_DONE = 'InteractionDone';
+const INTERACTION_DONE_SECONDS = 600;
+
+/**
+ * Remembers, for ten minutes, that this person allowed this app in this interaction. Some apps
+ * (claude.ai) open the sign-in in the same tab, and the browser can load the consent page or post
+ * Allow again after the connection is made; the interaction is over by then, and without this the
+ * person would be told the sign-in "expired" although they are connected. The id is not a secret
+ * (it is in the address); the record is only ever read together with the signed-in person.
+ */
+async function recordInteractionDone(uid: string, userId: string, clientId: string): Promise<void> {
+  await new PostgresOAuthAdapter(INTERACTION_DONE).upsert(uid, { userId, clientId, at: Date.now() }, INTERACTION_DONE_SECONDS);
+}
+
+export type ConnectedView = { appName: string; verified: boolean };
+
+/**
+ * For the "expired" answer: what to show instead when this same person finished this interaction
+ * with Allow a moment ago. Nothing (so "expired" stays) for anyone else, an unknown id, a Cancel,
+ * or a record that has run out. A failure here keeps "expired": the person is told the old thing.
+ */
+export async function connectedAfterAllow(uid: string, person: Person): Promise<ConnectedView | null> {
+  try {
+    const done = await new PostgresOAuthAdapter(INTERACTION_DONE).find(uid);
+    if (!done || done.userId !== person.userId || typeof done.clientId !== 'string') return null;
+    // Disconnected in the meantime: not connected, so not "You're connected"
+    if (!(await hasGrantFor(person.userId, done.clientId))) return null;
+    const provider = await getOAuthProvider();
+    const client = await provider.Client.find(done.clientId);
+    return await appNameOf(done.clientId, client?.clientName);
+  } catch (error) {
+    logger.error('Could not read a finished sign-in', error instanceof Error ? error : new Error(String(error)), { uid });
+    return null;
+  }
+}
+
 /** What the consent screen shows: the app, what it may do, and the CSRF token its form carries */
 async function consentView(opened: Opened, uid: string, person: Person): Promise<ConsentView> {
   const { provider, details } = opened;
@@ -120,11 +163,10 @@ async function consentView(opened: Opened, uid: string, person: Person): Promise
   const missingIds = wanted([...(missing.missingOIDCScope ?? []), ...Object.values(missing.missingResourceScopes ?? {}).flat()]);
   // An app that comes back and asks only for a little more (an OpenID scope the person never sees) would show an empty list: show what it asks for
   const ids = missingIds.length ? missingIds : wanted(String(details.params.scope ?? '').split(' '));
-  // On the allow-list, or marked verified by the registration guard (Claude's own registration)
-  const verified = ALLOWED_METADATA_CLIENT_IDS.has(clientId) || (await isVerifiedClient(clientId));
+  const { appName, verified } = await appNameOf(clientId, client?.clientName);
   return {
     uid,
-    appName: ALLOWED_METADATA_CLIENTS[clientId] ?? displayAppName(client?.clientName, verified),
+    appName,
     verified,
     destination: ALLOWED_METADATA_CLIENT_IDS.has(clientId) ? null : destinationOf(String(details.params.redirect_uri ?? '')),
     email: person.email,
@@ -205,6 +247,8 @@ export async function answerConsent(request: Request, uid: string, person: Perso
     // Kept for a month after this, even if no connection is left (see deleteExpiredOAuthRecords)
     await markOAuthClientUsed(String(details.params.client_id));
     const step = await finish(opened, { consent: details.grantId ? {} : { grantId } }, true);
+    // Only an Allow gets here; a Cancel never writes this. Cosmetic: a failure never undoes the sign-in
+    await recordInteractionDone(uid, person.userId, String(details.params.client_id)).catch((cause) => logger.error('Could not remember a finished sign-in', cause instanceof Error ? cause : new Error(String(cause)), { uid }));
     // Where this was allowed from, a coarse label only (the latest on re-consent). Cosmetic: a failure here never undoes the sign-in
     await recordGrantDevice(grantId, request.headers.get('user-agent')).catch((cause) => logger.error('Could not save where a connection was allowed from', cause instanceof Error ? cause : new Error(String(cause)), { grantId }));
     return step;

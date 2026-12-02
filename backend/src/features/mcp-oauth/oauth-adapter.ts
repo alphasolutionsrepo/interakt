@@ -33,7 +33,7 @@ const notExpired = (): SQL => or(isNull(oauthRecords.expiresAt), gt(oauthRecords
 const text = (value: unknown): string | null => (typeof value === 'string' && value ? value : null);
 
 /** Kinds whose ids are references or configuration, not credentials (see the header) */
-const PLAIN_ID_KINDS: ReadonlySet<string> = new Set(['Grant', 'Client', 'ClientUse', 'VerifiedClient', 'SigningKeys', 'GrantDevice']);
+const PLAIN_ID_KINDS: ReadonlySet<string> = new Set(['Grant', 'Client', 'ClientUse', 'VerifiedClient', 'SigningKeys', 'GrantDevice', 'InteractionDone']);
 /** Stands for the record's own id inside a stored payload (see withoutOwnId) */
 const OWN_ID = '__interakt_own_id__';
 const escaped = (text: string): string => JSON.stringify(text).slice(1, -1);

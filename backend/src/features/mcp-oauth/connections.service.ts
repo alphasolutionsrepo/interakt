@@ -55,6 +55,17 @@ async function clientNames(clientIds: string[]): Promise<Map<string, string>> {
   return names;
 }
 
+/**
+ * Whether this person still has a grant for this app. Not the list's "live token" test: right after
+ * Allow the app has not always traded its code for tokens yet, and Disconnect removes the grant at once.
+ */
+export async function hasGrantFor(userId: string, clientId: string): Promise<boolean> {
+  const [row] = await db.select({ id: oauthRecords.id }).from(oauthRecords)
+    .where(and(eq(oauthRecords.kind, 'Grant'), live, sql`${oauthRecords.payload}->>'accountId' = ${userId}`, sql`${oauthRecords.payload}->>'clientId' = ${clientId}`))
+    .limit(1);
+  return !!row;
+}
+
 /** The grants of one person, or of everyone (userId left out), newest first */
 export async function listConnections(filter: { userId?: string } = {}): Promise<AiAppConnection[]> {
   const grants = await db
