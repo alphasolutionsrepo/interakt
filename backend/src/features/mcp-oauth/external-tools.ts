@@ -4,8 +4,8 @@
  * The external index tool of the admin MCP endpoint, so an AI app can connect a search index
  * that lives somewhere else (Elasticsearch, Azure AI Search, Sitecore Search) as a data source:
  *  - connect_external_index (change): saves the data source, tags it as a demo, checks the
- *    connection, and keeps it only when the check finds the engine. The check also reads the
- *    index's fields, which the answer lists.
+ *    connection, and keeps it only when the check finds the engine and the index and the key can
+ *    search. The check also reads the index's fields, which the answer lists.
  *
  * As the index tools: it checks the person's role as the matching admin routes do (creating a
  * data source, running its connection check), then calls the services the admin screens call.
@@ -25,8 +25,10 @@ import { setupTool, ToolRefusal, type SetupTool, type SetupToolResult } from './
 
 import { assertMayUseSecretsAs } from '@/features/access/secret-references';
 import { can, type UserAccess } from '@/features/access/user-access';
-import { createDataSource, deleteDataSource, getDataSourceById, getDataSourceBySlug, performHealthCheck } from '@/features/data-source/data-source.service';
+import { createDataSource, deleteDataSource, getDataSourceById, getDataSourceBySlug, performHealthCheck, type HealthCheckResult } from '@/features/data-source/data-source.service';
 import { createDataSourceSchema } from '@/features/data-source/data-source.validation';
+import { searchExternalSource } from '@/features/data-source/external-search/external-search.service';
+import { ExternalSearchError } from '@/features/data-source/external-search/external-search.types';
 import { secretDemoUse } from '@/features/secrets/secrets.service';
 import { createLogger } from '@/shared/logger/logger';
 import { generateSlugFromName } from '@/shared/utils/slug';
@@ -55,12 +57,9 @@ const connectSchema = z.object({
 });
 type ConnectInput = z.infer<typeof connectSchema>;
 
-/** The words for a key that is not stored yet: who can store it, and where */
-function missingKeyRefusal(access: UserAccess, secretName: string): string {
-  const where = `${publicBaseUrl()}/secrets`;
-  return can(access, 'secrets:manage')
-    ? `Save the key at ${where} under the name "${secretName}", then tell me when it's saved.`
-    : `Ask someone who manages secrets to save it at ${where} under the name "${secretName}" and mark it for demo use, then tell me when it's done.`;
+/** What someone who can't manage secrets is told for a key that is missing or not marked: the same words, so names can't be probed */
+function unusableKeyRefusal(secretName: string): string {
+  return `No key marked for demo use is stored under "${secretName}". Ask someone who manages secrets to save it on the Secrets page (${publicBaseUrl()}/secrets) and mark it for demo use, then tell me when it's done.`;
 }
 
 /** Everything about the key that is checked before anything is saved */
@@ -68,9 +67,13 @@ async function checkKey(access: UserAccess, input: ConnectInput): Promise<void> 
   if (input.authType === 'none') return;
   if (!input.secretName) throw new ToolRefusal('Say which stored key to use (secretName), or set authType to "none" for an engine that needs no key.');
   const config = { connection: { credentials: { secretRef: input.secretName } } };
-  // A role that may neither manage secrets nor use marked ones is refused here, before anything says whether a key by that name exists
-  if (!can(access, 'secrets:manage') && !can(access, 'secrets:use')) await assertMayUseSecretsAs(access, 'data-source', config);
-  if (!(await secretDemoUse(input.secretName)).exists) throw new ToolRefusal(missingKeyRefusal(access, input.secretName));
+  if (can(access, 'secrets:manage')) {
+    if (!(await secretDemoUse(input.secretName)).exists) throw new ToolRefusal(`Save the key at ${publicBaseUrl()}/secrets under the name "${input.secretName}", then tell me when it's saved.`);
+  } else if (can(access, 'secrets:use')) {
+    const use = await secretDemoUse(input.secretName);
+    if (!use.exists || !use.usableForDemos) throw new ToolRefusal(unusableKeyRefusal(input.secretName));
+  }
+  // A role that may neither manage nor use keys is refused here, before anything says whether a key by that name exists
   await assertMayUseSecretsAs(access, 'data-source', config);
 }
 
@@ -122,26 +125,54 @@ const connectExternalIndexTool = setupTool({
     const created = await createDataSource(data, access.userId);
     // Tagged before the check, so a failure after this still leaves it found by the clean-up
     const tagged = await tagDemo('data-source', created.id, { userId: access.userId, clientId, grantId }, input.demo ?? input.name);
+    let verdict: Verdict;
     try {
-      const health = await performHealthCheck(created.id);
-      if (health.keyRefusedStatus) {
-        const note = `The index refused the key (${PROVIDER_LABELS[input.provider]} answered ${health.keyRefusedStatus}). Check the key saved as "${input.secretName}" and try again.`;
-        return await undoConnection(created.id, input, access.userId, note);
-      }
-      if (health.status === 'error') return await undoConnection(created.id, input, access.userId, `The connection did not work and nothing was kept: ${cut(health.message)}`);
-      return await describeConnection(created.id, input, health, tagged);
+      verdict = await checkConnection(created.id, input);
     } catch (error) {
       return await undoConnection(created.id, input, access.userId, 'The connection did not work and nothing was kept: an unexpected error', error);
     }
+    if (verdict.failure) return await undoConnection(created.id, input, access.userId, verdict.failure);
+    // Past the check the source is kept, whatever happens while the answer is made
+    return await describeConnection(created.id, input, verdict.health, tagged, verdict.note);
   },
 });
 
+type Verdict = { failure: string; health?: undefined; note?: undefined } | { failure?: undefined; health: HealthCheckResult; note?: string };
+
+const KEY_CANNOT_READ_FIELDS = "The key can search but can't read the index's fields, so no fields were found; that's normal for a query key. Fields can be set by hand on the data source page.";
+
+/** Checks the connection: what makes it a failure (nothing is kept), or the health to report, with a note when the answer needs one */
+async function checkConnection(id: string, input: ConnectInput): Promise<Verdict> {
+  const provider = PROVIDER_LABELS[input.provider];
+  const refused = (status: number) => `The index refused the key (${provider} answered ${status}). Check the key saved as "${input.secretName}" and try again.`;
+  const health = await performHealthCheck(id);
+  // Sitecore's check is itself a search with the key: a refusal there is a refusal
+  if (health.keyRefusedStatus && input.provider === 'sitecore_search') return { failure: refused(health.keyRefusedStatus) };
+  if (health.status === 'error') return { failure: `The connection did not work and nothing was kept: ${cut(health.message)}` };
+  let note: string | undefined;
+  if (input.provider !== 'sitecore_search') {
+    // A key may be allowed to search but not to read an index's fields or statistics (a query key), so a refusal
+    // there counts only when a minimal search with the same key is refused too; the same search tells a missing index
+    try {
+      await searchExternalSource(id, { query: '', offset: 0, limit: 1 });
+      if (health.keyRefusedStatus) note = KEY_CANNOT_READ_FIELDS;
+    } catch (error) {
+      if (error instanceof ExternalSearchError && (error.status === 401 || error.status === 403)) return { failure: refused(error.status) };
+      if (error instanceof ExternalSearchError && error.status === 404) return { failure: `No index named "${input.indexName}" was found at that address.` };
+      if (health.keyRefusedStatus) note = KEY_CANNOT_READ_FIELDS;
+    }
+  }
+  if (!note && health.status !== 'healthy') note = `Saved, but the check did not come back healthy (${health.status}): ${cut(health.message)}`;
+  return { health, note };
+}
+
 /** What was connected: the status, the figures and the fields the check found */
-async function describeConnection(id: string, input: ConnectInput, health: Awaited<ReturnType<typeof performHealthCheck>>, tagged: boolean): Promise<SetupToolResult> {
+async function describeConnection(id: string, input: ConnectInput, health: HealthCheckResult, tagged: boolean, note?: string): Promise<SetupToolResult> {
   const saved = await getDataSourceById(id);
   const fields = (saved?.schema?.fields ?? []).slice(0, MAX_FIELDS).map((f) => ({ name: f.name, type: f.type, role: f.role ?? null, searchable: f.isSearchable, filterable: f.isFilterable }));
   return {
     data: {
+      ...(note && { note }),
       dataSourceId: id,
       name: input.name,
       provider: input.provider,

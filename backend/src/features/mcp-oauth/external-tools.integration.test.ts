@@ -60,7 +60,14 @@ const nextName = () => `Store catalog ${++n}`;
 type Seen = { method: string; host: string; path: string; headers: string };
 let seen: Seen[] = [];
 /** When set, every request that carries the key is answered with this status (the engine refusing the key) */
-const refuse: { status?: number } = {};
+const refuse: { status?: number; exceptSearch?: boolean; missingIndex?: boolean } = {};
+const isSearch = (path: string) => path.endsWith('/_search') || path.includes('/docs/search');
+// Making the answer fail on demand, for the test that a connected source is kept
+const describing = vi.hoisted(() => ({ fails: false }));
+vi.mock('@/features/data-source/data-source.service', async (original) => {
+  const real = (await original()) as typeof import('@/features/data-source/data-source.service');
+  return { ...real, getDataSourceById: (...args: Parameters<typeof real.getDataSourceById>) => (describing.fails ? Promise.reject(new Error('read broke')) : real.getDataSourceById(...args)) };
+});
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const SITECORE_ANSWER = { widgets: [{ rfk_id: 'rfk_x', total_item: 1, content: [{ id: 'a', title: 'Linen shirt', price: 10 }] }] };
 
@@ -72,7 +79,8 @@ function stubEngines() {
     if (target.hostname === '127.0.0.1') return realFetch(input, init);
     const method = init?.method ?? 'GET';
     seen.push({ method, host: target.host, path: target.pathname + target.search, headers: JSON.stringify(init?.headers ?? {}) });
-    if (refuse.status && JSON.stringify(init?.headers ?? {}).includes(KEY)) return json({ error: 'refused' }, refuse.status);
+    if (refuse.status && JSON.stringify(init?.headers ?? {}).includes(KEY) && !(refuse.exceptSearch && isSearch(target.pathname))) return json({ error: 'refused' }, refuse.status);
+    if (refuse.missingIndex && target.pathname.length > 1) return json({ error: 'index_not_found_exception' }, 404);
     switch (target.host) {
       case 'es.example.test':
         if (target.pathname === '/') return json({});
@@ -86,6 +94,9 @@ function stubEngines() {
         return json({ name: 'shop', fields: [{ name: 'id', type: 'Edm.String', key: true, retrievable: true }, { name: 'title', type: 'Edm.String', searchable: true, retrievable: true }] });
       case 'discover.example.test':
         return json(SITECORE_ANSWER);
+      case 'degraded.example.test':
+        if (target.pathname === '/') return json({}, 500);
+        return json({ hits: { total: { value: 1 }, hits: [{ _id: '1', _source: { title: 'Linen shirt' } }] } });
       case 'down.example.test':
         throw new TypeError('fetch failed');
       default:
@@ -112,7 +123,7 @@ beforeAll(async () => {
   ]);
 }, 60_000);
 afterAll(async () => { await testDb.close(); });
-beforeEach(() => { seen = []; logs.length = 0; refuse.status = undefined; stubEngines(); });
+beforeEach(() => { seen = []; logs.length = 0; refuse.status = undefined; refuse.exceptSearch = false; refuse.missingIndex = false; describing.fails = false; stubEngines(); });
 afterEach(() => vi.unstubAllGlobals());
 
 describe.each(ENGINES)('connecting $label', ({ provider, url, indexName, label, extra }) => {
@@ -200,6 +211,52 @@ describe.each(ENGINES)('$label answering that it refuses the key', ({ provider, 
   });
 });
 
+describe.each(ENGINES.filter((e) => e.provider !== 'sitecore_search'))('$label with a key that can search but not read fields or statistics', ({ provider, url, indexName, extra }) => {
+  it.each([401, 403])('with HTTP %i keeps the source and says why no fields were found', async (status) => {
+    refuse.status = status;
+    refuse.exceptSearch = true;
+    const name = nextName();
+    const out = await connect({ name, provider, url, indexName, secretName: 'marked_key', ...extra });
+    expect(out.outcome).toBeUndefined();
+    expect(out.data.note).toBe("The key can search but can't read the index's fields, so no fields were found; that's normal for a query key. Fields can be set by hand on the data source page.");
+    expect((await rows()).filter((r) => r.name === name)).toHaveLength(1);
+    expect((await testDb.db.select().from(demoItems)).some((r) => r.demoName === name)).toBe(true);
+  });
+});
+
+describe.each(ENGINES.filter((e) => e.provider !== 'sitecore_search'))('$label with an index name that is not there', ({ provider, url, indexName, extra }) => {
+  it('removes the source and its tag, and says no index was found', async () => {
+    refuse.missingIndex = true;
+    const name = nextName();
+    const out = await connect({ name, provider, url, indexName: 'nothing_here', secretName: 'marked_key', ...extra });
+    expect(out.outcome).toBe('failed');
+    expect(out.data.note).toBe('No index named "nothing_here" was found at that address.');
+    expect((await rows()).filter((r) => r.name === name)).toEqual([]);
+    expect((await testDb.db.select().from(demoItems)).some((r) => r.demoName === name)).toBe(false);
+    expect(indexName).toBeTruthy();
+  });
+});
+
+describe('a check that is not healthy', () => {
+  it('keeps the source and leads with why, not with "connected"', async () => {
+    const name = nextName();
+    const out = await connect({ name, provider: 'elasticsearch', url: 'https://degraded.example.test', indexName: 'shop', authType: 'none' });
+    expect(out.outcome).toBeUndefined();
+    expect(out.data.status).toBe('degraded');
+    expect(Object.keys(out.data)[0]).toBe('note');
+    expect(String(out.data.note)).toMatch(/^Saved, but the check did not come back healthy \(degraded\): elasticsearch returned HTTP 500/);
+  });
+
+  it('keeps a connected source when making the answer fails afterwards', async () => {
+    const name = nextName();
+    describing.fails = true;
+    await expect(connect({ name, provider: 'elasticsearch', url: 'https://es.example.test', indexName: 'shop', authType: 'none' })).rejects.toThrow('read broke');
+    describing.fails = false;
+    expect((await rows()).filter((r) => r.name === name)).toHaveLength(1);
+    expect((await testDb.db.select().from(demoItems)).some((r) => r.demoName === name)).toBe(true);
+  });
+});
+
 describe('the key', () => {
   const args = (secretName: string, over: Record<string, unknown> = {}) => ({ name: nextName(), provider: 'elasticsearch', url: 'https://es.example.test', indexName: 'shop', secretName, ...over });
 
@@ -207,7 +264,7 @@ describe('the key', () => {
     const before = (await rows()).length;
     const tags = (await testDb.db.select().from(demoItems)).length;
     await expect(connect(args('later_key'), manager)).rejects.toThrow(/^Save the key at .*\/secrets under the name "later_key", then tell me when it's saved\.$/);
-    await expect(connect(args('later_key'), builder)).rejects.toThrow(/^Ask someone who manages secrets to save it at .*\/secrets under the name "later_key" and mark it for demo use, then tell me when it's done\.$/);
+    await expect(connect(args('later_key'), builder)).rejects.toThrow(/^No key marked for demo use is stored under "later_key"\. Ask someone who manages secrets to save it on the Secrets page \(.*\/secrets\) and mark it for demo use, then tell me when it's done\.$/);
     await expect(connect(args('later_key'), manager)).rejects.toBeInstanceOf(ToolRefusal);
     expect((await rows()).length).toBe(before);
     expect((await testDb.db.select().from(demoItems)).length).toBe(tags);
@@ -215,8 +272,9 @@ describe('the key', () => {
 
   it('a Demo builder is refused a key not marked for demo use, with nothing saved, and allowed one that is', async () => {
     const before = (await rows()).length;
-    await expect(connect(args('plain_key'), builder)).rejects.toThrow('The key "plain_key" is not marked for demo use. Ask someone who manages secrets to mark it on the Secrets page.');
-    await expect(connect(args('plain_key'), builder)).rejects.toBeInstanceOf(AccessDeniedError);
+    // The same words as for a key that is not stored, so a name can't be probed
+    await expect(connect(args('plain_key'), builder)).rejects.toThrow(/^No key marked for demo use is stored under "plain_key"\. Ask someone who manages secrets to save it on the Secrets page \(.*\/secrets\) and mark it for demo use, then tell me when it's done\.$/);
+    await expect(connect(args('plain_key'), builder)).rejects.toBeInstanceOf(ToolRefusal);
     expect((await rows()).length).toBe(before);
     expect((await connect(args('marked_key'), builder)).data.status).toBe('healthy');
   });
@@ -291,11 +349,12 @@ describe('what the key and the address never reach', () => {
 
     expect(ok.isError).toBeUndefined();
     expect(failed.isError).toBe(true);
-    expect(refused.content[0].text).toBe('Your role does not allow this change. Nothing was changed.');
+    expect(refused.content[0].text).toContain('No key marked for demo use is stored under "plain_key"');
     expect(missing.content[0].text).toContain('later_key');
 
     const records = await testDb.db.select().from(aiAppActivity).orderBy(aiAppActivity.createdAt);
-    expect(records.map((r) => [r.tool, r.outcome])).toEqual([['connect_external_index', 'done'], ['connect_external_index', 'failed'], ['connect_external_index', 'refused'], ['connect_external_index', 'refused']]);
+    expect(records.map((r) => [r.tool, r.outcome])).toEqual([['connect_external_index', 'done'], ['connect_external_index', 'failed'], ['connect_external_index', 'refused']]);
+    // The unmarked key and the missing key are refused with the same generic line, so the record holds it once a minute
     expect(records[0].summary).toMatch(/^Connected Azure AI Search index "shop" as "Store catalog \d+" \(healthy\)$/);
     const recorded = JSON.stringify(records);
     for (const word of [KEY, 'marked_key', 'plain_key', 'later_key', 'example.test']) expect(recorded, word).not.toContain(word);
