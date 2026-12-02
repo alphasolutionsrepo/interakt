@@ -66,6 +66,11 @@ export interface ExternalSearchIndexConfig {
     };
     indexName: string;
   };
+  /**
+   * Set by the server, never by a client: 'public-only' refuses connections to private networks
+   * and this machine when a request is made (a source saved by a role that doesn't manage secrets).
+   */
+  addressPolicy?: 'public-only';
   searchDefaults: {
     searchType: 'lexical' | 'semantic' | 'hybrid' | 'auto';
     maxResults: number;

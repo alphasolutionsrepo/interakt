@@ -4,7 +4,7 @@
  * Configs that send a vault secret somewhere (a tool, an MCP connection, an external data
  * source, an AI provider) can only be created or changed by a role that holds secrets:manage.
  * The one exception: a role that holds secrets:use may set up a data source with keys an Admin
- * marked "Demo builders may use this" (and no others). A data source sends its key to the
+ * marked "Demo builders may use this" (and no others), and only for an external index. A data source sends its key to the
  * address it names when the connection is checked, so attaching a key is limited to those.
  *
  * A config uses secrets when it holds a {{secret:name}} template anywhere, or a non-empty
@@ -18,6 +18,7 @@ import { checkAccess, SIGNED_IN } from './route-guard';
 import { can, type UserAccess } from './user-access';
 
 import { SECRET_REFERENCE_FIELDS, SECRET_TEMPLATE_PATTERN } from '@/features/secrets/secret-template';
+import { addressRefusal } from '@/shared/http/address-class';
 import { secretDemoUse } from '@/features/secrets/secrets.service';
 
 const SECRET_FIELDS: ReadonlySet<string> = new Set(SECRET_REFERENCE_FIELDS);
@@ -66,13 +67,37 @@ export async function assertMayUseSecretsAs(access: UserAccess, kind: SecretUseK
   for (const c of configs) referencedSecrets(c, found);
   if (!found.tooDeep && found.names.size === 0) return;
   if (can(access, 'secrets:manage')) return;
-  if (kind === 'data-source' && can(access, 'secrets:use') && !found.tooDeep) {
+  if (kind === 'data-source' && can(access, 'secrets:use') && !found.tooDeep && onlyExternalIndexes(configs)) {
     for (const name of found.names) {
       if (!(await secretDemoUse(name)).usableForDemos) throw new AccessDeniedError(DEMO_KEY_REFUSAL(name));
+    }
+    // A marked key is sent to the address the data source names: for this role that is never one inside a private network
+    for (const config of configs) {
+      const url = addressOf(config);
+      const refusal = url ? await addressRefusal(url, false) : null;
+      if (refusal) throw new AccessDeniedError(refusal);
     }
     return;
   }
   throw new AccessDeniedError('This uses a secret from the vault. Only a role that can manage secrets can set it up or change it.');
+}
+
+/**
+ * Whether the data source is an external index and nothing else: its type is read from the
+ * configs given (the stored row, the new one). The address rule below covers an external
+ * index's connection address, so other types with a key stay with secrets:manage; one with no
+ * type in sight does too.
+ */
+function onlyExternalIndexes(configs: unknown[]): boolean {
+  const types = configs.map((c) => (c as { type?: unknown } | null)?.type).filter((t) => t !== undefined && t !== null);
+  return types.length > 0 && types.every((t) => t === 'search_index_external');
+}
+
+/** The address of a data source's connection, in the data source as stored or as sent (its config alone, or with it) */
+function addressOf(config: unknown): string | null {
+  const c = config as { connection?: { url?: unknown }; config?: { connection?: { url?: unknown } } } | null;
+  const url = c?.config?.connection?.url ?? c?.connection?.url;
+  return typeof url === 'string' ? url : null;
 }
 
 /** assertMayUseSecretsAs for the signed-in person of the current request (the API handlers) */
