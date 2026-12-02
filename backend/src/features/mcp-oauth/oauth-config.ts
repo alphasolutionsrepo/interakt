@@ -7,9 +7,10 @@
 
 export const OAUTH_AREA = 'ai-apps-admin' as const;
 
-/** The public origin, which is also the issuer: RFC 8414 metadata then sits at the root. */
+/** The public origin (NEXTAUTH_URL, then AUTH_URL, then NEXT_PUBLIC_APP_URL, then localhost), which is also the issuer: RFC 8414 metadata then sits at the root. */
 export function publicBaseUrl(): string {
-  const raw = process.env.NEXT_PUBLIC_APP_URL ?? process.env.NEXTAUTH_URL ?? process.env.AUTH_URL ?? 'http://localhost:3000';
+  // The first of these that is set and not blank
+  const raw = [process.env.NEXTAUTH_URL, process.env.AUTH_URL, process.env.NEXT_PUBLIC_APP_URL].map((v) => v?.trim()).find(Boolean) ?? 'http://localhost:3000';
   return raw.replace(/\/+$/, '');
 }
 
@@ -95,7 +96,7 @@ export const OPAQUE_TOKEN_BITS = 256;
 /** An opaque token as the provider makes them: nanoid over the URL-safe alphabet, 6 bits a character */
 export const OPAQUE_TOKEN_PATTERN = new RegExp(`^[A-Za-z0-9_-]{${Math.ceil(OPAQUE_TOKEN_BITS / 6)}}$`);
 
-/** Browser-facing sign-in steps (authorize, interaction, consent), per client address and minute (counted per server process): well above what real sign-ins need */
+/** Browser-facing sign-in steps (authorize, interaction, consent), per signed-in person (per client address when nobody is signed in) and minute (counted per server process): well above what real sign-ins need */
 export const OAUTH_RATE_LIMIT = { perAddress: 600, windowMs: 60_000 } as const;
 /** The most the consent form's post may hold (it has two short fields) */
 export const OAUTH_MAX_FORM_BYTES = 8 * 1024;

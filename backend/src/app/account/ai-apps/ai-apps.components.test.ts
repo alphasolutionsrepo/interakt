@@ -13,13 +13,14 @@ import ConnectedAiAppsPage from './page';
 import { uiAccess } from '@/shared/test/ui-access-stub';
 
 vi.mock('@/shared/access/useAccess', async () => (await import('@/shared/test/ui-access-stub')).useAccessModule);
+const pairState = vi.hoisted(() => ({ isError: false, error: null as unknown, reset: vi.fn() }));
 const state = vi.hoisted(() => ({ query: {} as Record<string, unknown>, scope: '', disconnect: { mutateAsync: (async () => {}) as (id: string) => Promise<void>, isPending: false, isError: false, error: null as unknown, reset: () => {} } }));
 const dialog = vi.hoisted(() => ({ props: {} as Record<string, unknown> }));
 vi.mock('@/shared/ui/custom/DeleteConfirmDialog', () => ({ DeleteConfirmDialog: (props: Record<string, unknown>) => ((dialog.props = props), null) }));
 vi.mock('./_lib/hooks/useConnections', () => ({
   useConnections: (scope: string) => ((state.scope = scope), state.query),
   useDisconnect: () => state.disconnect,
-  usePair: () => ({ mutate: () => {}, isPending: false, isError: false, error: null }),
+  usePair: () => ({ mutate: () => {}, isPending: false, ...pairState }),
   useUnpair: () => ({ mutate: () => {}, isPending: false }),
   useChangeRecords: () => ({ isLoading: false, isError: false, data: [] }),
 }));
@@ -100,6 +101,25 @@ describe('what an app may do, on its card', () => {
     expect(html).toContain('id="code-g-wait"');
     expect(html).toContain('Enter the 6-digit code Claude Code showed you.');
     expect(html.match(/>Grant write access</g)).toHaveLength(1);
+  });
+
+  it('keeps the server\'s reason on the card after the code is void and the box is gone, and not while the box is still there', () => {
+    pairState.isError = true;
+    pairState.error = new Error('Too many wrong codes. Ask Claude Code for a new code.');
+    try {
+      state.query = { isLoading: false, isError: false, data: [readOnlyRow] };
+      const voided = render('mine');
+      expect(voided).toContain('Too many wrong codes. Ask Claude Code for a new code.');
+      expect(voided).toContain('>Dismiss<');
+      expect(voided).not.toContain('id="code-');
+      // The code is still live: the box shows the error itself, once
+      state.query = { isLoading: false, isError: false, data: [pendingRow] };
+      expect(render('mine').match(/Too many wrong codes/g)).toHaveLength(1);
+      expect(render('mine')).not.toContain('>Dismiss<');
+      // In the list of everyone's, a try is never shown
+      state.query = { isLoading: false, isError: false, data: [readOnlyRow] };
+      expect(render('all')).not.toContain('Too many wrong codes');
+    } finally { pairState.isError = false; pairState.error = null; }
   });
 
   it('has Revoke write access only on your own card that has write access, and Activity and Disconnect on every card', () => {

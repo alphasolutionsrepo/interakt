@@ -75,8 +75,8 @@ export default async function ConsentPage({ params, searchParams }: Props) {
   } else {
     try {
       const request = await currentRequest(OAUTH_PATHS.consent(uid));
-      // The page is a browser step like the others: counted against the person's own address
-      step = overBrowserStepLimit(request) ? { kind: 'error', problem: 'busy' } : await showConsent(request, uid, { userId, email: session.user?.email });
+      // The page is a browser step like the others: counted against the signed-in person
+      step = overBrowserStepLimit(request, userId) ? { kind: 'error', problem: 'busy' } : await showConsent(request, uid, { userId, email: session.user?.email });
     } catch (error) {
       step = { kind: 'error', problem: problemFor(error) };
     }

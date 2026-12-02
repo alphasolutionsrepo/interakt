@@ -10,7 +10,7 @@
 
 import 'server-only';
 
-import { and, desc, eq, gt } from 'drizzle-orm';
+import { and, desc, eq, gt, sql } from 'drizzle-orm';
 
 import { appNameOf } from './connections.service';
 
@@ -37,18 +37,24 @@ export type ChangeRecord = { id: string; at: string; tool: string; outcome: Chan
 /** The most a summary may hold, so a tool can never put a document into the record */
 const MAX_SUMMARY = 300;
 
-/** The same refusal or failure of one tool on one connection is written once a minute: an app that keeps asking can't fill the record */
+/** The same refusal or failure (same tool and same words) on one connection is written once a minute: an app that keeps asking can't fill the record */
 const REPEAT_SECONDS = 60;
 
 export async function recordChange(entry: ChangeEntry): Promise<void> {
   try {
-    if (entry.outcome !== 'done') {
-      const [same] = await db.select({ id: aiAppActivity.id }).from(aiAppActivity)
-        .where(and(eq(aiAppActivity.grantId, entry.grantId), eq(aiAppActivity.tool, entry.tool), eq(aiAppActivity.outcome, entry.outcome), gt(aiAppActivity.createdAt, new Date(Date.now() - REPEAT_SECONDS * 1000))))
-        .limit(1);
-      if (same) return;
+    const row = { ...entry, appName: await appNameOf(entry.clientId), summary: entry.summary.slice(0, MAX_SUMMARY), target: entry.target ?? null };
+    if (entry.outcome === 'done') {
+      await db.insert(aiAppActivity).values(row);
+      return;
     }
-    await db.insert(aiAppActivity).values({ ...entry, appName: await appNameOf(entry.clientId), summary: entry.summary.slice(0, MAX_SUMMARY), target: entry.target ?? null });
+    // The check and the write run under a lock on this exact refusal, so refusals at the same moment write one row
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${[entry.grantId, entry.tool, entry.outcome, row.summary].join('\u001f')}, 0))`);
+      const [same] = await tx.select({ id: aiAppActivity.id }).from(aiAppActivity)
+        .where(and(eq(aiAppActivity.grantId, entry.grantId), eq(aiAppActivity.tool, entry.tool), eq(aiAppActivity.outcome, entry.outcome), eq(aiAppActivity.summary, row.summary), gt(aiAppActivity.createdAt, new Date(Date.now() - REPEAT_SECONDS * 1000))))
+        .limit(1);
+      if (!same) await tx.insert(aiAppActivity).values(row);
+    });
   } catch (error) {
     logger.error('Could not write the AI app change record', error instanceof Error ? error : new Error(String(error)), { userId: entry.userId, grantId: entry.grantId, tool: entry.tool });
   }

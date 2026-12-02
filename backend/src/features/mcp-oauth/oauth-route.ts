@@ -2,7 +2,7 @@
 
 /**
  * The wrapper for every address of sign-in for AI apps outside /api (the /oauth routes and the
- * /.well-known documents). The browser-facing steps are limited per client address (the
+ * /.well-known documents). The browser-facing steps are limited per signed-in person, or per client address when nobody is signed in (the
  * server-to-server endpoints are not: see isBrowserStep). With the "AI apps: admin access" switch off they answer 404, as if
  * they were not there; a setup problem (a missing key) answers 503 without saying which (Health and the log do), and nothing
  * is cached either way.
@@ -15,6 +15,7 @@ import { OAUTH_AREA, OAUTH_PATHS, OAUTH_RATE_LIMIT } from './oauth-config';
 import { OAuthSetupError } from './oauth-keys';
 import { isBrowserStep, isInteractionUid } from './oauth-paths';
 
+import { auth } from '@/features/auth/auth.api.handlers';
 import { isAreaOn } from '@/features/feature-switches/feature-switches.service';
 import { clientKey, clientLabel, limitFor } from '@/shared/api/client-ip';
 import { rateLimiter } from '@/shared/api/rate-limit';
@@ -43,16 +44,32 @@ export function setupProblemResponse(error: OAuthSetupError): Response {
 }
 
 /**
- * Counts a browser-facing step (authorize, interaction, consent page and decision) against its
- * client address, which is the person's own; true when it is over the limit. The server-to-server
- * endpoints are not counted (see isBrowserStep).
+ * Counts a browser-facing step (authorize, interaction, consent page and decision) and returns
+ * the wait when it is over the limit. A signed-in person is counted on their own, so others on
+ * the same address (or on none Interakt can trust) cannot use their steps up; anyone else is
+ * counted against their client address. The server-to-server endpoints are not counted (see isBrowserStep).
  */
-export function overBrowserStepLimit(request: Request): { retryAfter: number } | null {
+export function overBrowserStepLimit(request: Request, userId?: string | null): { retryAfter: number } | null {
+  if (userId) {
+    const { allowed, retryAfter } = rateLimiter.check(`oauth-person:${userId}`, OAUTH_RATE_LIMIT.perAddress, OAUTH_RATE_LIMIT.windowMs);
+    if (allowed) return null;
+    logger.warn('Sign-in for AI apps: browser steps over the per-person limit', { retryAfter });
+    return { retryAfter: retryAfter ?? 60 };
+  }
   const client = clientKey(request);
   const { allowed, retryAfter } = rateLimiter.check(`oauth-address:${client.key}`, limitFor(client, OAUTH_RATE_LIMIT.perAddress), OAUTH_RATE_LIMIT.windowMs);
   if (allowed) return null;
   logger.warn('Sign-in for AI apps: browser steps over the per-address limit', { client: clientLabel(client), retryAfter });
   return { retryAfter: retryAfter ?? 60 };
+}
+
+/** The signed-in Interakt user's id, or null (no session, or it can't be read: then the step counts against the address) */
+async function signedInUserId(): Promise<string | null> {
+  try {
+    return (await auth())?.user?.id ?? null;
+  } catch {
+    return null;
+  }
 }
 
 /** A browser (it asks for HTML) gets a plain page; an app gets the OAuth error as JSON */
@@ -83,7 +100,7 @@ export function oauthRoute<A extends [Request, ...unknown[]]>(handler: (...args:
     const off = await refuseIfAiAppsOff();
     if (off) return off;
     if (isBrowserStep(new URL(args[0].url).pathname)) {
-      const over = overBrowserStepLimit(args[0]);
+      const over = overBrowserStepLimit(args[0], await signedInUserId());
       if (over) {
         // A person's browser on the interaction steps is sent to the page that explains; the authorize request gets the OAuth error
         const uid = /^\/oauth\/interaction\/([^/]+)/.exec(new URL(args[0].url).pathname)?.[1];

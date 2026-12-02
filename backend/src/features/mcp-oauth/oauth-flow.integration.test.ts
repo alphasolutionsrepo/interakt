@@ -8,7 +8,7 @@
  * and the admin MCP address, plus every refusal the sign-in must make.
  */
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 
 import { and, eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
@@ -17,13 +17,14 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 
 
 const ORIGIN = vi.hoisted(() => {
-  process.env.NEXT_PUBLIC_APP_URL = 'http://localhost:3000';
+  process.env.NEXTAUTH_URL = 'http://localhost:3000';
   process.env.AUTH_SECRET = 'integration-secret-integration-secret';
   process.env.SECRETS_ENCRYPTION_KEY = 'ef'.repeat(32);
   process.env.CLIENT_IP_SOURCE = 'header:x-test-ip';
   return 'http://localhost:3000';
 });
 
+import { recordChange } from './change-record';
 import { listConnections } from './connections.service';
 import { consentCsrfToken } from './consent-csrf';
 import { answerConsent, beginInteraction, isProblem, PROBLEM_TEXT, showConsent } from './interaction-flow';
@@ -468,6 +469,43 @@ describe('registering an app', () => {
     expect(body.client_id).toBeTruthy();
   }, 60_000);
 
+  describe('with no trusted client address (CLIENT_IP_SOURCE unset): everyone shares one address count', () => {
+    let saved: string | undefined;
+    beforeEach(() => { saved = process.env.CLIENT_IP_SOURCE; delete process.env.CLIENT_IP_SOURCE; });
+    afterEach(() => { if (saved === undefined) delete process.env.CLIENT_IP_SOURCE; else process.env.CLIENT_IP_SOURCE = saved; });
+    const anonymous = () => oauthRoute.GET(new Request(`${ORIGIN}/oauth/authorize?client_id=none`));
+    const fillSharedCount = async () => {
+      for (let i = 0; i < OAUTH_RATE_LIMIT.perAddress * 10 + 1; i++) if ((await anonymous()).status === 429) return;
+      throw new Error('the shared count never filled');
+    };
+    const busy = (res: Response) => (res.headers.get('location') ?? '').includes('problem=busy');
+    const decide = (uid = 'abc') => decisionRoute.POST(new Request(`${ORIGIN}/oauth/interaction/${uid}/decision`, { method: 'POST', body: new URLSearchParams({ action: 'allow' }) }), { params: Promise.resolve({ uid }) });
+    const consent = async () => renderToStaticMarkup(await consentPage.default({ params: Promise.resolve({ uid: 'x' }), searchParams: Promise.resolve({}) }));
+
+    it('stops anonymous steps once the shared count is used up, but a signed-in person still gets through', async () => {
+      await fillSharedCount();
+      expect((await anonymous()).status).toBe(429);
+      as(await makeUser(ADMIN_ROLE_ID));
+      const res = await decide();
+      expect(busy(res)).toBe(false);
+      expect(await consent()).not.toContain(PROBLEM_TEXT.busy);
+      expect(busy(await interactionRoute.GET(new Request(`${ORIGIN}/oauth/interaction/abc`), { params: Promise.resolve({ uid: 'abc' }) }))).toBe(false);
+    }, 120_000);
+
+    it('holds a signed-in person to their own count, and not another person', async () => {
+      const first = await makeUser(ADMIN_ROLE_ID);
+      as(first);
+      for (let i = 0; i < OAUTH_RATE_LIMIT.perAddress; i++) expect(busy(await decide())).toBe(false);
+      expect(busy(await decide())).toBe(true);
+      expect(await consent()).toContain(PROBLEM_TEXT.busy);
+      as(await makeUser(ADMIN_ROLE_ID));
+      expect(busy(await decide())).toBe(false);
+      // Someone who is not signed in is still counted against the address
+      as(null);
+      expect((await anonymous()).status).not.toBe(404);
+    }, 120_000);
+  });
+
   it('never limits the server-to-server endpoints by address: token, jwks and both discovery documents are shared by every person using an AI app', async () => {
     const ip = { 'x-test-ip': '198.51.100.23' };
     const over = OAUTH_RATE_LIMIT.perAddress + 20;
@@ -583,6 +621,45 @@ describe('signing in', () => {
     const replay = await token({ grant_type: 'authorization_code', code: done.location.searchParams.get('code')!, redirect_uri: REDIRECT, code_verifier: done.verifier, client_id: clientId, resource: MCP });
     expect(replay).toMatchObject({ status: 400, body: { error: 'invalid_grant' } });
     expect((await mcp(tokens.body.access_token, 'tools/list')).status).toBe(401);
+  });
+
+  it('lets only one of two simultaneous redemptions of the same code through', async () => {
+    const { body } = await register();
+    as(await makeUser(ADMIN_ROLE_ID));
+    const done = await authorize(new Browser(), { clientId: body.client_id! });
+    const redeem = () => token({ grant_type: 'authorization_code', code: done.location.searchParams.get('code')!, redirect_uri: REDIRECT, code_verifier: done.verifier, client_id: body.client_id!, resource: MCP });
+    const answers = await Promise.all([redeem(), redeem()]);
+    expect(answers.filter((a) => a.status === 200)).toHaveLength(1);
+    expect(answers.filter((a) => a.status !== 200).map((a) => a.body.error)).toEqual(['invalid_grant']);
+  });
+
+  it('issues plain bearer tokens even when the call carries a DPoP proof (the admin address reads no binding)', async () => {
+    const { body } = await register();
+    as(await makeUser(ADMIN_ROLE_ID));
+    const done = await authorize(new Browser(), { clientId: body.client_id! });
+    const { publicKey, privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const part = (o: object) => Buffer.from(JSON.stringify(o)).toString('base64url');
+    const input = `${part({ typ: 'dpop+jwt', alg: 'ES256', jwk: publicKey.export({ format: 'jwk' }) })}.${part({ jti: randomBytes(8).toString('hex'), htm: 'POST', htu: `${ORIGIN}/oauth/token`, iat: Math.floor(Date.now() / 1000) })}`;
+    const proof = `${input}.${sign('sha256', Buffer.from(input), { key: privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}`;
+    const res = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/token`, {
+      method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-test-ip': '203.0.113.9', dpop: proof },
+      body: new URLSearchParams({ grant_type: 'authorization_code', code: done.location.searchParams.get('code')!, redirect_uri: REDIRECT, code_verifier: done.verifier, client_id: body.client_id!, resource: MCP }),
+    }));
+    const tokens = (await res.json()) as Record<string, string>;
+    expect(res.status).toBe(200);
+    expect(tokens.token_type).toBe('Bearer');
+    expect((await mcp(tokens.access_token, 'tools/list')).status).toBe(200);
+    const doc = await (await aasRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`))).json();
+    expect(doc.dpop_signing_alg_values_supported).toBeUndefined();
+  });
+
+  it('has no pushed authorization request address: not in the discovery document, and not served', async () => {
+    const doc = await (await aasRoute.GET(new Request(`${ORIGIN}/.well-known/oauth-authorization-server`))).json();
+    expect(doc.pushed_authorization_request_endpoint).toBeUndefined();
+    expect(doc.require_pushed_authorization_requests).toBeUndefined();
+    const par = await oauthRoute.POST(new Request(`${ORIGIN}/oauth/par`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', 'x-test-ip': '203.0.113.9' }, body: new URLSearchParams({ client_id: 'x' }) }));
+    expect(par.status).toBe(404);
+    expect(await testDb.db.select().from(oauthRecords).where(eq(oauthRecords.kind, 'PushedAuthorizationRequest'))).toHaveLength(0);
   });
 
   it('leaves the person\'s Cancel as access_denied, with no code', async () => {
@@ -1902,6 +1979,17 @@ describe('an AI app is read-only until its person enters the code it shows', () 
     await testDb.db.update(aiAppActivity).set({ createdAt: new Date(Date.now() - 61_000) });
     await tool(accessToken, 'make_thing', { name: 'A' });
     expect(await refusals()).toHaveLength(2);
+  });
+
+  it('a different refusal of the same tool within the minute is its own row, and simultaneous identical ones are one row', async () => {
+    const { grantId } = await waiting();
+    const refusals = () => testDb.db.select().from(aiAppActivity).where(and(eq(aiAppActivity.grantId, grantId), eq(aiAppActivity.outcome, 'refused')));
+    const entry = { userId: '00000000-0000-4000-8000-000000000001', clientId: 'c1', grantId, tool: 'make_thing', outcome: 'refused' as const };
+    await Promise.all(Array.from({ length: 5 }, () => recordChange({ ...entry, summary: 'Refused: write access not granted (make a thing)' })));
+    expect(await refusals()).toHaveLength(1);
+    await recordChange({ ...entry, summary: 'Refused: your role can\'t make a thing' });
+    await recordChange({ ...entry, summary: 'Refused: your role can\'t make a thing' });
+    expect((await refusals()).map((r) => r.summary).sort()).toEqual(['Refused: write access not granted (make a thing)', 'Refused: your role can\'t make a thing']);
   });
 
   it('a change the person\'s role does not allow is a refusal, told not to retry, not a failure', async () => {

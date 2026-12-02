@@ -57,6 +57,19 @@ describe('PostgresOAuthAdapter', () => {
     expect(Math.abs(consumed - Math.floor(Date.now() / 1000))).toBeLessThanOrEqual(2);
   });
 
+  it('consumes a record once: the second call is refused as invalid_grant, and the first time stays', async () => {
+    const codes = () => new PostgresOAuthAdapter('AuthorizationCode');
+    await codes().upsert('c2', { jti: 'c2' }, 60);
+    const settled = await Promise.allSettled([codes().consume('c2'), codes().consume('c2')]);
+    expect(settled.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const refused = settled.find((r) => r.status === 'rejected') as PromiseRejectedResult;
+    expect(refused.reason).toMatchObject({ error: 'invalid_grant' });
+    const first = (await codes().find('c2'))?.consumed;
+    await expect(codes().consume('c2')).rejects.toMatchObject({ error: 'invalid_grant' });
+    expect((await codes().find('c2'))?.consumed).toBe(first);
+    await expect(codes().consume('missing')).rejects.toMatchObject({ error: 'invalid_grant' });
+  });
+
   it('destroys one record only', async () => {
     await tokens().upsert('a', { jti: 'a' }, 60);
     await tokens().upsert('b', { jti: 'b' }, 60);

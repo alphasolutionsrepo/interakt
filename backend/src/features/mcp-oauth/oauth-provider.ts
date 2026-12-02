@@ -91,6 +91,10 @@ export function oauthConfiguration(jwks: Configuration['jwks'], keys: string[], 
     },
     features: {
       devInteractions: { enabled: false },
+      // Tokens are plain bearer tokens (the admin address reads no proof-of-possession binding), and the
+      // pushed-request endpoint is not used by any supported app: both stay off
+      dPoP: { enabled: false },
+      pushedAuthorizationRequests: { enabled: false },
       userinfo: { enabled: false },
       registration: { enabled: true },
       revocation: { enabled: true },
