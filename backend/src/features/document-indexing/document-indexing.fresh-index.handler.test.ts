@@ -63,4 +63,44 @@ describe('the admin upload route and the reindex flag of a new index', () => {
     expect((await post(index.id, [{ title: 'Blue jacket', color: 'blue' }])).status).toBe(200);
     expect((await getSearchIndexById(index.id))?.requiresReindex).toBe(true);
   });
+
+  it('keeps the flag when checking whether the index is new fails, and the upload still goes through', async () => {
+    const index = await createSearchIndex({ name: 'fresh-check-fails', displayName: 'Fresh check fails', searchType: 'lexical', searchProvider: 'elasticsearch', providerSettings: {} } as never, USER);
+    await applyFieldEntries(index.id, [entry('title')], USER);
+    const engine = memoryEngines.of('elasticsearch');
+    const exists = vi.spyOn(engine.provider, 'indexExists').mockRejectedValueOnce(new Error('engine unreachable'));
+
+    const response = await post(index.id, [{ title: 'Red jacket' }]);
+    exists.mockRestore();
+    expect(response.status).toBe(200);
+    expect((await getSearchIndexById(index.id))?.requiresReindex).toBe(true);
+  });
+
+  it('keeps the flag when the check after the write fails', async () => {
+    const index = await createSearchIndex({ name: 'fresh-settle-fails', displayName: 'Fresh settle fails', searchType: 'lexical', searchProvider: 'elasticsearch', providerSettings: {} } as never, USER);
+    await applyFieldEntries(index.id, [entry('title')], USER);
+    const engine = memoryEngines.of('elasticsearch');
+    const real = engine.provider.indexExists.bind(engine.provider);
+    // Every check answers until the write is done; then the one that settles the flag rejects
+    const exists = vi.spyOn(engine.provider, 'indexExists').mockImplementation(async (name) => {
+      if (engine.indexes.get(name)?.docs.size) throw new Error('engine unreachable');
+      return real(name);
+    });
+
+    const response = await post(index.id, [{ title: 'Red jacket' }]);
+    exists.mockRestore();
+    expect(response.status).toBe(200);
+    expect((await getSearchIndexById(index.id))?.requiresReindex).toBe(true);
+  });
+
+  it('clears the flag when the first write fails as a whole, since the engine index was still built from the fields as they are', async () => {
+    const index = await createSearchIndex({ name: 'fresh-write-fails', displayName: 'Fresh write fails', searchType: 'lexical', searchProvider: 'elasticsearch', providerSettings: {} } as never, USER);
+    await applyFieldEntries(index.id, [entry('title')], USER);
+    memoryEngines.of('elasticsearch').failNextWrite = new Error('search service down');
+
+    const response = await post(index.id, [{ title: 'Red jacket' }]);
+    expect(response.status).not.toBe(200);
+    expect(memoryEngines.of('elasticsearch').indexes.has('fresh-write-fails')).toBe(true);
+    expect((await getSearchIndexById(index.id))?.requiresReindex).toBe(false);
+  });
 });

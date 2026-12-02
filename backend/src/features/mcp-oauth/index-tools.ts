@@ -22,17 +22,19 @@
 
 import 'server-only';
 
-import { demoInfo, tagDemo } from './demo-tag';
+import { demoInfo, tagDemo, untagDemo } from './demo-tag';
 import { UPLOAD_LINK } from './oauth-config';
 import { requireAll, requireArea, requireChangeable, requireIndex } from './tool-guards';
 import { ToolRefusal, type ReadTool, type SetupTool, type SetupToolResult, type ToolContext } from './tool-types';
 import { makeUploadLink } from './upload-link';
 
+import { elasticsearchConfig } from '@/config';
 import { selectedSearchProvider } from '@/config/search-provider.config';
 import type { SearchIndexField } from '@/db/schema/search-index-fields.schema';
 import { transformDocuments } from '@/features/document-indexing/document-transformer.service';
 import { uploadDocuments } from '@/features/document-indexing/upload-documents';
 import { getSearchEngineProvider, type SearchProviderType } from '@/features/search/providers';
+import { AZURE_DOCUMENT_KEY } from '@/features/search/providers/azure-ai-search/azure-constants';
 import { defaultIsSearchableForType, suggestFields, SYSTEM_FIELD_NAMES } from '@/features/search-index/field-suggestions';
 import {
   applyFieldEntries,
@@ -43,10 +45,11 @@ import {
   updateFieldMapping,
   type MappingEntryInput,
 } from '@/features/search-index/search-index-fields.service';
-import { createSearchIndex, getIndexStats, getSearchIndexById, isNameAvailable, triggerReindex } from '@/features/search-index/search-index.service';
+import { createSearchIndex, deleteSearchIndex, getIndexStats, getSearchIndexById, isNameAvailable, triggerReindex } from '@/features/search-index/search-index.service';
+import type { SearchIndexComplete } from '@/features/search-index/search-index.types';
 import { createSearchIndexSchema } from '@/features/search-index/search-index.validation';
 import { FIELD_TYPES } from '@/shared/constants/field-types';
-import { ConflictError } from '@/shared/errors/app-error';
+import { AppError, ConflictError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
 import { generateSlugFromName } from '@/shared/utils/slug';
 import { z } from '@/shared/validation/zod';
@@ -126,7 +129,7 @@ function indexNameFrom(name: string): string {
 }
 
 /** What a field entry says before it is made: names that cannot be made and paths read twice, told all at once */
-function checkFieldSpecs(fields: Array<z.infer<typeof fieldSpec>>, idPath?: string): void {
+function checkFieldSpecs(fields: Array<z.infer<typeof fieldSpec>>): void {
   const problems: string[] = [];
   const names = new Set<string>();
   const paths = new Set<string>();
@@ -137,9 +140,17 @@ function checkFieldSpecs(fields: Array<z.infer<typeof fieldSpec>>, idPath?: stri
     if (paths.has(f.path)) problems.push(`"${f.path}" is read by more than one field`);
     paths.add(f.path);
   }
-  if (idPath && paths.has(idPath)) problems.push(`"${idPath}" is the id of each document, so no other field can read it: leave it out of fields`);
   if (problems.length > 0) throw new ToolRefusal(`The fields cannot be made: ${problems.join('; ')}. Nothing was created.`);
 }
+
+const createIndexSchema = z.object({
+  name: z.string().min(2).max(100).describe('The index name, such as "Fashion demo". Must not be used by another index'),
+  description: z.string().max(1000).optional(),
+  demo: z.string().min(1).max(200).optional().describe('A label for the demo this index belongs to. Default: the index name'),
+  idPath: z.string().min(1).max(200).optional().describe('Where each document\'s own id is read from, if it has one. Loading the file again then replaces documents instead of adding copies. A field that reads this path is kept as the id field'),
+  fields: z.array(fieldSpec).min(1).max(MAX_FIELDS),
+});
+type CreateIndexInput = z.infer<typeof createIndexSchema>;
 
 const createIndexTool = setupTool({
   name: 'create_index',
@@ -148,17 +159,11 @@ const createIndexTool = setupTool({
     'Creates a search index with the fields you chose, each linked to the place its value is read from in your documents, so loading documents fills them. '
     + 'The index is a plain keyword index (no AI embeddings) made on the engine this Interakt uses, and is marked as a demo made by this app so it can be found and cleaned up later. '
     + 'Use suggest_fields first. Then call load_documents with the id this returns.',
-  inputSchema: z.object({
-    name: z.string().min(2).max(100).describe('The index name, such as "Fashion demo". Must not be used by another index'),
-    description: z.string().max(1000).optional(),
-    demo: z.string().min(1).max(200).optional().describe('A label for the demo this index belongs to. Default: the index name'),
-    idPath: z.string().min(1).max(200).optional().describe('Where each document\'s own id is read from, if it has one. Loading the file again then replaces documents instead of adding copies'),
-    fields: z.array(fieldSpec).min(1).max(MAX_FIELDS),
-  }),
+  inputSchema: createIndexSchema,
   async run(input, { access, clientId, grantId }) {
     requireAll(access, 'search-indexes:edit');
     await requireArea('managed-indexes');
-    checkFieldSpecs(input.fields, input.idPath);
+    checkFieldSpecs(input.fields);
 
     const name = indexNameFrom(input.name);
     if (name.length < 2) throw new ToolRefusal('That name has no letters or digits to make an index name from. Choose another name.');
@@ -171,43 +176,83 @@ const createIndexTool = setupTool({
     // Tagged before anything else is done to it, so what follows can fail and the index is still found by the clean-up
     const tagged = await tagDemo('search-index', created.id, { userId: access.userId, clientId, grantId }, input.demo ?? input.name);
 
-    const entries: MappingEntryInput[] = input.fields.map((f) => ({
-      fieldName: f.name,
-      fieldType: f.type,
-      displayName: f.displayName ?? null,
-      mapping: { mode: 'source', sourceField: f.path, transform: 'none' },
-      attributes: {
-        isSearchable: f.searchable ?? defaultIsSearchableForType(f.type),
-        isFacetable: f.filter ?? ['keyword', 'number', 'boolean'].includes(f.type),
-        includeInResponse: f.shown ?? true,
-        boostValue: 1,
-        isVectorSource: false,
-      },
-    }));
-    // The document id first, so no field made after it can be refused for reading the same place
-    if (input.idPath) await linkUniqueId(created.id, input.idPath, access.userId);
-    const { created: made, errors } = await applyFieldEntries(created.id, entries, access.userId);
-    if (errors.length > 0) logger.warn('Some fields of an AI app index could not be created', { indexId: created.id, failed: errors.length });
-
-    return {
-      data: {
-        indexId: created.id,
-        indexName: created.name,
-        engine: created.searchProvider,
-        searchType: created.searchType,
-        fields: made.map((f) => ({ name: f.fieldName, path: f.sourceFieldPath, type: f.fieldType })),
-        fieldErrors: errors.map((e) => ({ name: e.fieldName, error: cut(e.error) })),
-        demo: tagged,
-        next: errors.length > 0
-          ? 'Some fields could not be made (see fieldErrors). The index exists: fix them with change_field, or load documents without them.'
-          : 'Call load_documents with this indexId and your documents (up to 500 per call) to fill it.',
-      },
-      summary: `Created index "${created.displayName}" with ${made.length} fields${errors.length > 0 ? ` (${errors.length} could not be made)` : ''}`,
-      target: { type: 'search-index', id: created.id, name: created.displayName },
-      ...(made.length === 0 && { outcome: 'failed' as const }),
-    };
+    try {
+      return await finishIndex(created, input, access.userId, tagged);
+    } catch (error) {
+      return await undoIndex(created, access.userId, error);
+    }
   },
 });
+
+/** Links the document id and makes the fields of a new index, then says what was made */
+async function finishIndex(created: SearchIndexComplete, input: CreateIndexInput, userId: string, tagged: boolean): Promise<SetupToolResult> {
+  const entries: MappingEntryInput[] = input.fields.map((f) => ({
+    // A field that reads the document id is the id field itself ("uniqueId"): the id path can be read by one field only, so it takes this field's search flags and display
+    fieldName: f.path === input.idPath ? 'uniqueId' : f.name,
+    fieldType: f.type,
+    displayName: f.displayName ?? null,
+    mapping: { mode: 'source', sourceField: f.path, transform: 'none' },
+    attributes: {
+      isSearchable: f.searchable ?? defaultIsSearchableForType(f.type),
+      isFacetable: f.filter ?? ['keyword', 'number', 'boolean'].includes(f.type),
+      includeInResponse: f.shown ?? true,
+      boostValue: 1,
+      isVectorSource: false,
+    },
+  }));
+  // The document id first, so no field made after it can be refused for reading the same place
+  if (input.idPath) await linkUniqueId(created.id, input.idPath, userId);
+  const { created: made, updated, errors } = await applyFieldEntries(created.id, entries, userId);
+  if (errors.length > 0) logger.warn('Some fields of an AI app index could not be created', { indexId: created.id, failed: errors.length });
+  const idField = input.idPath ? input.fields.find((f) => f.path === input.idPath) : undefined;
+  const count = made.length + (idField && updated > 0 ? 1 : 0);
+
+  return {
+    data: {
+      indexId: created.id,
+      indexName: created.name,
+      engine: created.searchProvider,
+      searchType: created.searchType,
+      fields: [
+        ...(idField ? [{ name: idField.name, path: idField.path, type: idField.type, note: 'This is the id of each document; it is stored in the field "uniqueId"' }] : []),
+        ...made.map((f) => ({ name: f.fieldName, path: f.sourceFieldPath, type: f.fieldType })),
+      ],
+      fieldErrors: errors.map((e) => ({ name: e.fieldName, error: cut(e.error) })),
+      demo: tagged,
+      next: errors.length > 0
+        ? 'Some fields could not be made (see fieldErrors). The index exists: fix them with change_field, or load documents without them.'
+        : 'Call load_documents with this indexId and your documents (up to 500 per call) to fill it.',
+    },
+    summary: `Created index "${created.displayName}" with ${count} fields${errors.length > 0 ? ` (${errors.length} could not be made)` : ''}`,
+    target: { type: 'search-index', id: created.id, name: created.displayName },
+    ...(count === 0 && { outcome: 'failed' as const }),
+  };
+}
+
+/** A step after the index was made failed: remove the half-made index, and say plainly what is left */
+async function undoIndex(created: SearchIndexComplete, userId: string, error: unknown): Promise<SetupToolResult> {
+  const reason = error instanceof ToolRefusal || (error instanceof AppError && error.status < 500) ? cut(error.message) : 'an unexpected error';
+  logger.error('Finishing an AI app index failed', error instanceof Error ? error : new Error(String(error)), { indexId: created.id, userId });
+  const target = { type: 'search-index' as const, id: created.id, name: created.displayName };
+  try {
+    await deleteSearchIndex(created.id, userId);
+    await untagDemo('search-index', created.id);
+  } catch (removeError) {
+    logger.error('Removing a half-made AI app index failed', removeError instanceof Error ? removeError : new Error(String(removeError)), { indexId: created.id, userId });
+    return {
+      data: { indexId: created.id, indexName: created.name, note: `The index "${created.name}" exists but is incomplete (${reason}), and it could not be removed. Its id is ${created.id}: use change_field or load_documents on it, or ask an admin to delete it.` },
+      summary: `Created index "${created.displayName}" but could not finish it, and could not remove it`,
+      target,
+      outcome: 'failed',
+    };
+  }
+  return {
+    data: { note: `The index could not be finished and was removed: ${reason}. Try again.` },
+    summary: `Could not finish index "${created.displayName}"; it was removed`,
+    target,
+    outcome: 'failed',
+  };
+}
 
 /** Makes the document id (uniqueId) read from a path, so a document loaded again replaces itself */
 async function linkUniqueId(indexId: string, idPath: string, userId: string): Promise<void> {
@@ -225,8 +270,7 @@ async function linkUniqueId(indexId: string, idPath: string, userId: string): Pr
 const MAX_DOCUMENTS = 500;
 
 /** Fields of the index that no document gave a value to: where each reads from, and how many documents lacked it */
-function emptyFieldsOf(fields: SearchIndexField[], documents: Record<string, unknown>[], provider: string) {
-  const transformed = transformDocuments(documents, fields, { provider: provider as SearchProviderType });
+function emptyFieldsOf(fields: SearchIndexField[], documents: Record<string, unknown>[], transformed: ReturnType<typeof transformDocuments>) {
   return fields
     .filter((f) => !f.isSystemField)
     .map((f) => ({
@@ -256,7 +300,13 @@ const loadDocumentsTool = setupTool({
     await requireChangeable(access, id);
 
     const fields = await getFieldsBySearchIndexId(id);
-    const emptyFields = emptyFieldsOf(fields, documents, index.searchProvider);
+    const transformed = transformDocuments(documents, fields, { provider: index.searchProvider as SearchProviderType });
+    // Azure AI Search keys hold only letters, digits, _, - and =, and nothing here encodes an id: say so before sending, not as one error per document
+    if (index.searchProvider === 'azure-ai-search') {
+      const bad = transformed.filter((t) => typeof t.document.uniqueId === 'string' && t.document.uniqueId !== '' && !AZURE_DOCUMENT_KEY.test(t.document.uniqueId)).length;
+      if (bad > 0) throw new ToolRefusal(`${bad} of ${documents.length} documents have an id with characters Azure AI Search does not allow (only letters, digits, _, - and = can be used). Make the index again with an idPath whose values are plain, or without an idPath.`);
+    }
+    const emptyFields = emptyFieldsOf(fields, documents, transformed);
     const { result, outcome } = await uploadDocuments({
       searchIndexId: id,
       documents,
@@ -361,7 +411,7 @@ const changeFieldTool = setupTool({
   description:
     'Changes one field of an index: its type, whether it is searched, whether it works as a filter, whether it is shown, or the path its value is read from. '
     + 'Changing the type or a search flag rebuilds the whole index (every document is written again), which takes longer for a big index. '
-    + 'Changing the path rebuilds nothing: load the documents again with load_documents afterwards, since a rebuild only copies the values already stored. System fields cannot be changed. Works on any index you may change.',
+    + 'Changing the path rebuilds nothing: load the documents again with load_documents afterwards, since a rebuild only copies the values already stored. The one exception is a field that was not read from anywhere before: giving it a path adds it to the search engine, so the index is marked as due for a rebuild (an admin can reindex it). System fields cannot be changed. Works on any index you may change.',
   inputSchema: z.object({
     indexId,
     field: z.string().min(1).max(100).describe('The field name, as check_index or create_index lists it'),
@@ -429,6 +479,7 @@ const changeFieldTool = setupTool({
 
     // A path is read when documents are loaded, so only a type or a search flag rebuilds the index
     const rebuild = changed.some((c) => c !== 'path');
+    const becomesMapped = changed.includes('path') && (!field.isMapped || !field.isIndexed);
     let reindex: Record<string, unknown> | 'due' = { ran: false };
     let failed = false;
     if (rebuild) {
@@ -451,7 +502,7 @@ const changeFieldTool = setupTool({
       : reindex === 'due'
         ? 'The field was changed. Another rebuild of this index is running, so reindex again when it finishes to apply this change.'
         : path !== undefined
-          ? 'The path was changed. Call load_documents again so documents are read from it.'
+          ? `The path was changed. Call load_documents again so documents are read from it.${becomesMapped ? ' This field was not read from anywhere before, so the index is also marked as due for a rebuild: an admin can reindex it from the index page.' : ''}`
           : undefined;
 
     return {
@@ -470,7 +521,7 @@ const makeUploadLinkTool = setupTool({
   title: 'Make upload link',
   description:
     'Makes a one-time link for a file too big to send in a chat (more than about 80 KB). Give the link to the person: they open it signed in to Interakt, choose the file, and its documents are loaded into this index. '
-    + `The link works for ${UPLOAD_LINK.minutes} minutes, once, and only for the person you act as. It takes a .json file (a list of documents, up to 10 MB). Afterwards use check_index to see how the fields filled. Works on any index you may change.`,
+    + `The link works for ${UPLOAD_LINK.minutes} minutes, once, and only for the person you act as. It takes a .json file (a list of documents, up to ${Math.round(elasticsearchConfig.indexing.maxFileSizeBytes / 1024 / 1024)} MB). Afterwards use check_index to see how the fields filled. Works on any index you may change.`,
   inputSchema: z.object({ indexId }),
   async run({ indexId: id }, { access, clientId, grantId }) {
     requireAll(access, 'documents:edit');

@@ -24,7 +24,7 @@ import { ADMIN_ROLE_ID, ALL_PERMISSIONS, effectivePermissions, VIEWER_DEFAULT_PE
 import type { UserAccess } from '@/features/access/user-access';
 import { uploadDocuments } from '@/features/document-indexing/upload-documents';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
-import { createFieldsFromJson, getFieldsBySearchIndexId } from '@/features/search-index/search-index-fields.service';
+import { createField, createFieldsFromJson, getFieldsBySearchIndexId } from '@/features/search-index/search-index-fields.service';
 import { createSearchIndex, getSearchIndexById } from '@/features/search-index/search-index.service';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import { memoryEngines } from '@/shared/test/memory-search-engine';
@@ -45,6 +45,17 @@ vi.mock('@/features/search-index/search-index-fields.service', async (original) 
     ...real,
     applyFieldEntries: (...args: Parameters<typeof real.applyFieldEntries>) => (fieldFailure.on ? Promise.reject(new Error('fields broke')) : real.applyFieldEntries(...args)),
     changeFieldType: (...args: Parameters<typeof real.changeFieldType>) => (fieldFailure.type ? Promise.reject(new Error('type broke')) : real.changeFieldType(...args)),
+  };
+});
+
+// Removing an index failing on demand, for the test of a half-made index that cannot be removed
+const removal = vi.hoisted(() => ({ fails: false, reindexFails: false }));
+vi.mock('@/features/search-index/search-index.service', async (original) => {
+  const real = (await original()) as typeof import('@/features/search-index/search-index.service');
+  return {
+    ...real,
+    deleteSearchIndex: (...args: Parameters<typeof real.deleteSearchIndex>) => (removal.fails ? Promise.reject(new Error('delete broke')) : real.deleteSearchIndex(...args)),
+    triggerReindex: (...args: Parameters<typeof real.triggerReindex>) => (removal.reindexFails ? Promise.reject(new Error('reindex broke')) : real.triggerReindex(...args)),
   };
 });
 
@@ -70,6 +81,8 @@ beforeEach(async () => {
   engine.current = 'elasticsearch';
   fieldFailure.on = false;
   fieldFailure.type = false;
+  removal.fails = false;
+  removal.reindexFails = false;
   memoryEngines.reset();
   clearFeatureSwitchCache();
   await setFeatureSwitches({ 'managed-indexes': true });
@@ -120,6 +133,25 @@ describe.each(['elasticsearch', 'azure-ai-search'] as const)('suggest, create, l
 
     await call('load_documents', { indexId: id, documents: SAMPLE });
     expect(memoryEngines.of(type).indexes.get(indexName)!.docs.size).toBe(3);
+  });
+
+  it('creates an index from the literal suggest_fields output with its id path, loads it and adds no copies on reload', async () => {
+    const suggested = (await call('suggest_fields', { sample: SAMPLE })).data;
+    expect(suggested.idPath).toBe('sku');
+    expect((suggested.fields as Array<{ path: string }>).some((f) => f.path === 'sku')).toBe(true);
+    const made = await call('create_index', { name: nextName(), idPath: suggested.idPath, fields: suggested.fields });
+    expect(made.data.fieldErrors).toEqual([]);
+    expect(made.outcome).toBeUndefined();
+    const id = made.data.indexId as string;
+
+    // The sku stays a searchable, shown field: it is the id field
+    const idField = (await getFieldsBySearchIndexId(id)).find((f) => f.fieldName === 'uniqueId');
+    expect(idField).toMatchObject({ sourceFieldPath: 'sku', isSearchable: true, includeInResponse: true });
+
+    const first = await call('load_documents', { indexId: id, documents: SAMPLE });
+    expect(first.data).toMatchObject({ total: 3, indexed: 3, failed: 0 });
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    expect(memoryEngines.of(type).indexes.get(made.data.indexName as string)!.docs.size).toBe(3);
   });
 
   it('makes the mapping with the dotless names the tool chose, and no object mapping', async () => {
@@ -280,6 +312,32 @@ describe('change_field', () => {
     await expect(call('change_field', { indexId: id, field: 'price' })).rejects.toThrow(/Nothing to change/);
   });
 
+  it('says the field was changed but the rebuild failed, and records it as failed, when the rebuild fails for another reason than a running one', async () => {
+    const { id } = await makeIndex();
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    removal.reindexFails = true;
+    const out = await call('change_field', { indexId: id, field: 'price', filter: false });
+    removal.reindexFails = false;
+    expect(out.outcome).toBe('failed');
+    expect(out.data.reindex).toEqual({ ran: false, failed: true });
+    expect(out.data.note).toContain('could not be rebuilt');
+    expect(out.summary).toContain('rebuilding the index failed');
+    expect(out.summary).not.toContain('reindex broke');
+    expect((await getFieldsBySearchIndexId(id)).find((f) => f.fieldName === 'price')).toMatchObject({ isFacetable: false });
+  });
+
+  it('says the index is also due for a rebuild when the path is the first one a field has', async () => {
+    const { id } = await makeIndex();
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    await createField(id, { fieldName: 'extra', fieldType: 'keyword' }, USER);
+    const out = await call('change_field', { indexId: id, field: 'extra', path: 'metadata.extra' });
+    expect(out.data.note).toContain('marked as due for a rebuild');
+    expect((await getSearchIndexById(id))?.requiresReindex).toBe(true);
+    // A path moved between two places a field already reads does not say it
+    const moved = await call('change_field', { indexId: id, field: 'price', path: 'metadata.price' });
+    expect(moved.data.note).not.toContain('due for a rebuild');
+  });
+
   it('says the rebuild is due, with the change kept, when another rebuild is running', async () => {
     const { id } = await makeIndex();
     await call('load_documents', { indexId: id, documents: SAMPLE });
@@ -290,6 +348,20 @@ describe('change_field', () => {
     const out = await call('change_field', { indexId: id, field: 'price', filter: false });
     expect(out.data.reindex).toBe('due');
     expect(out.data.after).toMatchObject({ filter: false });
+  });
+});
+
+describe('an id Azure AI Search cannot hold as a key', () => {
+  it('is refused by load_documents on Azure before anything is sent, and is fine on Elasticsearch', async () => {
+    const docs = [{ sku: 'a/1', title: 'Red' }, { sku: 'ok_2', title: 'Blue' }];
+    const fields = [{ name: 'title', path: 'title', type: 'text' }];
+    engine.current = 'azure-ai-search';
+    const azure = await call('create_index', { name: nextName(), idPath: 'sku', fields });
+    await expect(call('load_documents', { indexId: azure.data.indexId, documents: docs })).rejects.toThrow(/1 of 2 documents have an id with characters Azure AI Search does not allow/);
+    expect(memoryEngines.of('azure-ai-search').indexes.size).toBe(0);
+    engine.current = 'elasticsearch';
+    const es = await call('create_index', { name: nextName(), idPath: 'sku', fields });
+    expect((await call('load_documents', { indexId: es.data.indexId, documents: docs })).data).toMatchObject({ indexed: 2 });
   });
 });
 
@@ -351,7 +423,6 @@ describe('who may do what', () => {
     const before = (await testDb.db.select().from(searchIndex)).length;
     await expect(call('create_index', { name: nextName(), fields: [{ name: 'language', path: 'l', type: 'keyword' }] })).rejects.toThrow(/keeps for itself/);
     await expect(call('create_index', { name: nextName(), fields: [{ name: 'a', path: 'p', type: 'keyword' }, { name: 'a', path: 'q', type: 'keyword' }] })).rejects.toThrow(/more than one field/);
-    await expect(call('create_index', { name: nextName(), idPath: 'p', fields: [{ name: 'a', path: 'p', type: 'keyword' }] })).rejects.toThrow(/id of each document/);
     expect((await testDb.db.select().from(searchIndex)).length).toBe(before);
   });
 });
@@ -366,12 +437,34 @@ describe('the demo tag', () => {
     expect((await demoInfo('search-index', [labelled.data.indexId as string])).get(labelled.data.indexId as string)?.demoName).toBe('Spring launch');
   });
 
-  it('survives a failure while the fields are made: the index stays and is tagged', async () => {
+  it('removes a half-made index (and its tag) when a step after creating it fails, and says so', async () => {
     fieldFailure.on = true;
     const name = nextName();
-    await expect(call('create_index', { name, fields: [{ name: 'a', path: 'a', type: 'keyword' }] })).rejects.toThrow('fields broke');
+    const out = await call('create_index', { name, fields: [{ name: 'a', path: 'a', type: 'keyword' }] });
+    fieldFailure.on = false;
+    expect(out.outcome).toBe('failed');
+    expect(out.data.note).toBe('The index could not be finished and was removed: an unexpected error. Try again.');
+    expect(out.summary).toBe(`Could not finish index "${name}"; it was removed`);
+    expect(await testDb.db.select().from(searchIndex).where(eq(searchIndex.displayName, name))).toEqual([]);
+    expect((await testDb.db.select().from(demoItems)).filter((r) => r.demoName === name)).toEqual([]);
+    // The name is free again, so the retry the answer asks for can work
+    const again = await call('create_index', { name, fields: [{ name: 'a', path: 'a', type: 'keyword' }] });
+    expect(again.outcome).toBeUndefined();
+  });
+
+  it('says the index exists but is incomplete, with its id, when it cannot be removed either, and records it as failed', async () => {
+    fieldFailure.on = true;
+    removal.fails = true;
+    const name = nextName();
+    const out = await call('create_index', { name, fields: [{ name: 'a', path: 'a', type: 'keyword' }] });
+    fieldFailure.on = false;
+    removal.fails = false;
     const [index] = await testDb.db.select().from(searchIndex).where(eq(searchIndex.displayName, name));
     expect(index).toBeDefined();
+    expect(out.outcome).toBe('failed');
+    expect(out.data.note).toContain('exists but is incomplete');
+    expect(out.data.note).toContain(index.id);
+    expect(out.summary).toContain('could not remove it');
     expect((await demoInfo('search-index', [index.id])).has(index.id)).toBe(true);
   });
 });

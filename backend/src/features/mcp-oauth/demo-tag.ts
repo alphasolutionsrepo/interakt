@@ -46,6 +46,11 @@ export async function tagDemo(kind: DemoKind, itemId: string, who: DemoMaker, de
   }
 }
 
+/** Removes the tag of an item that was taken away again. A failure is thrown: the caller says the item is still there. */
+export async function untagDemo(kind: DemoKind, itemId: string): Promise<void> {
+  await db.delete(demoItems).where(and(eq(demoItems.kind, kind), eq(demoItems.itemId, itemId)));
+}
+
 /** The tag of each of these items that has one, by item id */
 export async function demoInfo(kind: DemoKind, itemIds: readonly string[]): Promise<Map<string, DemoInfo>> {
   if (itemIds.length === 0) return new Map();
