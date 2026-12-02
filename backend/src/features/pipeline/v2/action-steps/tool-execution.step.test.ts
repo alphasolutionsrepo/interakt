@@ -38,4 +38,28 @@ describe('ToolExecutionStep — what kind of tool ran', () => {
         expect(result.spanAttributes).toMatchObject({ 'alpha.v2.step.tool_executor': 'http' });
         expect(result.spanAttributes).not.toHaveProperty('alpha.v2.step.tool_operation');
     });
+
+    // Reports would otherwise count a call that never searched as a Search tool call that ran
+    it('records the tool and a failure when the tool throws', async () => {
+        const throwing = { ...deps, executeTool: async () => { throw new Error('index unavailable'); } } as ActionStepDeps;
+        const result = await new ToolExecutionStep().execute(context('data_source', 'lookup'), throwing);
+
+        expect(result.spanAttributes).toMatchObject({
+            'alpha.v2.step.tool_executor': 'data_source',
+            'alpha.v2.step.tool_operation': 'lookup',
+            'alpha.v2.step.tool_success': false,
+            'alpha.v2.step.error': 'index unavailable',
+        });
+    });
+
+    it('records the tool and a failure when there are no parameters to run it with', async () => {
+        const noParams = { ...context('data_source', 'lookup'), validatedParams: null } as ActionStepContext;
+        const result = await new ToolExecutionStep().execute(noParams, deps);
+
+        expect(result.spanAttributes).toMatchObject({
+            'alpha.v2.step.tool_executor': 'data_source',
+            'alpha.v2.step.tool_operation': 'lookup',
+            'alpha.v2.step.tool_success': false,
+        });
+    });
 });

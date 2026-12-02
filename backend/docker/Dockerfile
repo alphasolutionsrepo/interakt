@@ -104,4 +104,11 @@ EXPOSE 3000
 # stops the job queue before exiting. Through `npm run start` the signal stops at npm's shell.
 # NEXT_MANUAL_SIG_HANDLE leaves the signal to that handler instead of Next.js exiting at once.
 ENV NEXT_MANUAL_SIG_HANDLE=true
+# Which build this is, shown on the admin Health page: the build passes the app commit and the
+# build time (--build-arg GIT_SHA=$(git rev-parse HEAD) --build-arg BUILD_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)).
+# Last, so a new commit doesn't invalidate the layers above. Without them the page says "unknown build".
+ARG GIT_SHA=""
+ARG BUILD_TIME=""
+ENV INTERAKT_GIT_SHA=$GIT_SHA \
+    INTERAKT_BUILD_TIME=$BUILD_TIME
 CMD ["node", "node_modules/next/dist/bin/next", "start"]

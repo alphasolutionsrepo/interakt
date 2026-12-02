@@ -57,6 +57,16 @@ describe('checkSystemHealth', () => {
     expect(health.status).toBe('degraded');
   });
 
+  // What the Health page shows: the running build, as a check that makes no network call
+  it('includes the Application check with the running version', async () => {
+    vi.stubEnv('INTERAKT_GIT_SHA', 'b8ac75981234abcd1234abcd1234abcd1234abcd');
+    const health = await checkSystemHealth();
+    const app = health.services.find((s) => s.name === 'Application');
+    expect(app?.message).toMatch(/^Version .* · b8ac759 · /);
+    expect(app?.configOnly).toBe(true);
+    expect(health.status).toBe('healthy');
+  });
+
   it('has no sign-in for AI apps check while that switch is off (the default), or when the switch can\'t be read', async () => {
     expect((await checkSystemHealth()).services.map((s) => s.name)).not.toContain('Sign-in for AI apps');
     switches.aiAppsAdmin = new Error('database down');
