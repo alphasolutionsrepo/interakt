@@ -10,13 +10,15 @@
 import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { registerSetupTool, type McpConnection } from './admin-mcp-tools';
+import { registerReadTool, registerSetupTool, type McpConnection } from './admin-mcp-tools';
 import { demoInfo } from './demo-tag';
 import { INDEX_READ_TOOLS, INDEX_SETUP_TOOLS } from './index-tools';
+import { READ_TOOLS, SETUP_TOOLS } from './setup-tools';
 import { ToolRefusal, type ToolContext } from './tool-types';
 
 import { aiAppActivity } from '@/db/schema/ai-app-activity.schema';
 import { demoItems } from '@/db/schema/demo-items.schema';
+import { searchIndexFields } from '@/db/schema/search-index-fields.schema';
 import { searchIndex } from '@/db/schema/search-index.schema';
 import { user } from '@/db/schema/users.schema';
 import { AccessDeniedError } from '@/features/access/access-policy';
@@ -24,7 +26,7 @@ import { ADMIN_ROLE_ID, ALL_PERMISSIONS, effectivePermissions, VIEWER_DEFAULT_PE
 import type { UserAccess } from '@/features/access/user-access';
 import { uploadDocuments } from '@/features/document-indexing/upload-documents';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
-import { createField, createFieldsFromJson, getFieldsBySearchIndexId } from '@/features/search-index/search-index-fields.service';
+import { createField, createFieldsFromJson, getFieldById, getFieldsBySearchIndexId, updateFieldMappingConfig } from '@/features/search-index/search-index-fields.service';
 import { createSearchIndex, getSearchIndexById } from '@/features/search-index/search-index.service';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import { memoryEngines } from '@/shared/test/memory-search-engine';
@@ -60,6 +62,13 @@ vi.mock('@/features/search-index/search-index.service', async (original) => {
   };
 });
 
+// Removing the demo tag failing on demand, for the test of an index that was removed but kept its tag
+const tagRemoval = vi.hoisted(() => ({ fails: false }));
+vi.mock('./demo-tag', async (original) => {
+  const real = (await original()) as typeof import('./demo-tag');
+  return { ...real, untagDemo: (...args: Parameters<typeof real.untagDemo>) => (tagRemoval.fails ? Promise.reject(new Error('tag broke')) : real.untagDemo(...args)) };
+});
+
 const USER = '00000000-0000-4000-8000-0000000000a1';
 const admin: UserAccess = { userId: USER, roleId: ADMIN_ROLE_ID, roleName: 'Admin', isAdmin: true, permissions: new Set(ALL_PERMISSIONS) };
 const role = (permissions: readonly Permission[]): UserAccess => ({ userId: USER, roleId: 'r1', roleName: 'Role', isAdmin: false, permissions: new Set(effectivePermissions([...permissions])) });
@@ -84,6 +93,7 @@ beforeEach(async () => {
   fieldFailure.type = false;
   fieldFailure.path = false;
   removal.fails = false;
+  tagRemoval.fails = false;
   removal.reindexFails = false;
   memoryEngines.reset();
   clearFeatureSwitchCache();
@@ -264,6 +274,27 @@ describe('change_field', () => {
     const out = await call('change_field', { indexId: id, field: 'metadata_color', path: 'metadata.colour' });
     expect(out.data).toMatchObject({ before: { path: 'metadata.color' }, after: { path: 'metadata.colour' }, reindex: { ran: false } });
     expect(out.data.note).toContain('load_documents');
+  });
+
+  it('refuses a new path for a field whose mapping mode reads no source path, naming the mode, and changes nothing', async () => {
+    const { id } = await makeIndex();
+    const [field] = (await getFieldsBySearchIndexId(id)).filter((f) => f.fieldName === 'price');
+    for (const [mode, label] of [['computed', 'Computed'], ['generated', 'Auto-Generate'], ['none', 'Not Mapped'], ['static', 'Static Value']] as const) {
+      await updateFieldMappingConfig(field.id, { mode, transform: 'none' } as never, USER);
+      const before = await getFieldById(field.id);
+      await expect(call('change_field', { indexId: id, field: 'price', path: 'metadata.price' })).rejects.toThrow(new RegExp(`does not read from a source path: its mapping mode is "${label}"`));
+      // Together with a flag, too: nothing of it is applied either
+      await expect(call('change_field', { indexId: id, field: 'price', path: 'metadata.price', shown: false })).rejects.toBeInstanceOf(ToolRefusal);
+      expect(await getFieldById(field.id)).toEqual(before);
+    }
+  });
+
+  it('still changes the path of a field in the default (with fallback) mode, which reads a source path', async () => {
+    const { id } = await makeIndex();
+    const [field] = (await getFieldsBySearchIndexId(id)).filter((f) => f.fieldName === 'price');
+    await updateFieldMappingConfig(field.id, { mode: 'default', transform: 'none', staticValue: 0 } as never, USER);
+    const out = await call('change_field', { indexId: id, field: 'price', path: 'metadata.price' });
+    expect(out.data).toMatchObject({ after: { path: 'metadata.price' } });
   });
 
   it('leaves the reindex flag as it was after a path change alone (nothing is rebuilt, so nothing is due)', async () => {
@@ -464,6 +495,56 @@ describe('who may do what', () => {
   });
 });
 
+// Every tool the admin endpoint really registers, found from the real lists: a tool added later
+// without a role check or an area check fails here without anyone adding a line for it.
+describe('every registered admin tool checks the role and the area before it does anything', () => {
+  const server = { registerTool: (name: string, _config: unknown, handler: (a: Record<string, unknown>) => Promise<unknown>) => { handlers.set(name, handler); } };
+  const handlers = new Map<string, (a: Record<string, unknown>) => Promise<unknown>>();
+  const connection = (access: UserAccess): McpConnection => ({ access, clientId: 'app-1', grantId: 'g1' });
+  const noPermissions: UserAccess = { userId: USER, roleId: 'r0', roleName: 'Nothing', isAdmin: false, permissions: new Set() };
+  type Answer = { isError?: boolean; content: Array<{ text: string }> };
+  const answerOf = async (kind: 'setup' | 'read', access: UserAccess, t: (typeof SETUP_TOOLS)[number] | (typeof READ_TOOLS)[number], args: Record<string, unknown>) => {
+    handlers.clear();
+    if (kind === 'setup') registerSetupTool(server as never, connection(access), t as never);
+    else registerReadTool(server as never, connection(access), t as never);
+    return (await handlers.get(t.name)!(args)) as Answer;
+  };
+  /** Everything a tool could write: the index and field rows, the demo tags and the documents in the engine */
+  const stored = async () => JSON.stringify([
+    await testDb.db.select().from(searchIndex),
+    await testDb.db.select().from(searchIndexFields),
+    await testDb.db.select().from(demoItems),
+    [...memoryEngines.of('elasticsearch').indexes].map(([name, i]) => [name, [...i.docs.entries()]]),
+  ]);
+
+  const all = [...SETUP_TOOLS.map((t) => ['setup', t] as const), ...READ_TOOLS.map((t) => ['read', t] as const)];
+
+  it('lists the tools it covers, each once', () => {
+    expect(all.length).toBeGreaterThan(0);
+    expect(new Set(all.map(([, t]) => t.name)).size).toBe(all.length);
+  });
+
+  it.each(all.map(([kind, t]) => [t.name, kind, t] as const))('%s is refused to a role with no permissions, and with Managed indexes off, and writes nothing', async (_name, kind, t) => {
+    const { id } = await makeIndex();
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    // One argument set that fits every tool, so the refusal can only come from a check
+    const args = { indexId: id, field: 'price', filter: true, documents: SAMPLE, sample: SAMPLE, name: 'Refused', fields: [{ name: 'a', path: 'a', type: 'keyword' }] };
+    const before = await stored();
+
+    const noRole = await answerOf(kind, noPermissions, t, args);
+    expect(noRole.isError).toBe(true);
+    expect(noRole.content[0].text).toMatch(/^Your role does not allow this/);
+    expect(await stored()).toBe(before);
+
+    await setFeatureSwitches({ 'managed-indexes': false });
+    clearFeatureSwitchCache();
+    const off = await answerOf(kind, admin, t, args);
+    expect(off.isError).toBe(true);
+    expect(off.content[0].text).toContain('Managed indexes are turned off');
+    expect(await stored()).toBe(before);
+  });
+});
+
 describe('the demo tag', () => {
   it('records the person, the app and the connection, once per index', async () => {
     const { id } = await makeIndex();
@@ -487,6 +568,20 @@ describe('the demo tag', () => {
     // The name is free again, so the retry the answer asks for can work
     const again = await call('create_index', { name, fields: [{ name: 'a', path: 'a', type: 'keyword' }] });
     expect(again.outcome).toBeUndefined();
+  });
+
+  it('says the index was removed when only the demo tag could not be removed', async () => {
+    fieldFailure.on = true;
+    tagRemoval.fails = true;
+    const name = nextName();
+    const out = await call('create_index', { name, fields: [{ name: 'a', path: 'a', type: 'keyword' }] });
+    fieldFailure.on = false;
+    tagRemoval.fails = false;
+    expect(await testDb.db.select().from(searchIndex).where(eq(searchIndex.displayName, name))).toEqual([]);
+    expect(out.outcome).toBe('failed');
+    expect(out.data.note).toContain('could not be finished and was removed');
+    expect(out.data.note).not.toContain('exists but is incomplete');
+    expect(out.summary).toBe(`Could not finish index "${name}"; it was removed`);
   });
 
   it('says the index exists but is incomplete, with its id, when it cannot be removed either, and records it as failed', async () => {

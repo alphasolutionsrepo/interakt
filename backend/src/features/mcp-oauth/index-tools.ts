@@ -50,6 +50,7 @@ import { createSearchIndex, deleteSearchIndex, getIndexStats, getSearchIndexById
 import type { SearchIndexComplete } from '@/features/search-index/search-index.types';
 import { createSearchIndexSchema } from '@/features/search-index/search-index.validation';
 import { FIELD_TYPES, isFullTextSearchableFieldType } from '@/shared/constants/field-types';
+import { MAPPING_MODE_INFO, getFieldMappingConfig, type MappingMode } from '@/shared/constants/search-index.constants';
 import { AppError, ConflictError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
 import { generateSlugFromName } from '@/shared/utils/slug';
@@ -239,7 +240,6 @@ async function undoIndex(created: SearchIndexComplete, userId: string, error: un
   const target = { type: 'search-index' as const, id: created.id, name: created.displayName };
   try {
     await deleteSearchIndex(created.id, userId);
-    await untagDemo('search-index', created.id);
   } catch (removeError) {
     logger.error('Removing a half-made AI app index failed', removeError instanceof Error ? removeError : new Error(String(removeError)), { indexId: created.id, userId });
     return {
@@ -248,6 +248,12 @@ async function undoIndex(created: SearchIndexComplete, userId: string, error: un
       target,
       outcome: 'failed',
     };
+  }
+  // The index is gone; a demo tag left behind for it is only a stale row, so it is logged and the answer stays "removed"
+  try {
+    await untagDemo('search-index', created.id);
+  } catch (tagError) {
+    logger.error('Removing the demo tag of a removed AI app index failed', tagError instanceof Error ? tagError : new Error(String(tagError)), { indexId: created.id, userId });
   }
   return {
     data: { note: `The index could not be finished and was removed: ${reason}. Try again.` },
@@ -438,6 +444,12 @@ const changeFieldTool = setupTool({
       throw new ToolRefusal(`Another field already reads "${path}". Change or leave that one first.`);
     }
 
+    // Only a field read from a source path has a path to change (the admin mappings page switches the mode first, which is not done here)
+    const mode = getFieldMappingConfig(field.transformConfig).mode;
+    if (path !== undefined && !MODES_WITH_PATH.includes(mode)) {
+      throw new ToolRefusal(`"${fieldName}" does not read from a source path: its mapping mode is "${MAPPING_MODE_INFO[mode].label}". Its path cannot be changed here; an admin can change its mapping on the index's mappings page.`);
+    }
+
     const before = fieldState(field);
     const typeChanges = type !== undefined && type !== field.fieldType;
     const pathChanges = path !== undefined && path !== (field.sourceFieldPath ?? field.sourceFieldName);
@@ -554,6 +566,9 @@ const makeUploadLinkTool = setupTool({
 
 /** Said when searchable was asked for on a type the engine cannot search by words */
 const searchNotPossible = (fieldName: string, type: string) => `"${fieldName}" was not made searchable: ${type} fields cannot be searched by words.`;
+
+/** Mapping modes that read a value from a source path */
+const MODES_WITH_PATH: readonly MappingMode[] = ['source', 'default'];
 
 const fieldState = (f: SearchIndexField) => ({ type: f.fieldType, searchable: f.isSearchable, filter: f.isFacetable, shown: f.includeInResponse, path: f.sourceFieldPath ?? f.sourceFieldName });
 
