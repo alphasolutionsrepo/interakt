@@ -13,7 +13,7 @@ describe('the secrets list', () => {
   it('marks a key that Demo builders may use, with what that means, and no other', () => {
     const html = render(secret('shared_key', true), secret('private_key', false));
     expect(html.match(/Demo use/g)).toHaveLength(1);
-    expect(html).toContain('People with the Demo builder role can attach this key to a data source with any address they enter. They never see the key in Interakt, so mark only keys meant for demos.');
+    expect(html).toContain('People with the Demo builder role can attach this key to a data source with any address they enter. They never see the key in Interakt, so mark only keys meant for demos. Turning this off later does not stop data sources already using the key; you will be shown which they are.');
     expect(html.indexOf('shared_key')).toBeLessThan(html.indexOf('Demo use'));
     expect(html.indexOf('Demo use')).toBeLessThan(html.indexOf('private_key'));
   });

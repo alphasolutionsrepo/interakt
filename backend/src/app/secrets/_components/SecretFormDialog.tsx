@@ -170,7 +170,7 @@ export function SecretFormDialog({
             <div className="space-y-0.5">
               <Label htmlFor="secret-demo-use">Demo builders may use this</Label>
               <p className="text-xs text-muted-foreground">
-                People with the Demo builder role can attach this key to a data source with any address they enter. They never see the key in Interakt, so mark only keys meant for demos.
+                People with the Demo builder role can attach this key to a data source with any address they enter. They never see the key in Interakt, so mark only keys meant for demos. Turning this off later does not stop data sources already using the key; you will be shown which they are.
               </p>
             </div>
             <Switch id="secret-demo-use" checked={usableForDemos} onCheckedChange={setUsableForDemos} />

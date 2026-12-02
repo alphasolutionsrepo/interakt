@@ -12,6 +12,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { buildOverview, OVERVIEW_LIMIT } from './admin-overview';
 
 import { dataSources } from '@/db/schema/data-sources.schema';
+import { demoItems } from '@/db/schema/demo-items.schema';
 import { searchExperiences } from '@/db/schema/search-experience.schema';
 import { searchIndex } from '@/db/schema/search-index.schema';
 import { user } from '@/db/schema/users.schema';
@@ -41,8 +42,10 @@ afterEach(async () => {
   await setFeatureSwitches({ search: true, chat: true, 'managed-indexes': true });
 });
 
+const ME = '00000000-0000-4000-8000-0000000000e1';
+const THEM = '00000000-0000-4000-8000-0000000000e2';
 const access = (permissions: readonly Permission[], isAdmin = false): UserAccess => ({
-  userId: 'u1', roleId: isAdmin ? ADMIN_ROLE_ID : 'r1', roleName: isAdmin ? 'Admin' : 'Role', isAdmin, permissions: new Set(effectivePermissions([...permissions])),
+  userId: ME, roleId: isAdmin ? ADMIN_ROLE_ID : 'r1', roleName: isAdmin ? 'Admin' : 'Role', isAdmin, permissions: new Set(effectivePermissions([...permissions])),
 });
 const names = (kind: unknown) => (kind as { items: Array<{ name: string }> }).items.map((i) => i.name);
 
@@ -54,7 +57,7 @@ describe('the overview tool', () => {
     expect(names(out.dataSources)).toEqual(['Catalog']);
     expect(out.chatExperiences).toMatchObject({ total: 0, items: [] });
     expect(out.searchIndexes).toMatchObject({ total: 1 });
-    expect(out.you).toEqual({ userId: 'u1', role: 'Admin' });
+    expect(out.you).toEqual({ userId: ME, role: 'Admin' });
   });
 
   it('shows a Viewer what a Viewer may see', async () => {
@@ -114,5 +117,23 @@ describe('the overview tool', () => {
     expect(sources.items).toHaveLength(OVERVIEW_LIMIT);
     expect(sources.total).toBe(OVERVIEW_LIMIT + 7 + 1); // and the one every test here starts with
     await testDb.db.delete(dataSources).where(like(dataSources.slug, 'bulk-%'));
+  });
+
+  describe('the demos', () => {
+    const tag = (demoName: string, userId: string, kind = 'search-index', itemId = crypto.randomUUID()) => ({ kind, itemId, demoName, userId, clientId: 'app-1', grantId: 'g1', appName: 'Claude' });
+    afterEach(async () => { await testDb.db.delete(demoItems); });
+
+    it('shows the person their own demos with counts per kind, and never anyone else\'s, whatever the role', async () => {
+      await testDb.db.insert(demoItems).values([tag('Pitch', ME), tag('Pitch', ME, 'data-source'), tag('Pitch', ME, 'search-experience'), tag('Their demo', THEM)]);
+      for (const out of [await buildOverview(access([])), await buildOverview(access(ALL_PERMISSIONS, true))]) {
+        expect(out.demos).toEqual([{ name: 'Pitch', items: { 'search-index': 1, 'data-source': 1, 'search-experience': 1 }, first: expect.any(String), app: 'Claude' }]);
+      }
+    });
+
+    it('is an empty list for a person with no demos, and shows at most 20', async () => {
+      expect((await buildOverview(access([]))).demos).toEqual([]);
+      await testDb.db.insert(demoItems).values(Array.from({ length: 25 }, (_, i) => tag(`Demo ${i}`, ME)));
+      expect(((await buildOverview(access([]))).demos as unknown[])).toHaveLength(20);
+    });
   });
 });

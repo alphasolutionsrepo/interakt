@@ -4,7 +4,7 @@ import { createLogger } from '@/shared/logger/logger';
 import * as repository from './secrets.repository';
 import type { SecretReference } from './secrets.repository';
 import { encrypt, decrypt } from './secrets.encryption';
-import type { CreateSecretDTO, UpdateSecretDTO, SecretMetadataResponse } from './secrets.types';
+import type { CreateSecretDTO, UpdateSecretDTO, SecretMetadataResponse, UpdateSecretResponse } from './secrets.types';
 import type { DbExecutor } from '@/shared/db/executor';
 
 const logger = createLogger('secrets-service');
@@ -87,7 +87,7 @@ export async function listSecrets(search?: string): Promise<SecretMetadataRespon
   return rows.map(toMetadataResponse);
 }
 
-export async function updateSecret(id: string, input: UpdateSecretDTO, userId?: string): Promise<SecretMetadataResponse | null> {
+export async function updateSecret(id: string, input: UpdateSecretDTO, userId?: string): Promise<UpdateSecretResponse | null> {
   const existing = await repository.getSecretById(id);
   if (!existing) return null;
 
@@ -109,6 +109,12 @@ export async function updateSecret(id: string, input: UpdateSecretDTO, userId?: 
   if (!updated) return null;
 
   logger.info('Updated secret', { secretId: id, name: existing.name, userId });
+
+  // Turning demo use off does not stop a data source that already uses the key: say which they are, so an Admin can decide
+  if (input.usableForDemos === false && existing.usableForDemos) {
+    const using = (await repository.findSecretReferences(existing.name)).filter((r) => r.type === 'data_source');
+    return { ...toMetadataResponse(updated), dataSourcesStillUsing: using.map((r) => ({ id: r.id, name: r.name })) };
+  }
 
   return toMetadataResponse(updated);
 }

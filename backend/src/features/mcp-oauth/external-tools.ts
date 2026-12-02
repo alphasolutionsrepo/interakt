@@ -25,11 +25,13 @@ import { setupTool, ToolRefusal, type SetupTool, type SetupToolResult } from './
 
 import { assertMayUseSecretsAs } from '@/features/access/secret-references';
 import { can, type UserAccess } from '@/features/access/user-access';
+import { applyAddressPolicy } from '@/features/data-source/address-policy';
 import { createDataSource, deleteDataSource, getDataSourceById, getDataSourceBySlug, performHealthCheck, type HealthCheckResult } from '@/features/data-source/data-source.service';
 import { createDataSourceSchema } from '@/features/data-source/data-source.validation';
 import { searchExternalSource } from '@/features/data-source/external-search/external-search.service';
 import { ExternalSearchError } from '@/features/data-source/external-search/external-search.types';
 import { secretDemoUse } from '@/features/secrets/secrets.service';
+import { addressRefusal } from '@/shared/http/address-class';
 import { createLogger } from '@/shared/logger/logger';
 import { generateSlugFromName } from '@/shared/utils/slug';
 import { z } from '@/shared/validation/zod';
@@ -39,12 +41,14 @@ const logger = createLogger('admin-mcp-external-tools');
 const MAX_FIELDS = 100;
 const MAX_MESSAGE = 300;
 const cut = (text: string, max = MAX_MESSAGE) => (text.length > max ? `${text.slice(0, max)}…` : text);
+/** What the connection check said, without anything the engine's answer said: from "HTTP <status>:" on, a message holds the engine's own words (a body, a reason), so only the status is kept */
+const statusOnly = (message: string) => cut(message.replace(/(HTTP \d{3}\)?):[\s\S]*$/, '$1'));
 
 const PROVIDER_LABELS = { elasticsearch: 'Elasticsearch', azure_ai_search: 'Azure AI Search', sitecore_search: 'Sitecore Search' } as const;
 
 const connectSchema = z.object({
   name: z.string().min(2).max(100).describe('The data source name, such as "Store catalog". Must not be used by another data source'),
-  demo: z.string().min(1).max(200).optional().describe('A label for the demo this data source belongs to. Default: the name'),
+  demo: z.string().min(1).max(200).optional().describe('A label for the demo this data source belongs to. Default: the name. Use the same demo label on every item of one demo, so clean_up_demo removes them together'),
   provider: z.enum(['elasticsearch', 'azure_ai_search', 'sitecore_search']).describe('The engine the index lives on'),
   url: z.string().url().max(2000).describe('The address of the engine, without a user name or password in it. Sitecore Search: the discover address (https://discover.sitecorecloud.io/discover/v2/<domain id>)'),
   indexName: z.string().min(1).max(255).describe('The index name. Sitecore Search: the widget id (rfk_id)'),
@@ -66,7 +70,7 @@ function unusableKeyRefusal(secretName: string): string {
 async function checkKey(access: UserAccess, input: ConnectInput): Promise<void> {
   if (input.authType === 'none') return;
   if (!input.secretName) throw new ToolRefusal('Say which stored key to use (secretName), or set authType to "none" for an engine that needs no key.');
-  const config = { connection: { credentials: { secretRef: input.secretName } } };
+  const config = { type: 'search_index_external', connection: { credentials: { secretRef: input.secretName } } };
   if (can(access, 'secrets:manage')) {
     if (!(await secretDemoUse(input.secretName)).exists) throw new ToolRefusal(`Save the key at ${publicBaseUrl()}/secrets under the name "${input.secretName}", then tell me when it's saved.`);
   } else if (can(access, 'secrets:use')) {
@@ -120,9 +124,13 @@ const connectExternalIndexTool = setupTool({
     if (!slug) throw new ToolRefusal('That name has no letters or digits to make a data source name from. Choose another name.');
     await checkKey(access, input);
     const data = dataSourceFrom(input, slug);
+    // Link-local addresses are refused to everyone; private ones to a role that does not manage secrets
+    const addressProblem = await addressRefusal(input.url, can(access, 'secrets:manage'));
+    if (addressProblem) throw new ToolRefusal(addressProblem);
     if (await getDataSourceBySlug(slug)) throw new ToolRefusal(`A data source with the name "${input.name}" already exists. Choose another name.`);
 
-    const created = await createDataSource(data, access.userId);
+    // The server limits where the source may connect, by who saves it (applied again at every request)
+    const created = await createDataSource({ ...data, config: applyAddressPolicy(data.config, access) } as typeof data, access.userId);
     // Tagged before the check, so a failure after this still leaves it found by the clean-up
     const tagged = await tagDemo('data-source', created.id, { userId: access.userId, clientId, grantId }, input.demo ?? input.name);
     let verdict: Verdict;
@@ -148,21 +156,22 @@ async function checkConnection(id: string, input: ConnectInput): Promise<Verdict
   const health = await performHealthCheck(id);
   // Sitecore's check is itself a search with the key: a refusal there is a refusal
   if (health.keyRefusedStatus && input.provider === 'sitecore_search') return { failure: refused(health.keyRefusedStatus) };
-  if (health.status === 'error') return { failure: `The connection did not work and nothing was kept: ${cut(health.message)}` };
+  if (health.status === 'error') return { failure: `The connection did not work and nothing was kept: ${statusOnly(health.message)}` };
   let note: string | undefined;
   if (input.provider !== 'sitecore_search') {
     // A key may be allowed to search but not to read an index's fields or statistics (a query key), so a refusal
     // there counts only when a minimal search with the same key is refused too; the same search tells a missing index
     try {
       await searchExternalSource(id, { query: '', offset: 0, limit: 1 });
-      if (health.keyRefusedStatus) note = KEY_CANNOT_READ_FIELDS;
+      if (health.keyRefusedStatus && !health.schema?.fields?.length) note = KEY_CANNOT_READ_FIELDS;
     } catch (error) {
       if (error instanceof ExternalSearchError && (error.status === 401 || error.status === 403)) return { failure: refused(error.status) };
       if (error instanceof ExternalSearchError && error.status === 404) return { failure: `No index named "${input.indexName}" was found at that address.` };
-      if (health.keyRefusedStatus) note = KEY_CANNOT_READ_FIELDS;
+      // Any other failure of the search: kept and reported by the check; the log has the status only, never the key or what the engine said
+      logger.warn('The test search of an AI app data source failed', { dataSourceId: id, provider: input.provider, status: error instanceof ExternalSearchError ? error.status : undefined });
     }
   }
-  if (!note && health.status !== 'healthy') note = `Saved, but the check did not come back healthy (${health.status}): ${cut(health.message)}`;
+  if (!note && health.status !== 'healthy') note = `Saved, but the check did not come back healthy (${health.status}): ${statusOnly(health.message)}`;
   return { health, note };
 }
 
@@ -177,7 +186,7 @@ async function describeConnection(id: string, input: ConnectInput, health: Healt
       name: input.name,
       provider: input.provider,
       status: health.status,
-      message: cut(health.message),
+      message: statusOnly(health.message),
       documentCount: health.documentCount ?? saved?.documentCount ?? null,
       fields,
       demo: tagged,

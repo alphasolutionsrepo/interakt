@@ -46,6 +46,8 @@ import { user } from '@/db/schema/users.schema';
 import { forPickers } from '@/features/access/picker-reads';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 
+// Names resolve to a public address, so only addresses written as such are classified (no network in tests)
+vi.mock('node:dns/promises', () => ({ lookup: async (host: string) => [{ address: host === 'localhost' ? '127.0.0.1' : '93.184.216.34', family: 4 }] }));
 let testDb: AppTestDb;
 let session: { user: { id: string } } | null = null;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; } }));
@@ -487,6 +489,60 @@ describe('a role with secrets:use', () => {
     expect((await call(dataSourceRoute.PUT, 'PUT', `/api/data-sources/${adminMade.id}`, { name: 'Moved' }, { id: adminMade.id })).status).toBe(403);
   });
 
+  it('has the server limit the source to public addresses when it uses a key and is saved without secrets:manage; a role that manages secrets saves it without, and a client cannot send the setting', async () => {
+    const policyOf = async (id: string) => ((await testDb.db.select().from(dataSources).where(eq(dataSources.id, id)))[0].config as { addressPolicy?: string }).addressPolicy;
+    const idOf = (res: { body: Record<string, unknown> | null }) => (res.body?.data as { id: string }).id;
+    as(builder);
+    const made = idOf(await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', sourceWith(`pol-builder-${n}`, 'demo_key')));
+    expect(await policyOf(made)).toBe('public-only');
+    // An edit by the same role can't lift it, whatever it sends
+    const sent = { ...sourceWith('x', 'demo_key').config, addressPolicy: undefined };
+    expect((await call(dataSourceRoute.PUT, 'PUT', `/api/data-sources/${made}`, { config: sent }, { id: made })).status).toBe(200);
+    expect(await policyOf(made)).toBe('public-only');
+
+    // A role that manages secrets: none, even when the client asks for one, and its save clears an earlier one
+    as(await makeUser(await makeRole(`Keepers policy ${n}`, ['secrets:manage', 'data-sources:edit'])));
+    const asked = { ...sourceWith(`pol-manager-${n}`, 'demo_key'), config: { ...sourceWith('x', 'demo_key').config, addressPolicy: 'public-only' } };
+    expect(await policyOf(idOf(await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', asked)))).toBeUndefined();
+    expect((await call(dataSourceRoute.PUT, 'PUT', `/api/data-sources/${made}`, { config: sourceWith('x', 'demo_key').config }, { id: made })).status).toBe(200);
+    expect(await policyOf(made)).toBeUndefined();
+
+    // A keyless source saved by a role that does not manage secrets has none, as before
+    as(editor);
+    const keyless = { name: 'Local', slug: `pol-keyless-${n}`, type: 'search_index_external', config: { provider: 'elasticsearch', connection: { url: 'http://127.0.0.1:9200', authType: 'none', indexName: 'p' }, searchDefaults: { searchType: 'lexical' }, healthCheck: { enabled: false } } };
+    expect(await policyOf(idOf(await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', keyless)))).toBeUndefined();
+  });
+
+  it('is refused a marked key in a data source that is not an external index', async () => {
+    const [other] = await testDb.db.insert(dataSources).values({ name: 'Other kind', slug: `other-kind-${n}`, type: 'file_store', config: { secretRef: 'demo_key' } as never }).returning();
+    as(builder);
+    const res = await call(dataSourceRoute.PUT, 'PUT', `/api/data-sources/${other.id}`, { name: 'Renamed' }, { id: other.id });
+    expect(res.status, JSON.stringify(res.body)).toBe(403);
+  });
+
+  it('is refused a data source at an address inside a private network or a cloud service address, a role that manages secrets only the latter', async () => {
+    const at = (slug: string, url: string) => {
+      const body = sourceWith(slug, 'demo_key');
+      (body.config.connection as { url: string }).url = url;
+      return body;
+    };
+    as(builder);
+    for (const url of ['http://127.0.0.1:9200', 'http://localhost:9200', 'http://10.0.0.5', 'http://169.254.169.254']) {
+      const res = await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', at(`private-${n}`, url));
+      expect(res.status, url).toBe(403);
+    }
+    const created = await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', at(`public-${n}`, 'https://es.example.test'));
+    const id = (created.body?.data as { id: string }).id;
+    // Moving an existing source to a private address is refused too
+    expect((await call(dataSourceRoute.PUT, 'PUT', `/api/data-sources/${id}`, { config: at('x', 'http://192.168.0.9').config }, { id })).status).toBe(403);
+    // A keyless source is as before
+    const keyless = { name: 'Local', slug: `keyless-${n}`, type: 'search_index_external', config: { provider: 'elasticsearch', connection: { url: 'http://127.0.0.1:9200', authType: 'none', indexName: 'p' }, searchDefaults: { searchType: 'lexical' }, healthCheck: { enabled: false } } };
+    expect((await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', keyless)).status).toBe(201);
+    as(await makeUser(await makeRole(`Keepers private ${n}`, ['secrets:manage', 'data-sources:edit'])));
+    expect((await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', at(`private-ok-${n}`, 'http://127.0.0.1:9200'))).status).toBe(201);
+    expect((await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', at(`meta-${n}`, 'http://169.254.169.254'))).status).toBe(201);
+  });
+
   it('is still refused a marked key in a tool, an MCP connection and an AI provider key', async () => {
     as(builder);
     const tool = { name: `t-${n}`, slug: `t-${n}`, aiDescription: 'Looks things up over HTTP', executorType: 'http', executorConfig: { baseUrl: 'https://api.example.test/x', method: 'GET', responseMapping: { resultsPath: '$.r' }, authentication: { type: 'header', key: 'X-Key', valueRef: 'demo_key' } } };
@@ -516,8 +572,12 @@ describe('a role with secrets:use', () => {
     expect(JSON.stringify(marked.body)).not.toContain('encrypted');
     const list = await call(secretsRoute.GET, 'GET', '/api/secrets');
     expect((list.body?.data as Array<{ name: string; usableForDemos: boolean }>).find((x) => x.name === 'private_key')?.usableForDemos).toBe(true);
-    // Unmarked again, so the cases above hold in any order
-    expect((await call(secretRoute.PUT, 'PUT', `/api/secrets/${row.id}`, { usableForDemos: false }, { id: row.id })).status).toBe(200);
+    // Unmarked again, so the cases above hold in any order; a data source already using the key is named, not stopped
+    await testDb.db.insert(dataSources).values({ name: 'Uses private key', slug: `uses-private-${n}`, type: 'search_index_external', config: sourceWith('x', 'private_key').config as never });
+    const off = await call(secretRoute.PUT, 'PUT', `/api/secrets/${row.id}`, { usableForDemos: false }, { id: row.id });
+    expect(off.status).toBe(200);
+    expect(off.body?.data).toMatchObject({ usableForDemos: false });
+    expect((off.body?.data as { dataSourcesStillUsing: Array<{ name: string }> }).dataSourcesStillUsing.map((d) => d.name)).toContain('Uses private key');
   });
 
   it('gives the Demo builder role only to someone who holds everything it grants', async () => {

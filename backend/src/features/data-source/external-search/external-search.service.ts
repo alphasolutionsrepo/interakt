@@ -25,6 +25,7 @@ import type {
   ExternalSearchRequest,
   ExternalSearchResult,
 } from './external-search.types';
+import { withAddressPolicy } from '@/shared/http/same-server-fetch';
 import { elasticsearchConnector, azureAISearchConnector } from './connectors/search-engine.connectors';
 import { sitecoreSearchConnector } from './connectors/sitecore-search.connector';
 
@@ -32,10 +33,20 @@ import { sitecoreSearchConnector } from './connectors/sitecore-search.connector'
 // CONNECTORS
 // ============================================================================
 
+/** The connector, with every call it makes held to the connection's address policy (see shared/http/guarded-agent.ts) */
+function withPolicy(connector: ExternalSearchConnector): ExternalSearchConnector {
+  const { getDocument } = connector;
+  return {
+    ...connector,
+    search: (connection, request, fields) => withAddressPolicy(connection.addressPolicy, () => connector.search(connection, request, fields)),
+    ...(getDocument && { getDocument: (connection, id) => withAddressPolicy(connection.addressPolicy, () => getDocument.call(connector, connection, id)) }),
+  };
+}
+
 const CONNECTORS: Record<string, ExternalSearchConnector> = {
-  [elasticsearchConnector.provider]: elasticsearchConnector,
-  [azureAISearchConnector.provider]: azureAISearchConnector,
-  [sitecoreSearchConnector.provider]: sitecoreSearchConnector,
+  [elasticsearchConnector.provider]: withPolicy(elasticsearchConnector),
+  [azureAISearchConnector.provider]: withPolicy(azureAISearchConnector),
+  [sitecoreSearchConnector.provider]: withPolicy(sitecoreSearchConnector),
 };
 
 export { resolveExternalConnection };
