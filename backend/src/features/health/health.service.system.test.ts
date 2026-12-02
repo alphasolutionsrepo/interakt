@@ -47,4 +47,14 @@ describe('checkSystemHealth', () => {
     expect(health.services.find((s) => s.name === 'Client addresses')?.status).toBe('degraded');
     expect(health.status).toBe('degraded');
   });
+
+  // What the Health page shows: the running build, as a check that makes no network call
+  it('includes the Application check with the running version', async () => {
+    vi.stubEnv('INTERAKT_GIT_SHA', 'b8ac75981234abcd1234abcd1234abcd1234abcd');
+    const health = await checkSystemHealth();
+    const app = health.services.find((s) => s.name === 'Application');
+    expect(app?.message).toMatch(/^Version .* · b8ac759 · /);
+    expect(app?.configOnly).toBe(true);
+    expect(health.status).toBe('healthy');
+  });
 });

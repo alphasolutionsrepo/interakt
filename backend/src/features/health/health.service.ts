@@ -18,6 +18,7 @@ import { getDefaultSearchEngineProvider } from '@/features/search/providers';
 import { clientAddressSetup, SHARED_LIMIT_FACTOR, type ClientAddressSetup } from '@/shared/api/client-ip';
 import { fetchOnSameServer, RedirectedElsewhereError } from '@/shared/http/same-server-fetch';
 import { createLogger } from '@/shared/logger/logger';
+import { describeBuild, getBuildInfo } from '@/shared/setup/build-info';
 
 const logger = createLogger('health-service');
 
@@ -491,12 +492,19 @@ export async function checkSystemUptime(): Promise<ServiceHealth> {
     if (hours > 0) message += `${hours}h `;
     message += `${minutes}m`;
 
+    const build = getBuildInfo();
     return {
       name: 'Application',
       status: 'healthy',
       responseTime,
-      message: `Uptime: ${message.trim()}`,
+      // Makes no network call, so it stays out of the average response time
+      configOnly: true,
+      // Which build is running comes first: it's what people look for after a deploy
+      message: `Version ${describeBuild(build)} · uptime ${message.trim()}`,
       details: {
+        version: build.version,
+        commit: build.commit ?? 'unknown',
+        built: build.builtAt ?? 'unknown',
         uptimeSeconds: Math.round(uptimeSeconds),
         nodeVersion: process.version,
         platform: process.platform,
@@ -508,10 +516,12 @@ export async function checkSystemUptime(): Promise<ServiceHealth> {
     const responseTime = Date.now() - startTime;
     logger.error('System uptime check failed', error as Error);
 
+    // Not being able to describe the build doesn't make the system unhealthy
     return {
       name: 'Application',
-      status: 'unhealthy',
+      status: 'degraded',
       responseTime,
+      configOnly: true,
       message: error instanceof Error ? error.message : 'Check failed',
       lastChecked: new Date(),
     };
@@ -585,21 +595,23 @@ export async function checkSystemHealth(): Promise<SystemHealth> {
 
   try {
     // Run all health checks in parallel
-    // External dependencies (Database, Elasticsearch, AI Providers) and the client-address setup
-    // Exclude Memory and Uptime as they are not meaningful in serverless environments
+    // External dependencies (Database, Elasticsearch, AI Providers), the client-address setup and
+    // the running build (Application). Memory is left out: not meaningful in serverless environments
     const [
       dbHealth,
       esHealth,
       aiHealth,
       clientAddresses,
+      application,
     ] = await Promise.all([
       checkDatabaseHealth(),
       checkElasticsearchHealth(),
       checkAIProvidersHealth(),
       checkClientAddressHealth(),
+      checkSystemUptime(),
     ]);
 
-    const services = [dbHealth, esHealth, aiHealth, clientAddresses];
+    const services = [dbHealth, esHealth, aiHealth, clientAddresses, application];
 
     // Determine overall status
     const hasUnhealthy = services.some(s => s.status === 'unhealthy');
