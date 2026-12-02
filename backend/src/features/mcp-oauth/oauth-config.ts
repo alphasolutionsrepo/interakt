@@ -152,6 +152,9 @@ export const PAIRING = { codeMinutes: 10, maxWrongCodes: 5, attemptsPerMinute: 1
 /** How long a one-time upload link works (upload-link.ts) */
 export const UPLOAD_LINK = { minutes: 30 } as const;
 
+/** The error code of an upload that failed after its link was used up: the page then says to ask the AI app for a new link */
+export const UPLOAD_NOT_FINISHED = 'UPLOAD_NOT_FINISHED';
+
 /** How long the change record of AI apps is kept (removed by the hourly cleanup) */
 export const ACTIVITY_KEPT_DAYS = 365;
 

@@ -74,4 +74,33 @@ describe('the upload link page', () => {
     expect(html).toContain('Document 3: bad price');
     expect(html).toContain('This link has been used');
   });
+
+  it('shows a failure card, not a success one, when nothing was added, and says the link is used', () => {
+    state.link = ready;
+    state.upload = { ...idle, isSuccess: true, data: { indexName: 'Shop', total: 2, indexed: 0, failed: 2, outcome: { status: 'failed' }, errors: [{ documentIndex: -1, error: 'The search service is down' }] } };
+    const html = render();
+    expect(html).toContain('Nothing was added');
+    expect(html).toContain('ask the AI app for a new upload link');
+    expect(html).toContain('The search service is down');
+    expect(html).toContain('text-destructive');
+    expect(html).not.toContain('They are in');
+    expect(html).not.toContain('You can close this tab');
+  });
+
+  it('says the upload did not finish, with no choose-again and no retry, when the used link failed as a whole', () => {
+    state.link = ready;
+    state.upload = { ...idle, isError: true, error: new ApiError('The upload did not finish. Ask the AI app for a new upload link.', 500, { code: 'UPLOAD_NOT_FINISHED' }) };
+    const html = render();
+    expect(html).toContain('The upload did not finish');
+    expect(html).toContain('Ask the AI app for a new upload link');
+    expect(html).not.toContain('choose the file again');
+    expect(html).not.toContain('Drop a file');
+    expect(html).not.toContain('Try again');
+  });
+
+  it('still offers to choose the file again for a server failure that did not use the link', () => {
+    state.link = ready;
+    state.upload = { ...idle, isError: true, error: new ApiError('Something went wrong.', 500, { code: 'INTERNAL_ERROR' }) };
+    expect(render()).toContain('choose the file again');
+  });
 });

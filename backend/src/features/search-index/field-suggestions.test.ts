@@ -37,6 +37,15 @@ describe('safeFieldName', () => {
     expect(safeFieldName('createdAt')).toBe('created_at');
     expect(safeFieldName('price', new Set(['price', 'price_2']))).toBe('price_3');
   });
+
+  it('never takes the vector field name or "id" (the Azure key), however the path is written', () => {
+    for (const path of ['content_embedding', 'contentEmbedding', 'Content Embedding', 'content.embedding']) {
+      expect(safeFieldName(path)).not.toBe('content_embedding');
+    }
+    expect(safeFieldName('contentEmbedding')).toBe('content_embedding_2');
+    expect(safeFieldName('id')).toBe('id_2');
+    expect(safeFieldName('ID')).toBe('id_2');
+  });
 });
 
 describe('walkSample', () => {
@@ -90,6 +99,33 @@ describe('suggestFields', () => {
   it('makes a field text when one value is long, and offers no id when none is unique', () => {
     expect(suggestFields([{ d: 'short' }, { d: 'x'.repeat(200) }]).fields[0].type).toBe('text');
     expect(suggestFields([{ id: 1 }, { id: 1 }]).idPath).toBeUndefined();
+  });
+});
+
+describe('the id path suggestion', () => {
+  const unique = (n: number, key: string) => Array.from({ length: n }, (_, i) => ({ [key]: `v${i}`, title: `T${i % 3}` }));
+
+  it('needs a conventional name, a value in every document and no repeats, and says what it is based on', () => {
+    const found = suggestFields(unique(3, 'id'));
+    expect(found.idPath).toBe('id');
+    expect(found.idReason).toContain('all 3 sample documents');
+    expect(found.idReason).toContain('replaces');
+    expect(suggestFields([{ id: 1 }, { id: 1 }]).idPath).toBeUndefined();
+    expect(suggestFields([{ id: 1 }, { id: '' }]).idPath).toBeUndefined();
+    expect(suggestFields([{ id: 1 }, { title: 'x' }]).idPath).toBeUndefined();
+  });
+
+  it('is never a field that merely has different values in a small sample', () => {
+    expect(suggestFields(unique(3, 'title2')).idPath).toBeUndefined();
+    expect(suggestFields(unique(30, 'name')).idPath).toBeUndefined();
+  });
+
+  it('does not suggest from one document, and trusts key and slug only from a sample of 20 or more', () => {
+    expect(suggestFields([{ id: 'a', sku: 's' }]).idPath).toBeUndefined();
+    expect(suggestFields(unique(3, 'slug')).idPath).toBeUndefined();
+    expect(suggestFields(unique(19, 'key')).idPath).toBeUndefined();
+    expect(suggestFields(unique(20, 'key')).idPath).toBe('key');
+    expect(suggestFields(unique(20, 'slug')).idPath).toBe('slug');
   });
 });
 

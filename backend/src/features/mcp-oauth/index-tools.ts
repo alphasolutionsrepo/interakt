@@ -93,13 +93,13 @@ const suggestFieldsTool = readTool({
     return {
       data: {
         fields,
-        ...(suggestions.idPath && { idPath: suggestions.idPath }),
+        ...(suggestions.idPath && { idPath: suggestions.idPath, idReason: suggestions.idReason }),
         skipped: suggestions.skipped,
         note: [
           'Nothing was saved.',
           suggestions.fields.length > MAX_FIELDS ? `Only the first ${MAX_FIELDS} fields are shown, the most an index made here can have.` : '',
           'Each "path" is where the value is read from in your documents (a dot goes into an object, "metadata.sku"); each "name" is the safe field name in the index.',
-          suggestions.idPath ? `"${suggestions.idPath}" looks like each document's own id: pass it as idPath to create_index so loading the file again replaces documents instead of adding copies.` : 'No field looks like a unique id; pass idPath to create_index if one is.',
+          suggestions.idPath ? `idPath "${suggestions.idPath}" is a suggestion, only if it is really unique in the whole file (${suggestions.idReason}). Pass it as idPath to create_index so loading the file again replaces documents instead of adding copies; create_index will replace documents that have the same value.` : 'No field is shown to be a unique id in this sample; pass idPath to create_index if you know one is.',
         ].filter(Boolean).join(' '),
       },
     };
@@ -169,7 +169,7 @@ const createIndexTool = setupTool({
       access.userId,
     );
     // Tagged before anything else is done to it, so what follows can fail and the index is still found by the clean-up
-    await tagDemo('search-index', created.id, { userId: access.userId, clientId, grantId }, input.demo ?? input.name);
+    const tagged = await tagDemo('search-index', created.id, { userId: access.userId, clientId, grantId }, input.demo ?? input.name);
 
     const entries: MappingEntryInput[] = input.fields.map((f) => ({
       fieldName: f.name,
@@ -197,7 +197,7 @@ const createIndexTool = setupTool({
         searchType: created.searchType,
         fields: made.map((f) => ({ name: f.fieldName, path: f.sourceFieldPath, type: f.fieldType })),
         fieldErrors: errors.map((e) => ({ name: e.fieldName, error: cut(e.error) })),
-        demo: true,
+        demo: tagged,
         next: errors.length > 0
           ? 'Some fields could not be made (see fieldErrors). The index exists: fix them with change_field, or load documents without them.'
           : 'Call load_documents with this indexId and your documents (up to 500 per call) to fill it.',
@@ -389,23 +389,41 @@ const changeFieldTool = setupTool({
     }
 
     const before = fieldState(field);
-    const changed: string[] = [];
     const flags = {
-      ...(searchable !== undefined && { isSearchable: searchable }),
-      ...(filter !== undefined && { isFacetable: filter }),
-      ...(shown !== undefined && { includeInResponse: shown }),
+      ...(searchable !== undefined && searchable !== field.isSearchable && { isSearchable: searchable }),
+      ...(filter !== undefined && filter !== field.isFacetable && { isFacetable: filter }),
+      ...(shown !== undefined && shown !== field.includeInResponse && { includeInResponse: shown }),
     };
-    if (Object.keys(flags).length > 0) {
-      await updateField(field.id, flags, access.userId);
-      changed.push(...[searchable !== undefined && 'searchable', filter !== undefined && 'filter', shown !== undefined && 'shown'].filter((c): c is string => !!c));
+    const typeChanges = type !== undefined && type !== field.fieldType;
+    const pathChanges = path !== undefined && path !== (field.sourceFieldPath ?? field.sourceFieldName);
+    if (Object.keys(flags).length === 0 && !typeChanges && !pathChanges) {
+      throw new ToolRefusal(`Nothing to change: "${fieldName}" already has these settings.`);
     }
-    if (type !== undefined && type !== field.fieldType) {
-      await changeFieldType(id, field.id, type, access.userId);
-      changed.push('type');
-    }
-    if (path !== undefined) {
-      await updateFieldMapping(field.id, path, path, access.userId);
-      changed.push('path');
+
+    // Applied one after the other; if one fails, what was already applied is said precisely
+    const changed: string[] = [];
+    try {
+      if (Object.keys(flags).length > 0) {
+        await updateField(field.id, flags, access.userId);
+        changed.push(...[flags.isSearchable !== undefined && 'searchable', flags.isFacetable !== undefined && 'filter', flags.includeInResponse !== undefined && 'shown'].filter((c): c is string => !!c));
+      }
+      if (typeChanges) {
+        await changeFieldType(id, field.id, type, access.userId);
+        changed.push('type');
+      }
+      if (pathChanges) {
+        await updateFieldMapping(field.id, path, path, access.userId);
+        changed.push('path');
+      }
+    } catch (error) {
+      if (changed.length === 0) throw error;
+      logger.error('Changing a field stopped part way', error instanceof Error ? error : new Error(String(error)), { indexId: id, userId: access.userId, changed });
+      return {
+        data: { field: fieldName, applied: changed, note: `Only part of the change was made: ${changed.join(', ')} changed, the rest did not. The index was not rebuilt, so a search flag or type change is not in the search engine yet: an admin can reindex it from the index page. Check the field with check_index.` },
+        summary: `Changed field "${fieldName}" only in part (${changed.join(', ')}) on "${index.displayName}"; the change stopped`,
+        target: { type: 'search-index', id, name: index.displayName },
+        outcome: 'failed' as const,
+      };
     }
     const after = fieldState((await getFieldById(field.id)) ?? field);
 
@@ -428,18 +446,17 @@ const changeFieldTool = setupTool({
       }
     }
 
-    const unchanged = changed.length === 0;
     const note = failed
       ? 'The field was changed but the index could not be rebuilt, so the search engine still has the old settings. An admin can reindex it from the index page.'
       : reindex === 'due'
         ? 'The field was changed. Another rebuild of this index is running, so reindex again when it finishes to apply this change.'
         : path !== undefined
           ? 'The path was changed. Call load_documents again so documents are read from it.'
-          : unchanged ? 'Nothing needed to change: the field already has these settings.' : undefined;
+          : undefined;
 
     return {
       data: { field: fieldName, before, after, reindex, ...(note && { note }) },
-      summary: `Changed field "${fieldName}" (${changed.join(', ') || 'nothing'}) on "${index.displayName}"${failed ? '; rebuilding the index failed' : ''}`,
+      summary: `Changed field "${fieldName}" (${changed.join(', ')}) on "${index.displayName}"${failed ? '; rebuilding the index failed' : ''}`,
       target: { type: 'search-index', id, name: index.displayName },
       ...(failed && { outcome: 'failed' as const }),
     };

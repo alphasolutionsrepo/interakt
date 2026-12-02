@@ -1,5 +1,6 @@
 // app/account/ai-apps/_lib/upload-client.ts
 
+import { UPLOAD_NOT_FINISHED } from '@/features/mcp-oauth/oauth-config';
 import { ApiError, handleApiResponse } from '@/shared/api/api-error';
 
 export type UploadLinkInfo = { indexName: string; appName: string; maxBytes: number; maxDocuments: number };
@@ -24,3 +25,6 @@ export async function sendUploadFile(token: string, file: File): Promise<UploadR
 
 /** The link does not work (not yours, expired, used, or its app lost write access): the server answers all of them 404 */
 export const isDeadLink = (error: unknown): boolean => error instanceof ApiError && error.status === 404;
+
+/** The link was used up and the upload then failed as a whole: nothing more to try with this link */
+export const isUnfinished = (error: unknown): boolean => error instanceof ApiError && error.code === UPLOAD_NOT_FINISHED;

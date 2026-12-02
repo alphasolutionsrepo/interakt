@@ -1039,7 +1039,9 @@ export async function changeFieldType(
 }
 
 /**
- * Update a field's source mapping
+ * Update a field's source mapping. Marks the index as requiring a reindex only when the mapping
+ * change reaches the engine (mapped or indexed changes, or a mapping config is given), not for a
+ * new source path alone.
  */
 export async function updateFieldMapping(
     fieldId: number,
@@ -1073,8 +1075,17 @@ export async function updateFieldMapping(
             mappingConfig
         );
 
-        // Mark index as requiring reindex
-        await markSchemaChanged(existing.searchIndexId);
+        // Only a change to what the engine is built from marks the index for a rebuild: whether the
+        // field is mapped or indexed, or a mapping setting. Which path a value is read from is read
+        // when documents are loaded, and a rebuild copies only what is already stored, so a new
+        // path alone leaves the index as it is (the caches are still dropped, uploads read them).
+        const engineSide = mappingConfig !== undefined || updated.isMapped !== existing.isMapped || updated.isIndexed !== existing.isIndexed;
+        if (engineSide) {
+            await markSchemaChanged(existing.searchIndexId);
+        } else {
+            const index = await searchIndexRepository.getSearchIndexById(existing.searchIndexId);
+            if (index) await clearIndexCache(index.id, index.name);
+        }
 
         logger.info('Updated field mapping', {
             fieldId,

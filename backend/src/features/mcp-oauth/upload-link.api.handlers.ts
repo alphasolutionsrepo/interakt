@@ -9,7 +9,8 @@
  * admin access off, a link does not work either (usableIndex). A link that is not live, is for someone else, is used, or whose connection can
  * no longer change things (disconnected, write access revoked, an index the person may not change)
  * all answer the same 404, so nothing tells them apart. The file is read, size-checked and parsed
- * BEFORE the link is used, so a file that can not be read leaves the link for another try.
+ * BEFORE the link is used, so a file that can not be read leaves the link for another try. Once it is used it stays used: if the
+ * upload then fails as a whole (thrown), the change record says so and the answer is UPLOAD_NOT_FINISHED (ask for a new link).
  * The POST is the same upload as the admin upload page (uploadDocuments), as the person.
  */
 
@@ -19,7 +20,7 @@ import type { NextRequest } from 'next/server';
 
 import { recordChange } from './change-record';
 import { appNameOf } from './connections.service';
-import { OAUTH_AREA } from './oauth-config';
+import { OAUTH_AREA, UPLOAD_NOT_FINISHED } from './oauth-config';
 import { isPaired } from './pairing';
 import { consumeUploadLink, peekUploadLink, type UploadLink } from './upload-link';
 
@@ -33,12 +34,14 @@ import { isAreaOn } from '@/features/feature-switches/feature-switches.service';
 import { getSearchIndexById } from '@/features/search-index/search-index.service';
 import { readCappedText } from '@/shared/api/read-capped-text';
 import { apiResponse } from '@/shared/api/response';
+import { AppError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('ai-app-uploads');
 
 const NO_LINK = 'This link does not work. Ask the AI app for a new upload link.';
 const MAX_ERRORS_SHOWN = 10;
+const UNFINISHED = 'The upload did not finish. Ask the AI app for a new upload link.';
 
 /** The index a link may load documents into now, or null: its connection still has write access and its person may still change the index */
 async function usableIndex(link: UploadLink, access: UserAccess) {
@@ -99,14 +102,30 @@ export async function handleUploadViaLink(request: NextRequest, token: string) {
     const index = link && await usableIndex(link, access);
     if (!link || !index) return apiResponse.notFound(NO_LINK);
 
-    const { result, outcome } = await uploadDocuments({
-      searchIndexId: index.id,
-      documents: valid.data.documents,
-      sourceFileName: fileName,
-      sourceSizeBytes: Buffer.byteLength(text),
-      audit: { createdBy: access.userId },
-      log: { actor: 'ai-app-upload', userId: access.userId, clientId: link.clientId },
-    });
+    let loaded: Awaited<ReturnType<typeof uploadDocuments>>;
+    try {
+      loaded = await uploadDocuments({
+        searchIndexId: index.id,
+        documents: valid.data.documents,
+        sourceFileName: fileName,
+        sourceSizeBytes: Buffer.byteLength(text),
+        audit: { createdBy: access.userId },
+        log: { actor: 'ai-app-upload', userId: access.userId, clientId: link.clientId },
+      });
+    } catch (error) {
+      // The link is used up and nothing more can be done with it: the change record says so (no error text), and the page says to ask for a new link
+      await recordChange({
+        userId: access.userId,
+        clientId: link.clientId,
+        grantId: link.grantId,
+        tool: 'upload_link',
+        outcome: 'failed',
+        summary: `Loading a file into "${index.displayName}" did not finish`,
+        target: { type: 'search-index', id: index.id, name: index.displayName },
+      });
+      return apiResponse.error(new AppError(UNFINISHED, { code: UPLOAD_NOT_FINISHED, status: 500, cause: error, ourSide: true }), 500, { operation: 'uploadViaAiAppLink' });
+    }
+    const { result, outcome } = loaded;
     await recordChange({
       userId: access.userId,
       clientId: link.clientId,

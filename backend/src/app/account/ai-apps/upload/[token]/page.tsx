@@ -13,7 +13,7 @@ import { Bot, CircleCheck, FileUp, Loader2, TriangleAlert, UserCircle } from 'lu
 import { useParams } from 'next/navigation';
 import { useRef, useState } from 'react';
 
-import { getUploadLink, isDeadLink, sendUploadFile, type UploadResult } from '../../_lib/upload-client';
+import { getUploadLink, isDeadLink, isUnfinished, sendUploadFile, type UploadResult } from '../../_lib/upload-client';
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -36,14 +36,28 @@ function DeadLink() {
   );
 }
 
-function Done({ result }: { result: UploadResult }) {
+function Unfinished() {
   return (
     <Card className="max-w-xl rounded-2xl">
       <CardHeader>
-        <div className="flex size-12 items-center justify-center rounded-xl bg-primary/10 text-primary"><CircleCheck className="size-6" /></div>
-        <CardTitle>{result.indexed === 0 ? 'Nothing was added' : `Added ${result.indexed} of ${result.total} documents`}</CardTitle>
+        <div className="flex size-12 items-center justify-center rounded-xl bg-muted text-muted-foreground"><TriangleAlert className="size-6" /></div>
+        <CardTitle>The upload did not finish</CardTitle>
+        <CardDescription>Ask the AI app for a new upload link. This one has been used.</CardDescription>
+      </CardHeader>
+    </Card>
+  );
+}
+
+function Done({ result }: { result: UploadResult }) {
+  const nothing = result.indexed === 0;
+  const Icon = nothing ? TriangleAlert : CircleCheck;
+  return (
+    <Card className="max-w-xl rounded-2xl">
+      <CardHeader>
+        <div className={cn('flex size-12 items-center justify-center rounded-xl', nothing ? 'bg-destructive/10 text-destructive' : 'bg-primary/10 text-primary')}><Icon className="size-6" /></div>
+        <CardTitle>{nothing ? 'Nothing was added' : `Added ${result.indexed} of ${result.total} documents`}</CardTitle>
         <CardDescription>
-          {result.indexed === 0 ? `No document could be added to ${result.indexName}.` : `They are in ${result.indexName}.`} This link has been used. You can close this tab and go back to the AI app.
+          {nothing ? `No document could be added to ${result.indexName}. This link has been used: ask the AI app for a new upload link to try again.` : `They are in ${result.indexName}. This link has been used. You can close this tab and go back to the AI app.`}
         </CardDescription>
       </CardHeader>
       {result.failed > 0 && (
@@ -80,6 +94,7 @@ export default function UploadLinkPage() {
     );
   } else if (upload.isSuccess) body = <Done result={upload.data} />;
   else if (upload.isError && isDeadLink(upload.error)) body = <DeadLink />;
+  else if (upload.isError && isUnfinished(upload.error)) body = <Unfinished />;
   else if (link.data) {
     const { indexName, appName, maxBytes, maxDocuments } = link.data;
     body = (

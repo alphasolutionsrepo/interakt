@@ -15,6 +15,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { disconnect } from './connections.service';
 import { INDEX_SETUP_TOOLS } from './index-tools';
 import { PostgresOAuthAdapter } from './oauth-adapter';
+import { UPLOAD_NOT_FINISHED } from './oauth-config';
 import { GRANT_PAIRING, unpair } from './pairing';
 import { UPLOAD_LINK_KIND } from './upload-link';
 
@@ -232,6 +233,68 @@ describe('opening and using a link', () => {
     await testDb.db.update(searchIndex).set({ isBuiltIn: true }).where(eq(searchIndex.id, index.id));
     expect((await call('POST', token, JSON.stringify(DOCS))).status).toBe(404);
     expect(engineDocs(index.name)).toBe(0);
+  });
+});
+
+describe('a link whose upload does not go through is still used up, and says so', () => {
+  const engineName = (index: { name: string }) => index.name;
+
+  it('records a failed upload that the engine refused as a whole, with the counts, and the link stays used', async () => {
+    const index = await indexWithField();
+    const { token } = await linkFor(editorId, index.id);
+    memoryEngines.of('elasticsearch').failNextWrite = new Error('search service down');
+
+    const res = await call('POST', token, JSON.stringify(DOCS), '?name=jackets.json');
+    expect(res.status).toBe(207);
+    expect((await json(res)).data).toMatchObject({ total: 2, indexed: 0, failed: 2 });
+    const [row] = await testDb.db.select().from(aiAppActivity);
+    expect(row).toMatchObject({ tool: 'upload_link', outcome: 'failed', summary: `Loaded 0 of 2 documents into "${index.displayName}" from a file` });
+    expect(JSON.stringify(row)).not.toContain('search service down');
+    expect((await call('POST', token, JSON.stringify(DOCS))).status).toBe(404);
+    expect(engineDocs(engineName(index))).toBe(0);
+  });
+
+  it('records a partly loaded file as done with the true counts, and lists the first ten problems only', async () => {
+    const index = await indexWithField();
+    const { token } = await linkFor(editorId, index.id);
+    const docs = Array.from({ length: 14 }, (_, i) => ({ title: `Jacket ${i}`, price: i }));
+    const provider = memoryEngines.of('elasticsearch').provider;
+    const real = provider.bulkIndex.bind(provider);
+    vi.spyOn(provider, 'bulkIndex').mockImplementationOnce(async (name, documents) => {
+      const ok = await real(name, documents.slice(0, 2));
+      return { ...ok, success: false, indexed: 2, failed: 12, errors: documents.slice(2).map((_, i) => ({ index: i + 2, error: 'rejected' })) };
+    });
+
+    const res = await call('POST', token, JSON.stringify(docs));
+    const body = await json(res);
+    expect(res.status).toBe(207);
+    expect(body.data).toMatchObject({ total: 14, indexed: 2, failed: 12 });
+    expect((body.data!.errors as unknown[]).length).toBe(10);
+    const [row] = await testDb.db.select().from(aiAppActivity);
+    expect(row).toMatchObject({ outcome: 'done', summary: `Loaded 2 of 14 documents into "${index.displayName}" from a file` });
+    expect((await call('GET', token)).status).toBe(404);
+  });
+
+  it('records a thrown failure as failed (no error text), answers that the upload did not finish, and the link stays used', async () => {
+    const index = await indexWithField();
+    const { token } = await linkFor(editorId, index.id);
+    // The batch can not be recorded (a database error before the engine is reached): the upload throws
+    await testDb.db.execute(sql`ALTER TABLE indexing_batches RENAME TO indexing_batches_away`);
+    let res: Response;
+    try {
+      res = await call('POST', token, JSON.stringify(DOCS));
+    } finally {
+      await testDb.db.execute(sql`ALTER TABLE indexing_batches_away RENAME TO indexing_batches`);
+    }
+    const body = await json(res);
+    expect(res.status).toBe(500);
+    expect(body).toMatchObject({ code: UPLOAD_NOT_FINISHED, message: 'The upload did not finish. Ask the AI app for a new upload link.' });
+    expect(JSON.stringify(body)).not.toContain('relation "indexing_batches" does not exist');
+    const [row] = await testDb.db.select().from(aiAppActivity);
+    expect(row).toMatchObject({ tool: 'upload_link', outcome: 'failed', userId: editorId, summary: `Loading a file into "${index.displayName}" did not finish` });
+    expect(JSON.stringify(row)).not.toContain('relation "indexing_batches" does not exist');
+    expect((await getSearchIndexById(index.id))?.lastJob).toMatchObject({ kind: 'upload', status: 'failed' });
+    for (const method of ['GET', 'POST'] as const) expect((await call(method, token, method === 'POST' ? JSON.stringify(DOCS) : undefined)).status).toBe(404);
   });
 });
 

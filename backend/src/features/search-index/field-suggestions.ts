@@ -7,8 +7,17 @@
  * tools all guess the same way.
  */
 
+import { EMBEDDING_FIELD_NAME } from '@/shared/constants/embedding.constants';
+
 /** Field names the system keeps for itself: a field made from a data file never takes one */
 export const SYSTEM_FIELD_NAMES = ['uniqueId', 'additionalData', 'customFields', 'language', 'createdAt', 'updatedAt'] as const;
+
+/**
+ * Names a field made from a data file never takes: the system fields, the vector field every index
+ * stores embeddings in, and "id", the document key of an Azure index (a second field called id would
+ * be refused there).
+ */
+const RESERVED_NAMES: ReadonlySet<string> = new Set([...SYSTEM_FIELD_NAMES, EMBEDDING_FIELD_NAME, 'id'].map((n) => n.toLowerCase()));
 
 /**
  * Whether a newly created field of this type should default to searchable.
@@ -64,10 +73,9 @@ const SAFE_NAME = /^[a-z][a-z0-9_]*$/;
  * A field name that is safe on every engine for a path: lowercase letters, digits and
  * underscores, starting with a letter ("metadata.sku" becomes "metadata_sku", "Price (USD)"
  * "price_usd"). A dot would make an object mapping on Elasticsearch and is refused on Azure.
- * Never a system field name and never one in `taken` (de-duplicated with a number).
+ * Never a reserved name (RESERVED_NAMES) and never one in `taken` (de-duplicated with a number).
  */
 export function safeFieldName(path: string, taken: ReadonlySet<string> = new Set()): string {
-  const system = new Set<string>(SYSTEM_FIELD_NAMES.map((n) => n.toLowerCase()));
   let base = path
     .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
     .toLowerCase()
@@ -76,7 +84,7 @@ export function safeFieldName(path: string, taken: ReadonlySet<string> = new Set
   if (!base) base = 'field';
   if (!/^[a-z]/.test(base)) base = `f_${base}`;
   base = base.slice(0, 60);
-  const free = (name: string) => SAFE_NAME.test(name) && !system.has(name.toLowerCase()) && !taken.has(name);
+  const free = (name: string) => SAFE_NAME.test(name) && !RESERVED_NAMES.has(name.toLowerCase()) && !taken.has(name);
   if (free(base)) return base;
   for (let n = 2; ; n++) {
     const next = `${base}_${n}`;
@@ -123,12 +131,19 @@ export type FieldSuggestions = {
   fields: SuggestedField[];
   /** A path that looks like each document's own id, when one does */
   idPath?: string;
+  /** What idPath is based on, in plain words (only with idPath) */
+  idReason?: string;
   /** Paths left out, with why */
   skipped: Array<{ path: string; why: string }>;
 };
 
 const MAX_FILTER_CHOICES = 12;
-const ID_PATHS = ['id', '_id', 'uuid', 'sku', 'productid', 'product_id', 'key', 'slug'];
+/** Names that mean "this document's own id" */
+const ID_PATHS = ['id', '_id', 'uuid', 'sku', 'productid', 'product_id'];
+/** Names that are often an id but also often a label or a group: only trusted with a bigger sample */
+const WEAK_ID_PATHS = ['key', 'slug'];
+/** The sample a weak name needs before its values being all different says anything */
+const WEAK_ID_MIN_SAMPLE = 20;
 
 /** The type of a path across the sample: the most common guess among its values */
 function typeOfValues(values: unknown[]): string {
@@ -187,11 +202,27 @@ export function suggestFields(docs: readonly Record<string, unknown>[], maxDepth
     fields.push({ name, path, type, searchable, filter, shown: true, reasons });
   }
 
-  const allPaths = paths.map((p) => p.path);
-  const idPath = ID_PATHS.map((c) => allPaths.find((p) => p.toLowerCase() === c)).find((p): p is string => {
-    if (!p) return false;
-    const values = paths.find((x) => x.path === p)!.values.filter((v) => v !== null && v !== undefined);
-    return values.length === docs.length && new Set(values.map(String)).size === values.length;
-  });
-  return { fields, ...(idPath && { idPath }), skipped };
+  const found = idPathOf(docs.length, paths);
+  return { fields, ...(found && { idPath: found.path, idReason: found.reason }), skipped };
+}
+
+/**
+ * A path that can be each document's own id: a conventional name (id, sku, ...) whose value is
+ * there and different in every sampled document. Several documents are needed to say "different",
+ * and a weak name (key, slug) needs a bigger sample. A guess from a sample, so the reason says so.
+ */
+function idPathOf(docCount: number, paths: SamplePath[]): { path: string; reason: string } | undefined {
+  if (docCount < 2) return undefined;
+  const candidates = [...ID_PATHS, ...(docCount >= WEAK_ID_MIN_SAMPLE ? WEAK_ID_PATHS : [])];
+  for (const name of candidates) {
+    const found = paths.find((p) => p.path.toLowerCase() === name);
+    if (!found) continue;
+    const values = found.values.filter((v) => v !== null && v !== undefined && v !== '');
+    if (values.length !== docCount || new Set(values.map(String)).size !== values.length) continue;
+    return {
+      path: found.path,
+      reason: `"${found.path}" is named like an id and is there and different in all ${docCount} sample documents. That is only the sample: if documents in the whole file can share a value, loading replaces the earlier one with the same value`,
+    };
+  }
+  return undefined;
 }

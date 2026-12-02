@@ -7,7 +7,7 @@
  * area switch, the built-in rows, the change record and the demo tag.
  */
 
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { registerSetupTool, type McpConnection } from './admin-mcp-tools';
@@ -38,10 +38,14 @@ vi.mock('@/config/search-provider.config', async (original) =>
 // Access to the connection: paired, so the wrapper lets a change through (the pairing itself is in oauth-flow.integration.test.ts)
 vi.mock('./pairing', () => ({ isPaired: async () => true, currentCode: async () => ({ code: '000000', secondsLeft: 60 }), codeInstructions: () => 'Enter the code.' }));
 // A field failure on demand, for the test that the demo tag survives one
-const fieldFailure = vi.hoisted(() => ({ on: false }));
+const fieldFailure = vi.hoisted(() => ({ on: false, type: false }));
 vi.mock('@/features/search-index/search-index-fields.service', async (original) => {
   const real = (await original()) as typeof import('@/features/search-index/search-index-fields.service');
-  return { ...real, applyFieldEntries: (...args: Parameters<typeof real.applyFieldEntries>) => (fieldFailure.on ? Promise.reject(new Error('fields broke')) : real.applyFieldEntries(...args)) };
+  return {
+    ...real,
+    applyFieldEntries: (...args: Parameters<typeof real.applyFieldEntries>) => (fieldFailure.on ? Promise.reject(new Error('fields broke')) : real.applyFieldEntries(...args)),
+    changeFieldType: (...args: Parameters<typeof real.changeFieldType>) => (fieldFailure.type ? Promise.reject(new Error('type broke')) : real.changeFieldType(...args)),
+  };
 });
 
 const USER = '00000000-0000-4000-8000-0000000000a1';
@@ -65,6 +69,7 @@ afterAll(async () => { await testDb.close(); });
 beforeEach(async () => {
   engine.current = 'elasticsearch';
   fieldFailure.on = false;
+  fieldFailure.type = false;
   memoryEngines.reset();
   clearFeatureSwitchCache();
   await setFeatureSwitches({ 'managed-indexes': true });
@@ -215,6 +220,58 @@ describe('change_field', () => {
     expect(out.data.note).toContain('load_documents');
   });
 
+  it('leaves the reindex flag as it was after a path change alone (nothing is rebuilt, so nothing is due)', async () => {
+    const { id } = await makeIndex();
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    expect((await getSearchIndexById(id))?.requiresReindex).toBe(false);
+    const out = await call('change_field', { indexId: id, field: 'metadata_color', path: 'metadata.colour' });
+    expect(out.data.reindex).toEqual({ ran: false });
+    expect((await getSearchIndexById(id))?.requiresReindex).toBe(false);
+    expect((await call('check_index', { indexId: id })).data.reindexDue).toBe(false);
+    // The new path is read by the next load
+    await call('load_documents', { indexId: id, documents: [{ sku: 'A9', title: 'x', price: 1, metadata: { colour: 'pink' } }] });
+    expect([...memoryEngines.of('elasticsearch').indexes.get((await getSearchIndexById(id))!.name)!.docs.values()].some((d) => d.metadata_color === 'pink')).toBe(true);
+  });
+
+  it('refuses a call that changes nothing (the same type, flags and path), without a rebuild and with a refused record', async () => {
+    const { id } = await makeIndex();
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    const before = await getSearchIndexById(id);
+    const engineBefore = JSON.stringify(memoryEngines.of('elasticsearch').indexes.get(before!.name)!.mappings);
+    await expect(call('change_field', { indexId: id, field: 'price', type: 'number', filter: true, shown: true, path: 'price' })).rejects.toThrow(/Nothing to change: "price" already has these settings/);
+    const after = await getSearchIndexById(id);
+    expect(after?.lastJob).toEqual(before?.lastJob);
+    expect(after?.mappingVersion).toBe(before?.mappingVersion);
+    expect(JSON.stringify(memoryEngines.of('elasticsearch').indexes.get(after!.name)!.mappings)).toBe(engineBefore);
+  });
+
+  it('applies only what differs: a flag already at its value is not written, the rest is, with one rebuild', async () => {
+    const { id } = await makeIndex();
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    const out = await call('change_field', { indexId: id, field: 'price', filter: true, shown: false });
+    expect(out.summary).toContain('(shown)');
+    expect(out.data).toMatchObject({ before: { filter: true, shown: true }, after: { filter: true, shown: false }, reindex: { ran: true } });
+  });
+
+  it('says exactly what was applied when a later part of the change fails, and does not rebuild', async () => {
+    const { id } = await makeIndex();
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    fieldFailure.type = true;
+    const out = await call('change_field', { indexId: id, field: 'price', shown: false, type: 'keyword' });
+    fieldFailure.type = false;
+    expect(out.outcome).toBe('failed');
+    expect(out.data).toMatchObject({ applied: ['shown'] });
+    expect(out.data.note).toContain('Only part of the change was made: shown changed');
+    expect((await getFieldsBySearchIndexId(id)).find((f) => f.fieldName === 'price')).toMatchObject({ includeInResponse: false, fieldType: 'number' });
+  });
+
+  it('fails as before when nothing was applied before the failure', async () => {
+    const { id } = await makeIndex();
+    fieldFailure.type = true;
+    await expect(call('change_field', { indexId: id, field: 'price', type: 'keyword' })).rejects.toThrow('type broke');
+    fieldFailure.type = false;
+  });
+
   it('refuses a system field, a field that is not there, a path another field reads and a call that changes nothing, in plain words', async () => {
     const { id } = await makeIndex();
     await expect(call('change_field', { indexId: id, field: 'uniqueId', type: 'text' })).rejects.toThrow(/system field/);
@@ -316,6 +373,20 @@ describe('the demo tag', () => {
     const [index] = await testDb.db.select().from(searchIndex).where(eq(searchIndex.displayName, name));
     expect(index).toBeDefined();
     expect((await demoInfo('search-index', [index.id])).has(index.id)).toBe(true);
+  });
+});
+
+describe('a failure to write the demo tag', () => {
+  it('does not break create_index: the index and its fields are made, and the answer says it is not tagged', async () => {
+    await testDb.db.execute(sql`ALTER TABLE demo_items RENAME TO demo_items_away`);
+    try {
+      const made = await call('create_index', { name: nextName(), fields: [{ name: 'a', path: 'a', type: 'keyword' }] });
+      expect(made.data).toMatchObject({ demo: false, fieldErrors: [] });
+      expect((made.data.fields as unknown[]).length).toBe(1);
+      expect((await getSearchIndexById(made.data.indexId as string))).toBeDefined();
+    } finally {
+      await testDb.db.execute(sql`ALTER TABLE demo_items_away RENAME TO demo_items`);
+    }
   });
 });
 
