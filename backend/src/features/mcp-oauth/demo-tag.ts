@@ -10,7 +10,7 @@
 
 import 'server-only';
 
-import { and, desc, eq, inArray, max, min, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, max, min, or, sql } from 'drizzle-orm';
 import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 
 import { appNameOf } from './connections.service';
@@ -86,13 +86,16 @@ export async function removeOrphanDemoTags(): Promise<number> {
 
 type DemoSummary = { name: string; items: Partial<Record<DemoKind, number>>; first: string; app: string };
 
-/** The demos a person made, newest first (at most `limit`): the label, how many items of each kind, when the first was made and by which app */
+/** Tags whose item still exists */
+const itemExists = () => or(...Object.entries(DEMO_TABLES).map(([kind, table]) => and(eq(demoItems.kind, kind), sql`exists (select 1 from ${table} where ${table.id} = ${demoItems.itemId})`)));
+
+/** The demos a person made (counting only items that still exist), newest first (at most `limit`): the label, how many items of each kind, when the first was made and by which app */
 export async function demosOf(userId: string, limit = 20): Promise<DemoSummary[]> {
   const names = await db.select({ name: demoItems.demoName }).from(demoItems)
-    .where(eq(demoItems.userId, userId)).groupBy(demoItems.demoName).orderBy(desc(max(demoItems.createdAt))).limit(limit);
+    .where(and(eq(demoItems.userId, userId), itemExists())).groupBy(demoItems.demoName).orderBy(desc(max(demoItems.createdAt))).limit(limit);
   if (names.length === 0) return [];
   const rows = await db.select({ name: demoItems.demoName, kind: demoItems.kind, count: sql<number>`count(*)::int`, first: min(demoItems.createdAt), app: min(demoItems.appName) })
-    .from(demoItems).where(and(eq(demoItems.userId, userId), inArray(demoItems.demoName, names.map((n) => n.name)))).groupBy(demoItems.demoName, demoItems.kind);
+    .from(demoItems).where(and(eq(demoItems.userId, userId), inArray(demoItems.demoName, names.map((n) => n.name)), itemExists())).groupBy(demoItems.demoName, demoItems.kind);
   return names.map(({ name }) => {
     const mine = rows.filter((r) => r.name === name);
     const first = mine.map((r) => r.first).filter((d): d is Date => d !== null).sort((a, b) => a.getTime() - b.getTime())[0];

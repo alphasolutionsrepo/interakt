@@ -58,11 +58,11 @@ export const RECIPES: Recipe[] = [
       ASK_DEMO_NAME,
       { tool: 'request_write_access', do: 'If the connection is read-only, get the code and tell the person where to enter it. Carry on once they say it is done.' },
       { tool: 'suggest_fields', do: 'Send a few sample documents to get suggested fields.', ask: 'Paste or attach the sample JSON. Which fields should people filter by, and which should results show?' },
-      { tool: 'create_index', do: 'Create the index with the confirmed fields.', ask: 'Do these field names and types look right?' },
+      { tool: 'create_index', do: 'Create the index with the confirmed fields, passing the same `demo` name.', ask: 'Do these field names and types look right?' },
       { tool: 'load_documents', do: 'Load the documents (up to 500 per call). For a larger file, use make_upload_link instead.' },
       { tool: 'make_upload_link', do: 'Only for a file too large to send in a message: make the link.', ask: 'Please open this link and add the file, then tell me when it is done.' },
       { tool: 'check_index', do: 'Check the document count and how full each field is. Fix a field that reads the wrong place with change_field.' },
-      { tool: 'create_search_experience', do: 'Create the search experience on the index.', ask: 'Should results get an AI summary? (It uses AI tokens on every search.)' },
+      { tool: 'create_search_experience', do: 'Create the search experience on the index, passing the same `demo` name.', ask: 'Should results get an AI summary? (It uses AI tokens on every search.)' },
       { tool: 'try_experience', do: 'Search to show it works.', ask: 'What would you like to search for?' },
       { tool: 'share_experience', do: 'Get the embed code and the AI-app link.', ask: 'Do you want the link to use it from an AI app?' },
       CLEAN_UP,
@@ -76,8 +76,8 @@ export const RECIPES: Recipe[] = [
     areas: ['search', 'playground'],
     steps: [
       ASK_DEMO_NAME,
-      { tool: 'connect_external_index', do: 'Connect the index. The key is never sent here: it is named, and stored on the Secrets page.', ask: 'Which engine is it (Elasticsearch, Azure AI Search or Sitecore Search), what is its address and what is the index called? Please save the key on the Secrets page, marked for demo use, under a name you tell me, and say when it is done.' },
-      { tool: 'create_search_experience', do: 'Create the search experience on the connected index, passing its id as externalSourceIds.', ask: 'Should results get an AI summary? (It uses AI tokens on every search.)' },
+      { tool: 'connect_external_index', do: 'Connect the index, passing the same `demo` name. The key is never sent here: it is named, and stored on the Secrets page.', ask: 'Which engine is it (Elasticsearch, Azure AI Search or Sitecore Search), what is its address and what is the index called? Please save the key on the Secrets page, marked for demo use, under a name you tell me, and say when it is done.' },
+      { tool: 'create_search_experience', do: 'Create the search experience on the connected index, passing its id as externalSourceIds and the same `demo` name.', ask: 'Should results get an AI summary? (It uses AI tokens on every search.)' },
       { tool: 'try_experience', do: 'Search to show it works.', ask: 'What would you like to search for?' },
       { tool: 'share_experience', do: 'Get the embed code and the AI-app link.', ask: 'Do you want the link to use it from an AI app?' },
       CLEAN_UP,
@@ -127,7 +127,7 @@ async function recipesFor(access: UserAccess): Promise<{ available: Recipe[]; un
 export const demoRecipesTool = readTool({
   name: 'demo_recipes',
   title: 'Demo recipes',
-  description: 'The step-by-step plans for common demos (search over a JSON file, search over an index on another server) that your role and the switched-on features allow, with the tools to call in order and where to ask the person. Also offered as prompts. Start here when someone asks for a demo.',
+  description: 'The step-by-step plans for common demos (search over a JSON file, search over an index on another server) that your role and the switched-on features allow, with the tools to call in order and where to ask the person. Also offered as prompts. Start here when someone asks for a demo. Ask the person for a demo name first and pass it as `demo` on every tool that makes something, so clean_up_demo can remove the whole demo together.',
   inputSchema: z.object({}),
   async run(_input, { access }) {
     const { available, unavailable } = await recipesFor(access);
