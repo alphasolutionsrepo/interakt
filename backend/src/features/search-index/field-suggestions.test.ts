@@ -102,6 +102,37 @@ describe('suggestFields', () => {
   });
 });
 
+describe('keys that cannot load', () => {
+  it('lists a key with a dot in its name as skipped, with the reason, and never proposes it or an id from it', () => {
+    const { fields, skipped } = suggestFields([{ 'dc.title': 'a', title: 'x', meta: { 'a.b': 1, ok: 2 } }, { 'dc.title': 'b', title: 'y', meta: { 'a.b': 2, ok: 3 } }]);
+    expect(fields.map((f) => f.path).sort()).toEqual(['meta.ok', 'title']);
+    expect(skipped).toEqual(expect.arrayContaining([
+      { path: 'dc.title', why: expect.stringContaining('has a dot in its name') },
+      { path: 'meta.a.b', why: expect.stringContaining('has a dot in its name') },
+    ]));
+  });
+
+  it('lists an empty object as skipped instead of dropping it, and keeps one that has values somewhere', () => {
+    const { fields, skipped } = suggestFields([{ a: {}, b: {}, title: 'x' }, { b: { c: 'v' }, title: 'y' }]);
+    expect(skipped).toEqual([{ path: 'a', why: expect.stringContaining('empty object') }]);
+    expect(fields.map((f) => f.path).sort()).toEqual(['b.c', 'title']);
+  });
+});
+
+describe('the id path suggestion on an engine that restricts ids', () => {
+  const rule = { pattern: /^[A-Za-z0-9_\-=]+$/, allowed: 'letters, digits, _, - and =', engine: 'Azure AI Search' };
+  it('proposes an id whose sampled values all fit, and none (with the reason) when one does not', () => {
+    expect(suggestFields([{ id: 'a-1' }, { id: 'b_2' }], 2, rule).idPath).toBe('id');
+    const refused = suggestFields([{ id: 'a-1' }, { id: 'b.2' }], 2, rule);
+    expect(refused.idPath).toBeUndefined();
+    expect(refused.idReason).toContain('Azure AI Search only allows letters, digits, _, - and =');
+    expect(suggestFields([{ id: 'a-1' }, { id: 'b.2' }]).idPath).toBe('id');
+  });
+  it('moves on to the next id-like name that fits', () => {
+    expect(suggestFields([{ id: 'a.1', sku: 's1' }, { id: 'a.2', sku: 's2' }], 2, rule)).toMatchObject({ idPath: 'sku' });
+  });
+});
+
 describe('the id path suggestion', () => {
   const unique = (n: number, key: string) => Array.from({ length: n }, (_, i) => ({ [key]: `v${i}`, title: `T${i % 3}` }));
 

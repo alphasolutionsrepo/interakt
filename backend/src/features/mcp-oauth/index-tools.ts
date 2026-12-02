@@ -48,7 +48,7 @@ import {
 import { createSearchIndex, deleteSearchIndex, getIndexStats, getSearchIndexById, isNameAvailable, triggerReindex } from '@/features/search-index/search-index.service';
 import type { SearchIndexComplete } from '@/features/search-index/search-index.types';
 import { createSearchIndexSchema } from '@/features/search-index/search-index.validation';
-import { FIELD_TYPES } from '@/shared/constants/field-types';
+import { FIELD_TYPES, isFullTextSearchableFieldType } from '@/shared/constants/field-types';
 import { AppError, ConflictError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
 import { generateSlugFromName } from '@/shared/utils/slug';
@@ -91,18 +91,21 @@ const suggestFieldsTool = readTool({
     requireAll(access, 'search-indexes:view');
     await requireArea('managed-indexes');
     const docs = Array.isArray(sample) ? sample : [sample];
-    const suggestions = suggestFields(docs);
+    // The id rule of the engine create_index would use, so an idPath that load_documents would refuse is not proposed
+    const idRule = selectedSearchProvider === 'azure-ai-search' ? { pattern: AZURE_DOCUMENT_KEY, allowed: 'letters, digits, _, - and =', engine: 'Azure AI Search' } : undefined;
+    const suggestions = suggestFields(docs, 2, idRule);
     const fields = suggestions.fields.slice(0, MAX_FIELDS);
     return {
       data: {
         fields,
-        ...(suggestions.idPath && { idPath: suggestions.idPath, idReason: suggestions.idReason }),
+        ...(suggestions.idPath && { idPath: suggestions.idPath }),
+        ...(suggestions.idReason && { idReason: suggestions.idReason }),
         skipped: suggestions.skipped,
         note: [
           'Nothing was saved.',
           suggestions.fields.length > MAX_FIELDS ? `Only the first ${MAX_FIELDS} fields are shown, the most an index made here can have.` : '',
           'Each "path" is where the value is read from in your documents (a dot goes into an object, "metadata.sku"); each "name" is the safe field name in the index.',
-          suggestions.idPath ? `idPath "${suggestions.idPath}" is a suggestion, only if it is really unique in the whole file (${suggestions.idReason}). Pass it as idPath to create_index so loading the file again replaces documents instead of adding copies; create_index will replace documents that have the same value.` : 'No field is shown to be a unique id in this sample; pass idPath to create_index if you know one is.',
+          suggestions.idPath ? `idPath "${suggestions.idPath}" is a suggestion, only if it is really unique in the whole file (${suggestions.idReason}). Pass it as idPath to create_index so loading the file again replaces documents instead of adding copies; create_index will replace documents that have the same value.` : `${suggestions.idReason ? `${suggestions.idReason}. ` : ''}No field is shown to be a unique id in this sample; pass idPath to create_index if you know one is.`,
         ].filter(Boolean).join(' '),
       },
     };
@@ -439,27 +442,34 @@ const changeFieldTool = setupTool({
     }
 
     const before = fieldState(field);
-    const flags = {
-      ...(searchable !== undefined && searchable !== field.isSearchable && { isSearchable: searchable }),
-      ...(filter !== undefined && filter !== field.isFacetable && { isFacetable: filter }),
-      ...(shown !== undefined && shown !== field.includeInResponse && { includeInResponse: shown }),
-    };
     const typeChanges = type !== undefined && type !== field.fieldType;
     const pathChanges = path !== undefined && path !== (field.sourceFieldPath ?? field.sourceFieldName);
-    if (Object.keys(flags).length === 0 && !typeChanges && !pathChanges) {
-      throw new ToolRefusal(`Nothing to change: "${fieldName}" already has these settings.`);
+    // The type goes first: the new type decides which flags a field can have, so a flag asked for is judged against it
+    const newType = type ?? field.fieldType;
+    const cannotSearch = searchable === true && !isFullTextSearchableFieldType(newType, index.searchProvider);
+    const flagsFor = (f: SearchIndexField) => ({
+      ...(searchable !== undefined && !cannotSearch && searchable !== f.isSearchable && { isSearchable: searchable }),
+      ...(filter !== undefined && filter !== f.isFacetable && { isFacetable: filter }),
+      ...(shown !== undefined && shown !== f.includeInResponse && { includeInResponse: shown }),
+    });
+    if (Object.keys(flagsFor(field)).length === 0 && !typeChanges && !pathChanges) {
+      throw new ToolRefusal(cannotSearch
+        ? `Nothing changed: ${searchNotPossible(fieldName, newType)}`
+        : `Nothing to change: "${fieldName}" already has these settings.`);
     }
 
     // Applied one after the other; if one fails, what was already applied is said precisely
     const changed: string[] = [];
     try {
+      let current = field;
+      if (typeChanges) {
+        current = await changeFieldType(id, field.id, type, access.userId);
+        changed.push('type');
+      }
+      const flags = flagsFor(current);
       if (Object.keys(flags).length > 0) {
         await updateField(field.id, flags, access.userId);
         changed.push(...[flags.isSearchable !== undefined && 'searchable', flags.isFacetable !== undefined && 'filter', flags.includeInResponse !== undefined && 'shown'].filter((c): c is string => !!c));
-      }
-      if (typeChanges) {
-        await changeFieldType(id, field.id, type, access.userId);
-        changed.push('type');
       }
       if (pathChanges) {
         await updateFieldMapping(field.id, path, path, access.userId);
@@ -497,13 +507,14 @@ const changeFieldTool = setupTool({
       }
     }
 
-    const note = failed
+    const unsearchable = cannotSearch ? searchNotPossible(fieldName, newType) : undefined;
+    const note = [unsearchable, failed
       ? 'The field was changed but the index could not be rebuilt, so the search engine still has the old settings. An admin can reindex it from the index page.'
       : reindex === 'due'
         ? 'The field was changed. Another rebuild of this index is running, so reindex again when it finishes to apply this change.'
         : path !== undefined
           ? `The path was changed. Call load_documents again so documents are read from it.${becomesMapped ? ' This field was not read from anywhere before, so the index is also marked as due for a rebuild: an admin can reindex it from the index page.' : ''}`
-          : undefined;
+          : undefined].filter(Boolean).join(' ') || undefined;
 
     return {
       data: { field: fieldName, before, after, reindex, ...(note && { note }) },
@@ -543,6 +554,9 @@ const makeUploadLinkTool = setupTool({
     };
   },
 });
+
+/** Said when searchable was asked for on a type the engine cannot search by words */
+const searchNotPossible = (fieldName: string, type: string) => `"${fieldName}" was not made searchable: ${type} fields cannot be searched by words.`;
 
 const fieldState = (f: SearchIndexField) => ({ type: f.fieldType, searchable: f.isSearchable, filter: f.isFacetable, shown: f.includeInResponse, path: f.sourceFieldPath ?? f.sourceFieldName });
 

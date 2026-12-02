@@ -38,13 +38,14 @@ vi.mock('@/config/search-provider.config', async (original) =>
 // Access to the connection: paired, so the wrapper lets a change through (the pairing itself is in oauth-flow.integration.test.ts)
 vi.mock('./pairing', () => ({ isPaired: async () => true, currentCode: async () => ({ code: '000000', secondsLeft: 60 }), codeInstructions: () => 'Enter the code.' }));
 // A field failure on demand, for the test that the demo tag survives one
-const fieldFailure = vi.hoisted(() => ({ on: false, type: false }));
+const fieldFailure = vi.hoisted(() => ({ on: false, type: false, path: false }));
 vi.mock('@/features/search-index/search-index-fields.service', async (original) => {
   const real = (await original()) as typeof import('@/features/search-index/search-index-fields.service');
   return {
     ...real,
     applyFieldEntries: (...args: Parameters<typeof real.applyFieldEntries>) => (fieldFailure.on ? Promise.reject(new Error('fields broke')) : real.applyFieldEntries(...args)),
     changeFieldType: (...args: Parameters<typeof real.changeFieldType>) => (fieldFailure.type ? Promise.reject(new Error('type broke')) : real.changeFieldType(...args)),
+    updateFieldMapping: (...args: Parameters<typeof real.updateFieldMapping>) => (fieldFailure.path ? Promise.reject(new Error('path broke')) : real.updateFieldMapping(...args)),
   };
 });
 
@@ -81,6 +82,7 @@ beforeEach(async () => {
   engine.current = 'elasticsearch';
   fieldFailure.on = false;
   fieldFailure.type = false;
+  fieldFailure.path = false;
   removal.fails = false;
   removal.reindexFails = false;
   memoryEngines.reset();
@@ -133,6 +135,18 @@ describe.each(['elasticsearch', 'azure-ai-search'] as const)('suggest, create, l
 
     await call('load_documents', { indexId: id, documents: SAMPLE });
     expect(memoryEngines.of(type).indexes.get(indexName)!.docs.size).toBe(3);
+  });
+
+  it('proposes an id only where the engine takes its values, and says why when it does not', async () => {
+    const out = (await call('suggest_fields', { sample: [{ id: 'A.1', title: 'x' }, { id: 'A.2', title: 'y' }] })).data;
+    if (type === 'azure-ai-search') {
+      expect(out.idPath).toBeUndefined();
+      expect(out.idReason).toContain('Azure AI Search only allows letters, digits, _, - and = in a document id');
+      expect(out.note).toContain('no idPath is proposed');
+    } else {
+      expect(out.idPath).toBe('id');
+    }
+    expect((await call('suggest_fields', { sample: SAMPLE })).data.idPath).toBe('sku');
   });
 
   it('creates an index from the literal suggest_fields output with its id path, loads it and adds no copies on reload', async () => {
@@ -288,13 +302,33 @@ describe('change_field', () => {
   it('says exactly what was applied when a later part of the change fails, and does not rebuild', async () => {
     const { id } = await makeIndex();
     await call('load_documents', { indexId: id, documents: SAMPLE });
-    fieldFailure.type = true;
-    const out = await call('change_field', { indexId: id, field: 'price', shown: false, type: 'keyword' });
-    fieldFailure.type = false;
+    fieldFailure.path = true;
+    const out = await call('change_field', { indexId: id, field: 'price', shown: false, type: 'keyword', path: 'metadata.price' });
+    fieldFailure.path = false;
     expect(out.outcome).toBe('failed');
-    expect(out.data).toMatchObject({ applied: ['shown'] });
-    expect(out.data.note).toContain('Only part of the change was made: shown changed');
-    expect((await getFieldsBySearchIndexId(id)).find((f) => f.fieldName === 'price')).toMatchObject({ includeInResponse: false, fieldType: 'number' });
+    expect(out.data).toMatchObject({ applied: ['type', 'shown'] });
+    expect(out.data.note).toContain('Only part of the change was made: type, shown changed');
+    expect((await getFieldsBySearchIndexId(id)).find((f) => f.fieldName === 'price')).toMatchObject({ includeInResponse: false, fieldType: 'keyword' });
+  });
+
+  it('applies the type first, then searchable where the new type allows it', async () => {
+    const { id } = await makeIndex();
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    const out = await call('change_field', { indexId: id, field: 'price', type: 'keyword', searchable: true });
+    expect(out.summary).toContain('type, searchable');
+    expect(out.data).toMatchObject({ before: { type: 'number', searchable: false }, after: { type: 'keyword', searchable: true } });
+    expect((await getFieldsBySearchIndexId(id)).find((f) => f.fieldName === 'price')).toMatchObject({ fieldType: 'keyword', isSearchable: true });
+  });
+
+  it('says so, and does not list searchable as changed, when the new type cannot be searched', async () => {
+    const { id } = await makeIndex();
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    const out = await call('change_field', { indexId: id, field: 'title', type: 'number', searchable: true });
+    expect(out.summary).not.toContain('searchable');
+    expect(out.data.note).toContain('"title" was not made searchable: number fields cannot be searched by words');
+    expect(out.data).toMatchObject({ after: { type: 'number', searchable: false } });
+    expect((await getFieldsBySearchIndexId(id)).find((f) => f.fieldName === 'title')).toMatchObject({ fieldType: 'number', isSearchable: false });
+    await expect(call('change_field', { indexId: id, field: 'price', searchable: true })).rejects.toThrow(/Nothing changed: "price" was not made searchable/);
   });
 
   it('fails as before when nothing was applied before the failure', async () => {

@@ -92,18 +92,23 @@ export function safeFieldName(path: string, taken: ReadonlySet<string> = new Set
   }
 }
 
-export type SamplePath = { path: string; values: unknown[] };
+/** `dottedKey`: some key on the way has a dot in its name, which a path would read as going into an object */
+export type SamplePath = { path: string; values: unknown[]; dottedKey?: true };
 
 /**
  * Every path in the sample documents with the values found there. Objects are walked into up to
- * `maxDepth` levels (the path is dotted); deeper objects, and arrays, are one path.
+ * `maxDepth` levels (the path is dotted); deeper objects, and arrays, are one path. An empty
+ * object is one path too (its value is `{}`), so it can be reported. A key with a dot in its name
+ * is one path, marked `dottedKey`, and is not walked into.
  */
 export function walkSample(docs: readonly Record<string, unknown>[], maxDepth = 2): SamplePath[] {
   const found = new Map<string, unknown[]>();
+  const dotted = new Set<string>();
   const visit = (obj: Record<string, unknown>, prefix: string, depth: number) => {
     for (const [key, value] of Object.entries(obj)) {
       const path = prefix ? `${prefix}.${key}` : key;
-      if (value !== null && typeof value === 'object' && !Array.isArray(value) && depth < maxDepth) {
+      if (key.includes('.')) dotted.add(path);
+      else if (value !== null && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0 && depth < maxDepth) {
         visit(value as Record<string, unknown>, path, depth + 1);
         continue;
       }
@@ -113,7 +118,7 @@ export function walkSample(docs: readonly Record<string, unknown>[], maxDepth = 
     }
   };
   for (const doc of docs) visit(doc, '', 0);
-  return [...found].map(([path, values]) => ({ path, values }));
+  return [...found].map(([path, values]) => ({ path, values, ...(dotted.has(path) && { dottedKey: true as const }) }));
 }
 
 export type SuggestedField = {
@@ -131,7 +136,7 @@ export type FieldSuggestions = {
   fields: SuggestedField[];
   /** A path that looks like each document's own id, when one does */
   idPath?: string;
-  /** What idPath is based on, in plain words (only with idPath) */
+  /** What idPath is based on, in plain words; without idPath, why an id-like field was not proposed */
   idReason?: string;
   /** Paths left out, with why */
   skipped: Array<{ path: string; why: string }>;
@@ -159,14 +164,28 @@ function typeOfValues(values: unknown[]): string {
   return [...counts].sort((a, b) => b[1] - a[1])[0][0];
 }
 
-export function suggestFields(docs: readonly Record<string, unknown>[], maxDepth = 2): FieldSuggestions {
+/** What a document id must look like on an engine that restricts it */
+export type IdRule = { pattern: RegExp; allowed: string; engine: string };
+
+const isEmptyObject = (v: unknown) => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === 0;
+
+export function suggestFields(docs: readonly Record<string, unknown>[], maxDepth = 2, idRule?: IdRule): FieldSuggestions {
   const taken = new Set<string>();
   const fields: SuggestedField[] = [];
   const skipped: FieldSuggestions['skipped'] = [];
   const paths = walkSample(docs, maxDepth);
 
-  for (const { path, values } of paths) {
+  for (const { path, values, dottedKey } of paths) {
+    if (dottedKey) {
+      skipped.push({ path, why: 'the key has a dot in its name; rename it in the data to load it' });
+      continue;
+    }
     const present = values.filter((v) => v !== null && v !== undefined);
+    if (present.length > 0 && present.every(isEmptyObject)) {
+      // Empty in some documents, filled in others: its values are listed under their own paths
+      if (!paths.some((p) => p.path.startsWith(`${path}.`))) skipped.push({ path, why: 'an empty object in every sample document, so there is nothing to load or to guess a type from' });
+      continue;
+    }
     if (present.length === 0) {
       skipped.push({ path, why: 'empty in every sample document, so its type cannot be guessed' });
       continue;
@@ -202,16 +221,19 @@ export function suggestFields(docs: readonly Record<string, unknown>[], maxDepth
     fields.push({ name, path, type, searchable, filter, shown: true, reasons });
   }
 
-  const found = idPathOf(docs.length, paths);
-  return { fields, ...(found && { idPath: found.path, idReason: found.reason }), skipped };
+  const found = idPathOf(docs.length, paths.filter((p) => !p.dottedKey), idRule);
+  return { fields, ...(found?.path && { idPath: found.path }), ...(found && { idReason: found.reason }), skipped };
 }
 
 /**
  * A path that can be each document's own id: a conventional name (id, sku, ...) whose value is
  * there and different in every sampled document. Several documents are needed to say "different",
- * and a weak name (key, slug) needs a bigger sample. A guess from a sample, so the reason says so.
+ * and a weak name (key, slug) needs a bigger sample. When the engine restricts ids (`idRule`), the
+ * values must all fit; a field that does not is not proposed, and the reason says why. A guess
+ * from a sample, so the reason says so.
  */
-function idPathOf(docCount: number, paths: SamplePath[]): { path: string; reason: string } | undefined {
+function idPathOf(docCount: number, paths: SamplePath[], idRule?: IdRule): { path?: string; reason: string } | undefined {
+  let refused: { path?: string; reason: string } | undefined;
   if (docCount < 2) return undefined;
   const candidates = [...ID_PATHS, ...(docCount >= WEAK_ID_MIN_SAMPLE ? WEAK_ID_PATHS : [])];
   for (const name of candidates) {
@@ -219,10 +241,14 @@ function idPathOf(docCount: number, paths: SamplePath[]): { path: string; reason
     if (!found) continue;
     const values = found.values.filter((v) => v !== null && v !== undefined && v !== '');
     if (values.length !== docCount || new Set(values.map(String)).size !== values.length) continue;
+    if (idRule && !values.every((v) => idRule.pattern.test(String(v)))) {
+      refused ??= { reason: `"${found.path}" is named like an id, but ${idRule.engine} only allows ${idRule.allowed} in a document id and some sample values have other characters, so no idPath is proposed` };
+      continue;
+    }
     return {
       path: found.path,
       reason: `"${found.path}" is named like an id and is there and different in all ${docCount} sample documents. That is only the sample: if documents in the whole file can share a value, loading replaces the earlier one with the same value`,
     };
   }
-  return undefined;
+  return refused;
 }
