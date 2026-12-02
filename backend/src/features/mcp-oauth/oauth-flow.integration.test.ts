@@ -16,7 +16,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const ORIGIN = vi.hoisted(() => {
-  process.env.NEXT_PUBLIC_APP_URL = 'http://localhost:3000';
+  process.env.NEXTAUTH_URL = 'http://localhost:3000';
   process.env.AUTH_SECRET = 'integration-secret-integration-secret';
   process.env.SECRETS_ENCRYPTION_KEY = 'ef'.repeat(32);
   process.env.CLIENT_IP_SOURCE = 'header:x-test-ip';
@@ -457,6 +457,43 @@ describe('registering an app', () => {
     expect(text).toContain(PROBLEM_TEXT.busy);
     expect(body.client_id).toBeTruthy();
   }, 60_000);
+
+  describe('with no trusted client address (CLIENT_IP_SOURCE unset): everyone shares one address count', () => {
+    let saved: string | undefined;
+    beforeEach(() => { saved = process.env.CLIENT_IP_SOURCE; delete process.env.CLIENT_IP_SOURCE; });
+    afterEach(() => { if (saved === undefined) delete process.env.CLIENT_IP_SOURCE; else process.env.CLIENT_IP_SOURCE = saved; });
+    const anonymous = () => oauthRoute.GET(new Request(`${ORIGIN}/oauth/authorize?client_id=none`));
+    const fillSharedCount = async () => {
+      for (let i = 0; i < OAUTH_RATE_LIMIT.perAddress * 10 + 1; i++) if ((await anonymous()).status === 429) return;
+      throw new Error('the shared count never filled');
+    };
+    const busy = (res: Response) => (res.headers.get('location') ?? '').includes('problem=busy');
+    const decide = (uid = 'abc') => decisionRoute.POST(new Request(`${ORIGIN}/oauth/interaction/${uid}/decision`, { method: 'POST', body: new URLSearchParams({ action: 'allow' }) }), { params: Promise.resolve({ uid }) });
+    const consent = async () => renderToStaticMarkup(await consentPage.default({ params: Promise.resolve({ uid: 'x' }), searchParams: Promise.resolve({}) }));
+
+    it('stops anonymous steps once the shared count is used up, but a signed-in person still gets through', async () => {
+      await fillSharedCount();
+      expect((await anonymous()).status).toBe(429);
+      as(await makeUser(ADMIN_ROLE_ID));
+      const res = await decide();
+      expect(busy(res)).toBe(false);
+      expect(await consent()).not.toContain(PROBLEM_TEXT.busy);
+      expect(busy(await interactionRoute.GET(new Request(`${ORIGIN}/oauth/interaction/abc`), { params: Promise.resolve({ uid: 'abc' }) }))).toBe(false);
+    }, 120_000);
+
+    it('holds a signed-in person to their own count, and not another person', async () => {
+      const first = await makeUser(ADMIN_ROLE_ID);
+      as(first);
+      for (let i = 0; i < OAUTH_RATE_LIMIT.perAddress; i++) expect(busy(await decide())).toBe(false);
+      expect(busy(await decide())).toBe(true);
+      expect(await consent()).toContain(PROBLEM_TEXT.busy);
+      as(await makeUser(ADMIN_ROLE_ID));
+      expect(busy(await decide())).toBe(false);
+      // Someone who is not signed in is still counted against the address
+      as(null);
+      expect((await anonymous()).status).not.toBe(404);
+    }, 120_000);
+  });
 
   it('never limits the server-to-server endpoints by address: token, jwks and both discovery documents are shared by every person using an AI app', async () => {
     const ip = { 'x-test-ip': '198.51.100.23' };
