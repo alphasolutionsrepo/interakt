@@ -17,16 +17,18 @@ import type { DisplayCandidate } from '@/features/search-experience/display-sugg
 import { getFieldsBySearchIndexId } from '@/features/search-index/search-index-fields.service';
 import { generateSlugFromName } from '@/shared/utils/slug';
 
-type Sources = { indexes: Array<{ id: string; name: string }>; externals: Array<{ id: string; name: string }>; candidates: DisplayCandidate[] };
+type Sources = { indexes: Array<{ id: string; name: string }>; externals: Array<{ id: string; name: string }>; candidates: DisplayCandidate[]; fieldsOf: Array<{ name: string; fields: Set<string> }> };
 
 /** The sources named, each checked to exist, with the fields a result can show */
 export async function readSources(indexIds: string[], externalIds: string[]): Promise<Sources> {
-  const sources: Sources = { indexes: [], externals: [], candidates: [] };
+  const sources: Sources = { indexes: [], externals: [], candidates: [], fieldsOf: [] };
   for (const id of new Set(indexIds)) {
     const index = await requireIndex(id);
     sources.indexes.push({ id, name: index.displayName });
     const fields = await getFieldsBySearchIndexId(id);
-    sources.candidates.push(...fields.filter((f) => f.includeInResponse).map((f) => ({ name: f.fieldName })));
+    const shown = fields.filter((f) => f.includeInResponse).map((f) => ({ name: f.fieldName }));
+    sources.candidates.push(...shown);
+    sources.fieldsOf.push({ name: index.displayName, fields: new Set(shown.map((f) => f.name)) });
   }
   for (const id of new Set(externalIds)) {
     const source = await getDataSourceById(id).catch(() => null);
@@ -34,7 +36,9 @@ export async function readSources(indexIds: string[], externalIds: string[]): Pr
       throw new ToolRefusal(`"${id}" is not an external index. Use connect_external_index to connect one, or the overview tool to see the data sources you can use.`);
     }
     sources.externals.push({ id, name: source.name });
-    sources.candidates.push(...(source.schema?.fields ?? []).filter((f) => f.isRetrievable !== false).map((f) => ({ name: f.name, role: f.role })));
+    const shown = (source.schema?.fields ?? []).filter((f) => f.isRetrievable !== false).map((f) => ({ name: f.name, role: f.role }));
+    sources.candidates.push(...shown);
+    sources.fieldsOf.push({ name: source.name, fields: new Set(shown.map((f) => f.name)) });
   }
   return sources;
 }

@@ -290,13 +290,17 @@ async function ownDemosMessage(userId: string, demo: string): Promise<string> {
 async function preview(demo: string, anyone: boolean, plan: Plan, grantId: string): Promise<SetupToolResult> {
   const willKeep = plan.keep.map((k) => ({ ...describeItem(k), reason: k.reason }));
   if (plan.remove.length === 0) {
-    // Nothing to delete, so nothing to confirm: tags of items that are gone are cleared now
-    const staleTagsRemoved = await clearTags(plan.stale);
+    // The first call changes nothing, so tags of items that are gone are left to the hourly sweep
     return {
-      data: { demo, nothingToRemove: willKeep.length > 0 ? 'Nothing can be removed; see willKeep for why.' : 'There is nothing to remove for this demo.', willKeep, staleTagsRemoved },
-      summary: `Cleaned up a demo: removed 0, kept ${plan.keep.length}`,
+      data: {
+        demo,
+        nothingToRemove: willKeep.length > 0 ? 'Nothing can be removed; see willKeep for why.' : 'There is nothing to remove for this demo.',
+        willKeep,
+        ...(plan.stale.length > 0 && { staleRecords: `${count(plan.stale.length, { one: 'leftover record', many: 'leftover records' })} of items that are already gone will be cleared by the hourly job.` }),
+      },
+      summary: `Looked at a demo clean-up: nothing to remove, kept ${plan.keep.length}`,
       target: { type: 'demo', name: demo },
-      ...(staleTagsRemoved === 0 && { record: false as const }),
+      record: false,
     };
   }
   const code = showCode(String(randomInt(0, 1_000_000)).padStart(6, '0'));

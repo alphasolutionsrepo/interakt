@@ -112,6 +112,12 @@ const createSearchExperienceTool = setupTool({
     const sources = await readSources(input.indexIds, input.externalSourceIds);
     checkChosen(input.display ?? {}, sources.candidates);
     const { picks, notes } = suggestDisplay(sources.candidates, input.display);
+    // An experience shows one field per role for every source, so a source without the picked field shows nothing there: say which
+    for (const [role, field] of Object.entries(picks)) {
+      for (const source of sources.fieldsOf) {
+        if (!source.fields.has(field!)) notes.push(`"${source.name}" has no field "${field}" for the ${role}, so its results show without a ${role}. Name a field every source has in display.${role}, or give the sources the same field names.`);
+      }
+    }
     const displayFields = displayFieldsOf(picks);
 
     let created: SearchExperienceWithIndexes;
@@ -159,6 +165,8 @@ const SUMMARIES_PER_MINUTE = 10;
 const SUMMARY_FAILED_CHARS = 200;
 const MAX_SEARCH_PHRASE = 200;
 const MAX_CHAT_QUESTION = 1000;
+const summaryKey = (userId: string) => `admin-mcp-summary:${userId}`;
+const limitMessage = (retryAfter?: number) => `That is more than ${SUMMARIES_PER_MINUTE} AI summaries in a minute. Try again in ${retryAfter ?? 60} seconds, or search without summary.`;
 
 const trySchema = z.object({
   experienceId: z.string().uuid().describe('The id of the search or chat experience (from create_search_experience, create_chat_experience or the overview tool)'),
@@ -167,7 +175,7 @@ const trySchema = z.object({
 });
 
 type Hit = { title: string; url: string | null };
-type Summary = { text: string; noAnswer: boolean; tokens?: number };
+type Summary = { text: string; noAnswer: boolean; tokens?: number } | { empty: true };
 
 /** Writes the AI summary of these hits as the playground does, reading its stream here; a failure is told in words */
 async function summarize(experience: SearchExperienceWithIndexes, query: string, results: Array<{ id: string; index: { id: string; name: string }; fields: Record<string, unknown> }>, total: number): Promise<Summary | { failed: string }> {
@@ -185,6 +193,8 @@ async function summarize(experience: SearchExperienceWithIndexes, query: string,
     } else if (event.type === 'done') tokens = event.usage?.totalTokens;
     else if (event.type === 'error') return { failed: cut(event.message ?? event.error ?? 'an unexpected error', SUMMARY_FAILED_CHARS) };
   }
+  // Neither text nor an outcome: the model sent nothing, and nothing is counted
+  if (!text.trim() && !noAnswer) return { empty: true };
   return { text: cut(text.trim(), SUMMARY_TEXT_CHARS), noAnswer, ...(tokens !== undefined && { tokens }) };
 }
 
@@ -214,8 +224,9 @@ const tryExperienceTool = readTool({
       }
       const problem = await chatModelProblem(experience.aiConfig, SUMMARY, 'Call again without summary, or ask an admin to set one.');
       if (problem) throw new ToolRefusal(problem);
-      const { allowed, retryAfter } = rateLimiter.check(`admin-mcp-summary:${access.userId}`, SUMMARIES_PER_MINUTE, 60_000);
-      if (!allowed) throw new ToolRefusal(`That is more than ${SUMMARIES_PER_MINUTE} AI summaries in a minute. Try again in ${retryAfter ?? 60} seconds, or search without summary.`);
+      // Looked at here so a person over the cap is refused before any search; counted only when a summary really runs (below)
+      const { remaining, retryAfter } = rateLimiter.peek(summaryKey(access.userId), SUMMARIES_PER_MINUTE, 60_000);
+      if (remaining === 0) throw new ToolRefusal(limitMessage(retryAfter));
     }
 
     // As the playground route runs it: counted as an admin test, not traced, query understanding as configured
@@ -229,7 +240,10 @@ const tryExperienceTool = readTool({
         const shaped = shapeHit(hit, origin, experience.displayConfig);
         return { title: shaped.title, url: shaped.url };
       });
-      const summarized = wantSummary && hits.length > 0
+      // The cap is charged now: the search worked and a summary is about to spend tokens
+      const charge = wantSummary && hits.length > 0 ? rateLimiter.check(summaryKey(access.userId), SUMMARIES_PER_MINUTE, 60_000) : undefined;
+      if (charge && !charge.allowed) throw new ToolRefusal(limitMessage(charge.retryAfter));
+      const summarized = charge
         ? await summarize(experience, query, hits.map(({ hit, origin }) => ({ id: hit.id, index: { id: origin.id, name: origin.name }, fields: hit.source })), results.total.value)
         : undefined;
       return { total: results.total.value, partial: failedSources.length > 0, top, summarized };
@@ -240,7 +254,8 @@ const tryExperienceTool = readTool({
     } catch (error) {
       if (error instanceof NoSourcesError) throw new ToolRefusal('That search experience has no active index to search. Check its sources in Interakt.');
       if (error instanceof SearchError) {
-        logger.warn('A search tried through an AI app failed', { experienceId, userId: access.userId });
+        // The code only: the engine's own words may repeat the phrase
+        logger.warn('A search tried through an AI app failed', { experienceId, userId: access.userId, code: (error as { code?: string }).code });
         throw new ToolRefusal('The search did not work: none of its sources answered. Check the sources in Interakt (their health), then try again.');
       }
       throw error;
@@ -248,12 +263,13 @@ const tryExperienceTool = readTool({
 
     const { summarized } = found;
     const spent = summarized && 'text' in summarized;
+    const empty = summarized && 'empty' in summarized;
     return {
       data: {
         total: found.total,
         ...(found.partial && { partial: true, note: 'One of the sources did not answer, so these results are incomplete.' }),
         top: found.top,
-        ...(summarized && ('failed' in summarized ? { summaryFailed: `The summary failed: ${summarized.failed}` } : { summary: summarized })),
+        ...(summarized && ('failed' in summarized ? { summaryFailed: `The summary failed: ${summarized.failed}` } : empty ? { summaryNote: 'No summary came back.' } : { summary: summarized })),
         ...(wantSummary && !summarized && { summaryNote: 'There were no results, so no summary was made.' }),
         ...(spent && { note: 'The summary spent AI tokens.' }),
       },
@@ -297,7 +313,7 @@ const shareExperienceTool = setupTool({
       experienceName: experience.name,
       embedConfig: {},
     });
-    const areaOn = aiAppLink === undefined ? undefined : await isAreaOn('ai-apps');
+    const areaOff = aiAppLink === true && !(await isAreaOn('ai-apps'));
     return {
       data: {
         snippet,
@@ -307,8 +323,7 @@ const shareExperienceTool = setupTool({
           aiApp: {
             on: aiAppLink,
             ...(aiAppLink && { url: mcpUrl(base, experience.slug), note: 'Anyone with this address can search what the experience shows.' }),
-            areaOn,
-            ...(!areaOn && { areaNote: 'AI apps (MCP) is turned off in Interakt, so the address will not work until an admin turns it on in Settings → Features.' }),
+            ...(areaOff && { areaOn: false, areaNote: "On, but AI apps are switched off in Settings, so the address won't answer until they're on (an admin turns them on in Settings → Features)." }),
           },
         }),
       },

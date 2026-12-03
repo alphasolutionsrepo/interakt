@@ -21,7 +21,7 @@ import { EXTERNAL_SETUP_TOOLS } from './external-tools';
 import { ToolRefusal } from './tool-types';
 
 import { performHealthCheck } from '@/features/data-source/data-source.service';
-import { searchExternalSource } from '@/features/data-source/external-search/external-search.service';
+import { getExternalSourceDocument, searchExternalSource } from '@/features/data-source/external-search/external-search.service';
 
 import { aiAppActivity } from '@/db/schema/ai-app-activity.schema';
 import { dataSources } from '@/db/schema/data-sources.schema';
@@ -309,19 +309,27 @@ describe('the address policy the server sets, and the check at every request', (
     expect(seen.filter((s) => s.host.startsWith('169.254'))).toEqual([]);
   });
 
-  it('refuses a private address at the request for a public-only source, not for one without the policy', async () => {
-    const insert = async (policy: boolean) => (await testDb.db.insert(dataSources).values({
-      name: `Private ${policy}`, slug: `private-${policy}-${++n}`, type: 'search_index_external',
-      config: { provider: 'elasticsearch', ...(policy && { addressPolicy: 'public-only' }), connection: { url: 'http://127.0.0.1:9', authType: 'none', indexName: 'p' } } as never,
-    }).returning())[0];
-    const limited = await insert(true);
+  const insertPrivate = async (provider: string, policy: boolean) => (await testDb.db.insert(dataSources).values({
+    name: `Private ${provider} ${policy}`, slug: `private-${provider}-${policy}-${++n}`, type: 'search_index_external',
+    config: { provider, ...(policy && { addressPolicy: 'public-only' }), connection: { url: 'http://127.0.0.1:9', authType: 'none', indexName: 'p' } } as never,
+  }).returning())[0];
+
+  it.each(['elasticsearch', 'azure_ai_search', 'sitecore_search'])('refuses a private address at the request for a public-only %s source, in the check and in a search, not for one without the policy', async (provider) => {
+    const limited = await insertPrivate(provider, true);
     const health = await performHealthCheck(limited.id);
     expect(health.status).toBe('error');
     expect(health.message).toMatch(/private network/);
     await expect(searchExternalSource(limited.id, { query: '', offset: 0, limit: 1 })).rejects.toThrow(/private network/);
     // Without the policy the request is made (and fails here only because nothing listens on that port)
-    const open = await performHealthCheck((await insert(false)).id);
+    const open = await performHealthCheck((await insertPrivate(provider, false)).id);
     expect(open.message).not.toMatch(/private network/);
+  });
+
+  it.each(['elasticsearch', 'azure_ai_search'])('holds fetching one document of a public-only %s source to the policy too (the connector\'s getDocument)', async (provider) => {
+    const limited = await insertPrivate(provider, true);
+    await expect(getExternalSourceDocument(limited.id, 'doc-1')).rejects.toThrow(/private network/);
+    const open = await insertPrivate(provider, false);
+    await expect(getExternalSourceDocument(open.id, 'doc-1')).rejects.not.toThrow(/private network/);
   });
 });
 

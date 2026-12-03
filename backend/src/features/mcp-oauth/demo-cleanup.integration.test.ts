@@ -267,6 +267,17 @@ describe('what is kept, and why', () => {
     expect(await testDb.db.select().from(searchExperienceExternalSources).where(eq(searchExperienceExternalSources.searchExperienceId, other.data.experienceId))).toHaveLength(1);
   });
 
+  it('keeps a data source that a tool outside the demo uses', async () => {
+    const d = await makeDemo();
+    await testDb.db.insert(tools).values({ name: 'Find things', slug: `find-things-${++n}`, aiDescription: 'Finds things', dataSourceId: d.dataSourceId } as never);
+    const preview = await clean({ demo: d.demo });
+    const kept = preview.data.willKeep.find((k: { kind: string }) => k.kind === 'data source');
+    expect(kept.reason).toBe('Still used by 1 tool that is not part of this demo. Remove that first, or keep this.');
+    await clean({ demo: d.demo, confirm: preview.data.confirm });
+    expect(await testDb.db.select().from(dataSources).where(eq(dataSources.id, d.dataSourceId))).toHaveLength(1);
+    expect((await testDb.db.select().from(tools)).every((t) => t.dataSourceId === d.dataSourceId)).toBe(true);
+  });
+
   it('keeps an item someone else changed since the demo made it, and does not name them', async () => {
     const d = await makeDemo();
     await testDb.db.update(searchExperiences).set({ updatedBy: OTHER }).where(eq(searchExperiences.id, d.experienceId));
@@ -364,15 +375,17 @@ describe('tags of items that are gone, and nothing to remove', () => {
     expect(await tagsOf(d.demo)).toEqual([]);
   });
 
-  it('says there is nothing to remove when only a stale tag is left, clears it, and writes a record only then', async () => {
+  it('says there is nothing to remove when only a stale tag is left, and changes nothing and writes no record', async () => {
     const [ghost] = await testDb.db.insert(searchIndex).values({ name: 'ghost-2', displayName: 'Ghost 2', searchType: 'lexical' }).returning();
     await testDb.db.insert(demoItems).values({ kind: 'search-index', itemId: ghost!.id, demoName: 'Only a ghost', userId: USER, clientId: 'app-1', grantId: 'g1', appName: 'App' });
     await testDb.db.delete(searchIndex).where(eq(searchIndex.id, ghost!.id));
+    await testDb.db.delete(aiAppActivity);
+    const before = await stored();
     const answer = await clean({ demo: 'Only a ghost' });
-    expect(answer.data).toMatchObject({ nothingToRemove: 'There is nothing to remove for this demo.', staleTagsRemoved: 1 });
+    expect(answer.data).toMatchObject({ nothingToRemove: 'There is nothing to remove for this demo.', staleRecords: expect.stringContaining('1 leftover record') });
     expect(answer.data.confirm).toBeUndefined();
-    expect(await tagsOf('Only a ghost')).toEqual([]);
-    expect((await records()).map((r) => r.summary)).toEqual(['Cleaned up a demo: removed 0, kept 0']);
+    expect(await stored()).toBe(before);
+    expect(await records()).toEqual([]);
   });
 });
 

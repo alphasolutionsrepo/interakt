@@ -37,6 +37,10 @@ describe('the recipes', () => {
   it('end with the clean-up, and every tool that makes something is told to pass the demo name', () => {
     for (const recipe of RECIPES) expect(recipe.steps.at(-1)!.tool).toBe('clean_up_demo');
     expect(RECIPES[0]!.steps[0]!.do).toMatch(/Pass the demo name as `demo`/);
+    for (const recipe of RECIPES) {
+      for (const step of recipe.steps.filter((st) => ['create_index', 'connect_external_index', 'create_search_experience'].includes(st.tool))) expect(step.do, `${recipe.id}: ${step.tool}`).toContain('the same `demo` name');
+    }
+    expect(demoRecipesTool.description).toMatch(/pass it as `demo` on every tool that makes something/);
   });
 });
 
