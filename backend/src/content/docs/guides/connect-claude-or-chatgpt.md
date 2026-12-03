@@ -34,12 +34,14 @@ Apps sign in as public clients with PKCE: Interakt never issues or stores a clie
 Every connection starts out read-only: the app can view your Interakt setup but can't change anything. This protects you from a link someone else sends you: if a colleague started a connection in their own AI app and sent you the sign-in link, clicking **Allow** would connect their app as you. So a connection that wants to change something needs a 6-digit code that only the AI app that holds it can show, and that you enter in Interakt:
 
 1. In the AI app, ask it to request write access (it calls the **Request write access** tool), or ask it to make a change. It shows a code such as `482-913` and says where to enter it. The code expires in 10 minutes.
-2. In Interakt, open **Connected AI apps** (My account). The connection says **Read-only · code pending**. Enter the code under **Code from** the app and choose **Grant write access**.
-3. The connection now says **Write access**, with when it was granted. A wrong code is refused; after 5 wrong codes the code is void and the app has to show a new one.
+2. In Interakt, open **Connected AI apps** (My account). The connection says **Read-only · code pending**. Enter the code under **Code from** the app and choose **Grant write access**. Only enter a code shown in your own AI app: if someone sent you a code, don't enter it.
+3. The connection now says **Write access**, with when it was granted and when it ends. A wrong code is refused; after 5 wrong codes the code is void and the app has to show a new one.
+
+Write access lasts 30 days. After that the connection is read-only again: it keeps reading, and the next change asks for a new code.
 
 Only the person the connection acts as can do this, not a user manager and not an Admin. To take it back, choose **Revoke write access**; the next change needs a new code. Disconnecting, changing the password and deactivating the person also remove it.
 
-Every change an app makes as you, and every one it is refused, is written to the activity record: choose **Activity** on a connection to see the latest 20 (user managers see them on the Users page too). The record keeps short plain descriptions, never keys or document contents, for a year.
+Every change an app makes as you, and every one it is refused, is written to the activity record: choose **Activity** on a connection to see the latest 20 (user managers see them on the Users page too). What an app did stays listed after you disconnect it, under **Activity of disconnected apps** on the same page; user managers see that of the people they manage on the Users page. The record keeps short plain descriptions, never keys or document contents, for a year.
 
 ## See and disconnect connected apps
 
