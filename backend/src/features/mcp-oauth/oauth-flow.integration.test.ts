@@ -2038,9 +2038,11 @@ describe('an AI app is read-only until its person enters the code it shows', () 
       expect((await listConnections({ userId: person.id }))[0].changes).toMatchObject({ state: 'code-pending', since: null, until: null });
       expect((await tool(accessToken, 'request_write_access')).content[0].text).toContain('This connection is read-only.');
       expect((await tool(accessToken, 'overview')).isError).toBeUndefined();
-      // The new code grants it again, for another 30 days
+      // The new code grants it again, for another 30 days from now
       expect((await pair(person, grantId, codeIn(refused))).status).toBe(200);
-      expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('write-access');
+      const [again] = (await rowsOf(grantId)).filter((r) => r.kind === 'GrantPairing');
+      expect(Math.abs(again.expiresAt!.getTime() - (Date.now() + 30 * 86_400_000))).toBeLessThan(60_000);
+      expect((await listConnections({ userId: person.id }))[0].changes).toMatchObject({ state: 'write-access', until: again.expiresAt!.toISOString() });
     });
 
     it('a grant with no end (made before write access lapsed) counts as none everywhere: the gate, request_write_access and the list', async () => {
@@ -2207,6 +2209,17 @@ describe('an AI app is read-only until its person enters the code it shows', () 
         expect(summaries).toHaveLength(50);
         expect(summaries.slice(0, 3)).toEqual(['No connection kept', 'Change 0', 'Change 1']);
         expect(summaries).not.toContain('Change 49');
+      });
+
+      it('a record of a person who has since been deleted is not listed, not even to an Admin (as in the connections list), and does not fail the list', async () => {
+        const gone = await makeUser(VIEWER);
+        await testDb.db.insert(aiAppActivity).values({ userId: gone.id, clientId: 'c', grantId: 'g-of-deleted', appName: 'Old app', tool: 'x', outcome: 'done', summary: 'Made before deletion' });
+        await testDb.db.delete(user).where(eq(user.id, gone.id));
+        const admin = await makeUser(ADMIN_ROLE_ID);
+        const seen = await readPast(admin, 'all');
+        expect(seen.status).toBe(200);
+        // mayManage treats a deleted person as not one to show: nothing of theirs
+        expect(seen.body.data!.filter((r) => r.userId === gone.id)).toEqual([]);
       });
 
       it('a record with no connection is listed while another app of the person is still connected', async () => {
