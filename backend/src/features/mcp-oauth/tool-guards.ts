@@ -63,15 +63,27 @@ export type FoundExperience =
   | { kind: 'search'; experience: SearchExperienceWithIndexes }
   | { kind: 'chat'; experience: NonNullable<Awaited<ReturnType<typeof getAIExperienceById>>> };
 
-/** The experience, search or chat, or a refusal that says it was not found (an id that names none reads the same as one the person may not see) */
-export async function requireAnyExperience(experienceId: string): Promise<FoundExperience> {
+const EXPERIENCE_NOT_FOUND = 'That experience was not found. Use the overview tool to see the experiences you can use.';
+
+/**
+ * The experience, search or chat, or a refusal that says it was not found (an id that names none
+ * reads the same as one the person may not see). With `needs`, an experience of a kind whose
+ * permission the person lacks reads as not found too, so the answer never says what kind an id is.
+ */
+export async function requireAnyExperience(experienceId: string, needs?: Record<'search' | 'chat', Permission>, access?: UserAccess): Promise<FoundExperience> {
   if (isUuidShape(experienceId)) {
     const search = await getSearchExperienceWithIndexes(experienceId).catch(() => null);
-    if (search) return { kind: 'search', experience: search };
+    if (search) {
+      if (needs && access && !can(access, needs.search)) throw new ToolRefusal(EXPERIENCE_NOT_FOUND);
+      return { kind: 'search', experience: search };
+    }
     const chat = await getAIExperienceById(experienceId).catch(() => null);
-    if (chat) return { kind: 'chat', experience: chat };
+    if (chat) {
+      if (needs && access && !can(access, needs.chat)) throw new ToolRefusal(EXPERIENCE_NOT_FOUND);
+      return { kind: 'chat', experience: chat };
+    }
   }
-  throw new ToolRefusal('That experience was not found. Use the overview tool to see the experiences you can use.');
+  throw new ToolRefusal(EXPERIENCE_NOT_FOUND);
 }
 
 /** Throws unless the person may change this row (an index by default): Admins any, anyone else not a built-in one */

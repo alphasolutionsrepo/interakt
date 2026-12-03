@@ -294,7 +294,8 @@ const shareExperienceTool = setupTool({
   inputSchema: shareSchema,
   async run({ experienceId, aiAppLink }, { access }) {
     requireAnyOf(access, 'search-experiences:edit', 'ai-experiences:edit');
-    const found = await requireAnyExperience(experienceId);
+    // A kind the role may not edit reads as not found, so the answer does not say what kind an id is
+    const found = await requireAnyExperience(experienceId, { search: 'search-experiences:edit', chat: 'ai-experiences:edit' }, access);
     if (found.kind === 'chat') return shareChat(found.experience, aiAppLink, access);
     requireAll(access, 'search-experiences:edit');
     await requireArea('search');

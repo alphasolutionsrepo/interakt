@@ -74,10 +74,10 @@ vi.mock('@/features/guardrails/topic-gate.service', async (original) => ({
   },
 }));
 // The experience service, with its create made to fail on demand
-const creating = vi.hoisted(() => ({ failWith: undefined as Error | undefined, failAfterSaving: undefined as Error | undefined }));
+const creating = vi.hoisted(() => ({ failWith: undefined as Error | undefined, failAfterSaving: undefined as Error | undefined, rival: undefined as { userId: string } | undefined }));
 vi.mock('@/features/ai-experience/ai-experience.service', async (original) => {
   const real = (await original()) as typeof import('@/features/ai-experience/ai-experience.service');
-  return { ...real, createAIExperience: async (...args: Parameters<typeof real.createAIExperience>) => { if (creating.failWith) throw creating.failWith; const saved = await real.createAIExperience(...args); if (creating.failAfterSaving) throw creating.failAfterSaving; return saved; } };
+  return { ...real, createAIExperience: async (...args: Parameters<typeof real.createAIExperience>) => { if (creating.rival) { await real.createAIExperience({ ...args[0], toolIds: [] }, creating.rival.userId); creating.rival = undefined; } if (creating.failWith) throw creating.failWith; const saved = await real.createAIExperience(...args); if (creating.failAfterSaving) throw creating.failAfterSaving; return saved; } };
 });
 // The tools service, with making tools failing partway on a call, and removing a tool failing, on demand
 const tooling = vi.hoisted(() => ({ calls: 0, failOnCall: 0, failDelete: false }));
@@ -198,6 +198,7 @@ beforeEach(async () => {
   topics.fails = false;
   creating.failWith = undefined;
   creating.failAfterSaving = undefined;
+  creating.rival = undefined;
   tooling.calls = 0;
   tooling.failOnCall = 0;
   tooling.failDelete = false;
@@ -460,7 +461,7 @@ describe('create_chat_experience', () => {
     expect(body.left.some((l) => l.startsWith('the chat experience'))).toBe(false);
     expect(body.left.filter((l) => l.startsWith('the tool "')).length).toBeGreaterThanOrEqual(3);
     expect(body.left.filter((l) => l.startsWith('the data source "'))).toHaveLength(1);
-    expect(body.note).toMatch(/could not be created, and these could not be removed: .*clean_up_demo/);
+    expect(body.note).toMatch(/could not be created: .*These could not be removed: .*clean_up_demo/);
     expect(await testDb.db.select().from(aiExperiences).where(eq(aiExperiences.name, name))).toEqual([]);
     const [row] = await testDb.db.select().from(aiAppActivity);
     expect(row).toMatchObject({ tool: 'create_chat_experience', outcome: 'failed' });
@@ -468,6 +469,31 @@ describe('create_chat_experience', () => {
     // What is left is still tagged, so clean_up_demo finds it
     tooling.failDelete = false;
     expect((await testDb.db.select().from(demoItems).where(eq(demoItems.kind, 'tool'))).length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('never deletes an experience at the same address that another person made at the same time, and names it', async () => {
+    const indexId = await makeIndex();
+    const name = nextName();
+    // Another person's experience takes the address while this call is still making its own, which then fails
+    creating.rival = { userId: '00000000-0000-4000-8000-0000000000ee' };
+    creating.failWith = new Error('Tool "x" is not active');
+    const out = await call('create_chat_experience', { name, indexIds: [indexId] });
+    expect(out.outcome).toBe('failed');
+    expect(out.data.note).toMatch(/could not be created: Tool "x" is not active\. These could not be removed: a chat experience named ".*" at the same address, which was not made by this call/);
+    const rows = await testDb.db.select().from(aiExperiences).where(eq(aiExperiences.createdBy, '00000000-0000-4000-8000-0000000000ee'));
+    expect(rows).toHaveLength(1);
+    // What this call made itself is gone
+    expect((await testDb.db.select().from(dataSources).where(eq(dataSources.searchIndexId, indexId)))).toEqual([]);
+  });
+
+  it('says why it failed before what it could not remove, in plain words only', async () => {
+    const indexId = await makeIndex();
+    creating.failAfterSaving = new Error('engine said secret-token-123');
+    tooling.failDelete = true;
+    const out = await call('create_chat_experience', { name: nextName(), indexIds: [indexId] });
+    expect(out.data.note).toMatch(/^The chat experience could not be created: an unexpected error \(it is in the server log\)\. These could not be removed: /);
+    expect(JSON.stringify([out, logs.filter((l) => l.level !== 'error')])).not.toContain('secret-token-123');
+    expect(logs.some((l) => l.level === 'error' && l.message.includes('Creating a chat experience failed'))).toBe(true);
   });
 
   it('has the counts and the name only in the change record', async () => {
@@ -582,6 +608,13 @@ describe('try_experience on a chat experience', () => {
     expect(await testDb.db.select().from(aiAppActivity)).toEqual([]);
   });
 
+  it('refuses a blank question like the playground does, without asking the model', async () => {
+    const experienceId = await makeChat();
+    const before = model.calls.length;
+    await expect(call('try_experience', { experienceId, query: '   ' })).rejects.toThrow(/The question is blank/);
+    expect(model.calls.length).toBe(before);
+  });
+
   it('needs playground:use, and says when an id names no experience', async () => {
     const experienceId = await makeChat();
     await expect(call('try_experience', { experienceId, query: 'jackets' }, role(['ai-experiences:view']))).rejects.toThrow(/does not hold playground:use/);
@@ -616,7 +649,16 @@ describe('share_experience on a chat experience', () => {
     await testDb.db.update(aiExperiences).set({ isBuiltIn: true }).where(eq(aiExperiences.id, experienceId));
     await expect(call('share_experience', { experienceId }, editor)).rejects.toThrow(/Admin/);
     expect((await call('share_experience', { experienceId })).data.snippet).toContain('<script');
-    await expect(call('share_experience', { experienceId }, role(['search-experiences:edit']))).rejects.toThrow(/does not hold ai-experiences:edit/);
+    // A role that edits only the other kind is told the same as for an id that names nothing
+    const search = await call('create_search_experience', { name: `Search ${++n}`, indexIds: [await makeIndex()] });
+    const unknown = '00000000-0000-4000-8000-000000000999';
+    const refusals = await Promise.all([
+      call('share_experience', { experienceId }, role(['search-experiences:edit'])).catch((e: Error) => e.message),
+      call('share_experience', { experienceId: search.data.experienceId }, role(['ai-experiences:edit'])).catch((e: Error) => e.message),
+      call('share_experience', { experienceId: unknown }, role(['ai-experiences:edit'])).catch((e: Error) => e.message),
+    ]);
+    expect(new Set(refusals).size).toBe(1);
+    expect(refusals[0]).toMatch(/That experience was not found/);
     await expect(call('share_experience', { experienceId }, role(['playground:use']))).rejects.toThrow(/does not hold search-experiences:edit or ai-experiences:edit/);
   });
 
