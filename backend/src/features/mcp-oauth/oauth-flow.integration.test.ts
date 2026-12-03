@@ -2057,6 +2057,16 @@ describe('an AI app is read-only until its person enters the code it shows', () 
       expect((await listConnections({ userId: person.id }))[0].changes).toMatchObject({ state: 'write-access', until: expect.any(String) });
     });
 
+    it('revoking one that has lapsed answers success, removes it, and records nothing', async () => {
+      const { person, grantId, code } = await waiting();
+      await pair(person, grantId, code);
+      await lapse(grantId);
+      const before = (await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.grantId, grantId))).length;
+      expect((await unpair(person, grantId)).status).toBe(200);
+      expect(await rowsOf(grantId)).toEqual([]);
+      expect(await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.grantId, grantId))).toHaveLength(before);
+    });
+
     it('the hourly cleanup removes a lapsed one', async () => {
       const { person, grantId, code } = await waiting();
       await pair(person, grantId, code);
@@ -2203,6 +2213,15 @@ describe('an AI app is read-only until its person enters the code it shows', () 
         const person = await oneGoneOneLeft();
         await testDb.db.insert(aiAppActivity).values({ userId: person.id, clientId: 'c', grantId: null, appName: 'Old app', tool: 'x', outcome: 'done', summary: 'No connection kept' });
         expect((await readPast(person)).body.data![0].summary).toBe('No connection kept');
+      });
+
+      it('with ?scope=all, a user manager who may manage none of the people with records gets an empty list', async () => {
+        await oneGoneOneLeft(ADMIN_ROLE_ID);
+        const [bare] = await testDb.db.insert(roles).values({ name: `Bare managers ${++n}`, permissions: ['users:read', 'users:manage'] }).returning();
+        const seen = await readPast(await makeUser(bare.id), 'all');
+        expect(seen.status).toBe(200);
+        // May manage only themselves (they have no records): nothing of anyone else
+        expect(seen.body.data).toEqual([]);
       });
 
       it('are your own only, without ?scope=all', async () => {

@@ -108,11 +108,11 @@ export async function tryCode(grantId: string, typed: string, by: string): Promi
   return 'paired';
 }
 
-/** Revokes write access: the next change needs a new code. Whether there was write access to revoke. */
+/** Revokes write access: the next change needs a new code. Whether there was write access to revoke (one that had lapsed, or had no end, was none: see writeAccessUntil). */
 export async function unpair(grantId: string): Promise<boolean> {
-  const removed = await db.delete(oauthRecords).where(and(eq(oauthRecords.kind, GRANT_PAIRING), eq(oauthRecords.id, grantId))).returning({ id: oauthRecords.id });
+  const removed = await db.delete(oauthRecords).where(and(eq(oauthRecords.kind, GRANT_PAIRING), eq(oauthRecords.id, grantId))).returning({ expiresAt: oauthRecords.expiresAt });
   await new PostgresOAuthAdapter(PAIRING_CODE).destroy(grantId);
-  return removed.length > 0;
+  return removed.some((r) => r.expiresAt !== null && r.expiresAt > new Date());
 }
 
 /** What each of these connections may do, by grant id (one that is not in the map only looks) */
