@@ -33,12 +33,13 @@ import { withAnalyticsSource } from '@/features/analytics/analytics-source-conte
 import { createSummaryStream } from '@/features/chat/summary-stream';
 import { BUNDLE_PATH, buildEmbedSnippet, DEFAULT_CONTAINER_ID } from '@/features/embed/build-snippet';
 import { isAreaOn } from '@/features/feature-switches/feature-switches.service';
+import { mcpUnreachableReason } from '@/features/mcp/mcp-endpoint';
 import { shapeHit } from '@/features/mcp/mcp-results';
 import { mcpUrl } from '@/features/mcp/mcp-setup';
 import { SearchError } from '@/features/search/search.types';
 import { displayFieldsOf, suggestDisplay, type DisplayCandidate, type DisplayPicks } from '@/features/search-experience/display-suggestions';
 import { executeExperienceSearch, NoSourcesError } from '@/features/search-experience/experience-search';
-import { createSearchExperienceSchema, summarizeAPIRequestSchema } from '@/features/search-experience/search-experience.schemas';
+import { createSearchExperienceSchema, slugSchema, summarizeAPIRequestSchema } from '@/features/search-experience/search-experience.schemas';
 import { createSearchExperience, isSlugAvailable, updateSearchExperience, ValidationError } from '@/features/search-experience/search-experience.service';
 import type { SearchExperienceWithIndexes } from '@/features/search-experience/search-experience.types';
 import { runWithTelemetryLevel } from '@/features/telemetry';
@@ -101,7 +102,7 @@ const createSearchExperienceTool = setupTool({
       throw new ToolRefusal('Say what to search: indexIds (from create_index) and/or externalSourceIds (from connect_external_index).');
     }
     const slug = experienceSlug(input.name, 'search');
-    if (slug.length < 3) throw new ToolRefusal('That name has too few letters or digits to make an address from. Choose another name.');
+    if (!slugSchema.safeParse(slug).success) throw new ToolRefusal('That name has too few letters or digits to make an address from. Choose another name.');
     if (!(await isSlugAvailable(slug))) throw new ToolRefusal(`A search experience with the address "${slug}" already exists. Choose another name.`);
     if (input.aiSummary) {
       await requireArea('ai-summaries');
@@ -284,6 +285,24 @@ const shareSchema = z.object({
   aiAppLink: z.boolean().optional().describe('true: let AI apps such as Claude and ChatGPT search this experience at its own address (anyone with the address can search what it shows). false: stop that. Left out: unchanged'),
 });
 
+/** What the AI-app address is, and whether it answers now (the endpoint's own checks, plus the AI apps switch), with what to do when it does not */
+async function aiAppAnswer(experience: SearchExperienceWithIndexes, on: boolean, base: string) {
+  if (!on) return { on: false };
+  const reason = mcpUnreachableReason({ mcpAccess: 'open', isActive: experience.isActive, isBuiltIn: experience.isBuiltIn });
+  const problems = [
+    ...(reason === 'inactive' ? ['The experience is deactivated, so the address will not answer: activate it on its page in Interakt.'] : []),
+    ...(reason === 'built-in' ? ['This is a built-in experience, which AI apps cannot reach.'] : []),
+    ...((await isAreaOn('ai-apps')) ? [] : ["AI apps are switched off in Settings, so the address won't answer until they're on: an admin turns them on in Settings → Features."]),
+  ];
+  return {
+    on: true,
+    url: mcpUrl(base, experience.slug),
+    note: 'Anyone with this address can search what the experience shows.',
+    answersNow: problems.length === 0,
+    ...(problems.length > 0 && { problems }),
+  };
+}
+
 const shareExperienceTool = setupTool({
   name: 'share_experience',
   title: 'Share search experience',
@@ -302,9 +321,6 @@ const shareExperienceTool = setupTool({
     const { experience } = found;
     await requireChangeable(access, experienceId, 'search-experience');
 
-    if (aiAppLink !== undefined && (experience.mcpAccess === 'open') !== aiAppLink) {
-      await updateSearchExperience(experienceId, { mcpAccess: aiAppLink ? 'open' : 'off' }, access.userId);
-    }
     const base = publicBaseUrl();
     const snippet = buildEmbedSnippet({
       widget: 'search',
@@ -314,19 +330,18 @@ const shareExperienceTool = setupTool({
       experienceName: experience.name,
       embedConfig: {},
     });
-    const areaOff = aiAppLink === true && !(await isAreaOn('ai-apps'));
+    const aiApp = aiAppLink === undefined ? undefined : await aiAppAnswer(experience, aiAppLink, base);
+    // The one change is made last, after everything that can fail, so a failure before it leaves the experience as it was
+    if (aiAppLink !== undefined && (experience.mcpAccess === 'open') !== aiAppLink) {
+      await updateSearchExperience(experienceId, { mcpAccess: aiAppLink ? 'open' : 'off' }, access.userId);
+    }
     return {
       data: {
         snippet,
+        ...(!experience.isActive && { deactivated: 'This experience is deactivated, so the widget shows no results until it is activated: activate it on its page in Interakt.' }),
         ...(experience.allowedOrigins.length === 0 && { note: 'Any website may use this code. To restrict it, set allowed origins for the experience in Interakt.' }),
         adminPage: `${base}/search-experiences/${experienceId}`,
-        ...(aiAppLink !== undefined && {
-          aiApp: {
-            on: aiAppLink,
-            ...(aiAppLink && { url: mcpUrl(base, experience.slug), note: 'Anyone with this address can search what the experience shows.' }),
-            ...(areaOff && { areaOn: false, areaNote: "On, but AI apps are switched off in Settings, so the address won't answer until they're on (an admin turns them on in Settings → Features)." }),
-          },
-        }),
+        ...(aiApp && { aiApp }),
       },
       summary: `Shared search experience "${experience.name}"${aiAppLink === undefined ? '' : `; AI-app link ${aiAppLink ? 'on' : 'off'}`}`,
       target: { type: 'search-experience', id: experienceId, name: experience.name },

@@ -47,5 +47,6 @@ export async function readSources(indexIds: string[], externalIds: string[]): Pr
 export function experienceSlug(name: string, prefix: 'search' | 'chat'): string {
   const slug = generateSlugFromName(name);
   if (!slug) return '';
-  return /^[a-z]/.test(slug) ? slug : `${prefix}-${slug}`.slice(0, 100);
+  // A name that starts with a digit gets a prefix, within the length limit and not ending in a hyphen
+  return (/^[a-z]/.test(slug) ? slug : `${prefix}-${slug}`).slice(0, 100).replace(/-+$/, '');
 }
