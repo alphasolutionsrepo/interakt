@@ -42,6 +42,7 @@ import { deleteTool, getToolsByDataSourceId, splitReadyToAssign } from '@/featur
 import type { Tool } from '@/features/tools/tools.types';
 import { rateLimiter } from '@/shared/api/rate-limit';
 import { streamEvents } from '@/shared/api/stream-events';
+import { AppError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
 import { generateSlugFromName } from '@/shared/utils/slug';
 import { z } from '@/shared/validation/zod';
@@ -77,12 +78,8 @@ type CreateInput = z.infer<typeof createSchema>;
 /** What this call made, recorded as soon as each item exists so a failure at any point can take it all away */
 type Made = {
   experience?: { id: string; name: string };
-  /** The address the experience was to be made with: a row under it after a failure is this call's, since it was free when the call began */
-  slug?: string;
-  /** Who is making it and when the call began: the row under the address is this call's only if both match */
-  by?: { userId: string; startedAt: Date };
-  /** An experience under the address that could not be tied to this call: left alone */
-  untied?: string;
+  /** Set once the experience is being saved: the address and name it was to have, for a note if it fails without giving back an id */
+  saving?: { slug: string; name: string };
   /** Data sources this call made (all their tools are this call's) */
   sources: Array<{ id: string; name: string }>;
   /** Tools this call made */
@@ -159,14 +156,12 @@ async function tryRemove(left: string[], describe: string, remove: () => Promise
 async function undo(made: Made, userId: string): Promise<string[]> {
   const left: string[] = [];
   let experienceLeft = false;
-  // A failure inside the service may come after its row was written, so the row is looked for by its address
-  // It is this call's only if it was made by this person since the call began; otherwise it is someone else's and stays
-  if (!made.experience && made.slug && made.by) {
-    const row = await getAIExperienceBySlug(made.slug).catch(() => null);
-    if (row) {
-      if (row.createdBy === made.by.userId && row.createdAt.getTime() >= made.by.startedAt.getTime() - 2000) made.experience = { id: row.id, name: row.name };
-      else made.untied = row.name;
-    }
+  // An experience is removed only by the id the service gave back: a row found by its address cannot be told from another call's
+  // (the service removes its own row when it fails after saving it). If it failed without an id and a row is at the address, it is named, not touched.
+  let unsure: string | undefined;
+  if (!made.experience && made.saving) {
+    const row = await getAIExperienceBySlug(made.saving.slug).catch(() => null);
+    if (row) unsure = `a chat experience named "${row.name}" may have been saved at the address "${made.saving.slug}" (it cannot be told from one saved by someone else, so it was not removed; check it in Interakt)`;
   }
   if (made.experience) {
     const { id, name } = made.experience;
@@ -195,6 +190,7 @@ async function undo(made: Made, userId: string): Promise<string[]> {
     if (toolLeft) { left.push(`the data source "${name}"`); continue; }
     if (await tryRemove(left, `the data source "${name}"`, () => deleteDataSource(id, userId), { dataSourceId: id, userId })) await untagQuietly('data-source', id);
   }
+  if (unsure) left.push(unsure);
   return left;
 }
 
@@ -209,9 +205,6 @@ async function untagQuietly(kind: DemoKind, id: string): Promise<void> {
 
 /** A message without its closing full stop, so a sentence added after it does not double it */
 const plain = (message: string) => message.replace(/[.\s]+$/, '');
-
-/** The plain errors the services throw for something the person can fix are told as they are */
-const isFixable = (error: unknown) => error instanceof Error && /already exists|not found|not active|isn't set up/.test(error.message);
 
 const createChatExperienceTool = setupTool({
   name: 'create_chat_experience',
@@ -228,7 +221,7 @@ const createChatExperienceTool = setupTool({
     const { sources, reused, toMake, model } = await checkBeforeCreating(access, input, slug);
     const who: DemoMaker = { userId: access.userId, clientId, grantId };
     const label = input.demo ?? input.name;
-    const made: Made = { sources: [], tools: [], before: new Map(), slug, by: { userId: access.userId, startedAt: new Date() } };
+    const made: Made = { sources: [], tools: [], before: new Map() };
 
     try {
       // New data sources, one for each index that had none
@@ -268,6 +261,7 @@ const createChatExperienceTool = setupTool({
       }
 
       const guardrail = { enabled: false, rules: [] as unknown[], onBlock: { message: DEFAULT_BLOCK_MESSAGE } };
+      made.saving = { slug, name: input.name };
       const created = await createAIExperience(createAIExperienceSchema.parse({
         name: input.name,
         slug,
@@ -294,15 +288,14 @@ const createChatExperienceTool = setupTool({
         ...model,
         toolIds: ready.map((t) => t.id),
       }), access.userId);
-      if (created) made.experience = { id: created.id, name: created.name };
-      if (!created) throw new Error('The chat experience was saved but could not be read back');
+      made.experience = { id: created.id, name: created.name };
       const tagged = await tagDemo('ai-experience', created.id, who, label);
 
       const rule = (created.guardrailConfig?.inputGuardrail?.rules ?? []).find((r) => r.type === 'topic_gate');
       const learned = ((rule?.config as { termEmbeddings?: unknown[] } | undefined)?.termEmbeddings ?? []).length > 0;
       const notes = [
         ...notReady.map((reason) => `Left out of the assistant: ${reason}`),
-        ...(input.topics?.length && !learned ? ['The topic rule was saved without the terms it matches on (the embedding model did not answer), so every question is let through. Open the experience in Interakt, go to its guardrails and save the topics again once the model works.'] : []),
+        ...(input.topics?.length && !learned ? ['The topics could not be set up: the rule was saved without the terms it matches on (the embedding model did not answer), so every question is let through. Open the experience in Interakt, go to its guardrails and save the topics again once the model works.'] : []),
       ];
       const sourceList = [
         ...sources.indexes.map((s) => ({ kind: 'index', name: s.name })),
@@ -317,26 +310,25 @@ const createChatExperienceTool = setupTool({
           sources: sourceList,
           tools: usable.map((t) => ({ name: t.name, operation: t.operation, made: madeNow.has(t.id), inExperience: ready.some((r) => r.id === t.id) })),
           notes,
-          topics: input.topics?.length ? 'on' : 'off',
+          topics: !input.topics?.length ? 'off' : learned ? 'on' : 'could not be set up',
           demo: tagged,
           next: 'Call try_experience with this experienceId to ask it a question (spends AI tokens), then share_experience to get the embed code.',
         },
-        summary: `Created chat experience "${created.name}" with ${ready.length} ${ready.length === 1 ? 'tool' : 'tools'} on ${sourceList.length} ${sourceList.length === 1 ? 'source' : 'sources'} (topics ${input.topics?.length ? 'on' : 'off'})`,
+        summary: `Created chat experience "${created.name}" with ${ready.length} ${ready.length === 1 ? 'tool' : 'tools'} on ${sourceList.length} ${sourceList.length === 1 ? 'source' : 'sources'} (topics ${!input.topics?.length ? 'off' : learned ? 'on' : 'not set up'})`,
         target: { type: 'ai-experience', id: created.id, name: created.name },
       };
     } catch (error) {
       // Whatever was made, at whatever point it failed, is taken away; what could not be is named
       const left = await undo(made, access.userId);
       // What went wrong, in plain words only: what the person can fix is told as it is, anything else (an engine's or a model's own text) is not
-      const expected = error instanceof ToolRefusal || isFixable(error);
+      const expected = error instanceof ToolRefusal || (error instanceof AppError && error.status < 500);
       const reason = expected ? plain((error as Error).message) : 'an unexpected error (it is in the server log)';
       if (!expected) logger.error('Creating a chat experience failed', error instanceof Error ? error : new Error(String(error)), { userId: access.userId });
-      if (made.untied) left.push(`a chat experience named "${made.untied}" at the same address, which was not made by this call and was left as it is`);
       if (left.length > 0) {
         const note = `The chat experience could not be created: ${reason}. These could not be removed: ${left.join(', ')}. Remove them in Interakt, or run clean_up_demo for this demo.`;
         return { data: { note, left }, summary: `Could not create chat experience "${input.name}"; ${left.length} ${left.length === 1 ? 'item' : 'items'} could not be removed`, target: { type: 'ai-experience', name: input.name }, outcome: 'failed' };
       }
-      if (isFixable(error)) throw new ToolRefusal(`${plain((error as Error).message)}. Nothing was created.`);
+      if (expected) throw new ToolRefusal(`${plain((error as Error).message)}. Nothing was created.`);
       throw error;
     }
   },
@@ -351,9 +343,10 @@ const FAILED_CHARS = 200;
 type ChatExperience = NonNullable<Awaited<ReturnType<typeof getAIExperienceById>>>;
 
 /** One question to a chat experience, as the playground asks it: a new conversation each time, counted as the admin testing and not traced. Always spends AI tokens. */
-export async function tryChat(experience: ChatExperience, question: string, wantSummary: boolean, access: UserAccess): Promise<{ data: Record<string, unknown> }> {
+export async function tryChat(experience: ChatExperience, rawQuestion: string, wantSummary: boolean, access: UserAccess): Promise<{ data: Record<string, unknown> }> {
   await requireArea('chat');
-  if (!question.trim()) throw new ToolRefusal('The question is blank. Say what to ask the chat experience.');
+  const question = rawQuestion.trim();
+  if (!question) throw new ToolRefusal('The question is blank. Say what to ask the chat experience.');
   if (wantSummary) throw new ToolRefusal('A chat experience has no AI summary. Call again without summary.');
   if (!experience.isActive) throw new ToolRefusal('That chat experience is deactivated, so it cannot be asked. Activate it in its settings in Interakt, then try again.');
   const problem = await chatModelProblem(experience, CHAT, 'Set a model on the experience, or ask an admin to set a default.');
@@ -382,11 +375,12 @@ export async function tryChat(experience: ChatExperience, question: string, want
     return { text, shownAs, turnedAway, tokens, failed, toolsUsed: [...calls.values()] };
   };
   const result = await runWithTelemetryLevel('off', run);
+  // A turn that failed, or answered with nothing, is a failed try (it may still have spent tokens)
+  if (result.failed) throw new ToolRefusal(`The chat failed: ${plain(result.failed)}. The question may have spent AI tokens.`);
+  if (!result.text.trim()) throw new ToolRefusal('The chat experience answered with nothing. The question may have spent AI tokens; check its model and tools in Interakt.');
   return {
     data: {
-      ...(result.failed
-        ? { failed: `The chat failed: ${result.failed}` }
-        : { answer: cut(result.text.trim(), ANSWER_CHARS) }),
+      answer: cut(result.text.trim(), ANSWER_CHARS),
       toolsUsed: result.toolsUsed,
       ...(result.shownAs && { shownAs: result.shownAs }),
       ...(result.turnedAway && { turnedAway: result.turnedAway === 'off_topic' ? 'The question was outside the topics, so it was turned away.' : 'The question was blocked by the experience\'s guardrails.' }),

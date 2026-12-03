@@ -29,6 +29,7 @@ import { getAIExperienceById } from '@/features/ai-experience/ai-experience.serv
 import { BUNDLE_PATH, buildEmbedSnippet, DEFAULT_CONTAINER_ID } from '@/features/embed/build-snippet';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
 import { rateLimiter } from '@/shared/api/rate-limit';
+import { ConflictError } from '@/shared/errors/app-error';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import type { LogLine } from '@/shared/test/log-recorder';
 import { memoryEngines } from '@/shared/test/memory-search-engine';
@@ -74,10 +75,16 @@ vi.mock('@/features/guardrails/topic-gate.service', async (original) => ({
   },
 }));
 // The experience service, with its create made to fail on demand
-const creating = vi.hoisted(() => ({ failWith: undefined as Error | undefined, failAfterSaving: undefined as Error | undefined, rival: undefined as { userId: string } | undefined }));
+const creating = vi.hoisted(() => ({ failWith: undefined as Error | undefined, rival: undefined as { userId: string } | undefined }));
+// What the saving of an experience does after its row is written (the service removes the row when this throws)
+const afterSaving = vi.hoisted(() => ({ fails: undefined as Error | undefined }));
+vi.mock('@/features/telemetry', async (original) => ({
+  ...((await original()) as object),
+  setExperienceTelemetryOverride: () => { if (afterSaving.fails) throw afterSaving.fails; },
+}));
 vi.mock('@/features/ai-experience/ai-experience.service', async (original) => {
   const real = (await original()) as typeof import('@/features/ai-experience/ai-experience.service');
-  return { ...real, createAIExperience: async (...args: Parameters<typeof real.createAIExperience>) => { if (creating.rival) { await real.createAIExperience({ ...args[0], toolIds: [] }, creating.rival.userId); creating.rival = undefined; } if (creating.failWith) throw creating.failWith; const saved = await real.createAIExperience(...args); if (creating.failAfterSaving) throw creating.failAfterSaving; return saved; } };
+  return { ...real, createAIExperience: async (...args: Parameters<typeof real.createAIExperience>) => { if (creating.rival) { await real.createAIExperience({ ...args[0], toolIds: [] }, creating.rival.userId); creating.rival = undefined; } if (creating.failWith) throw creating.failWith; return real.createAIExperience(...args); } };
 });
 // The tools service, with making tools failing partway on a call, and removing a tool failing, on demand
 const tooling = vi.hoisted(() => ({ calls: 0, failOnCall: 0, failDelete: false }));
@@ -117,6 +124,20 @@ vi.mock('@/features/embedding/embedding.service', async (original) => ({
   embed: async (text: string) => (text.includes('France') ? [0.2, -0.1] : [0.1, 0.2]),
   embedBatch: async (texts: string[]) => texts.map((text) => (text.includes('France') ? [0.2, -0.1] : [0.1, 0.2])),
 }));
+// A chat turn that ends in an error event or says nothing, on demand (the real pipeline answers a model's failure with a fallback text)
+const turn = vi.hoisted(() => ({ ends: undefined as 'error' | 'empty' | undefined }));
+vi.mock('@/features/pipeline/chat-event-stream', async (original) => {
+  const real = (await original()) as typeof import('@/features/pipeline/chat-event-stream');
+  const stream = (events: unknown[]) => new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(''), { headers: { 'Content-Type': 'text/event-stream' } });
+  return {
+    ...real,
+    chatEventStream: (...args: Parameters<typeof real.chatEventStream>) => {
+      if (turn.ends === 'error') return stream([{ type: 'error', message: `The assistant could not answer. ${'x'.repeat(300)}` }]);
+      if (turn.ends === 'empty') return stream([{ type: 'done', sessionId: 's1', usage: { totalTokens: 5 } }]);
+      return real.chatEventStream(...args);
+    },
+  };
+});
 // Where a turn says it came from
 const sources = vi.hoisted(() => [] as string[]);
 vi.mock('@/features/analytics/analytics-source-context', async (original) => {
@@ -197,7 +218,8 @@ beforeEach(async () => {
   topics.calls = 0;
   topics.fails = false;
   creating.failWith = undefined;
-  creating.failAfterSaving = undefined;
+  afterSaving.fails = undefined;
+  turn.ends = undefined;
   creating.rival = undefined;
   tooling.calls = 0;
   tooling.failOnCall = 0;
@@ -315,7 +337,9 @@ describe('create_chat_experience', () => {
   it('tells when the topic rule was saved without what it learned', async () => {
     topics.fails = true;
     const out = await call('create_chat_experience', { name: nextName(), indexIds: [await makeIndex()], topics: ['jackets'] });
-    expect(out.data.notes).toEqual([expect.stringContaining('saved without the terms it matches on')]);
+    expect(out.data.notes).toEqual([expect.stringContaining('The topics could not be set up')]);
+    expect(out.data.topics).toBe('could not be set up');
+    expect(out.summary).toMatch(/\(topics not set up\)$/);
     expect(JSON.stringify([out, logs.filter((l) => l.level !== 'error')])).not.toContain('embedding upstream detail');
   });
 
@@ -393,7 +417,7 @@ describe('create_chat_experience', () => {
   it('takes away what it made when the experience cannot be made, and says why', async () => {
     const indexId = await makeIndex();
     const before = await stored();
-    creating.failWith = new Error('Tool "x" is not active');
+    creating.failWith = new ConflictError('Tool "x" is not active');
     await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId] })).rejects.toThrow('Tool "x" is not active. Nothing was created.');
     expect(await stored()).toBe(before);
   });
@@ -424,7 +448,7 @@ describe('create_chat_experience', () => {
   it('takes away everything when something fails after the experience was saved: the experience, its tools and data sources', async () => {
     const indexId = await makeIndex();
     const before = await stored();
-    creating.failAfterSaving = new Error('read back failed');
+    afterSaving.fails = new Error('read back failed');
     await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId] })).rejects.toThrow('read back failed');
     expect(await stored()).toBe(before);
   });
@@ -448,7 +472,7 @@ describe('create_chat_experience', () => {
 
   it('names exactly what is left when a removal fails, and records the failure', async () => {
     const indexId = await makeIndex();
-    creating.failAfterSaving = new Error('read back failed');
+    afterSaving.fails = new Error('read back failed');
     tooling.failDelete = true;
     let handler!: (a: Record<string, unknown>) => Promise<unknown>;
     registerSetupTool({ registerTool: (_n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handler = h; } } as never, { access: admin, clientId: 'app-1', grantId: 'g1' }, all.find((t) => t.name === 'create_chat_experience') as never);
@@ -471,24 +495,23 @@ describe('create_chat_experience', () => {
     expect((await testDb.db.select().from(demoItems).where(eq(demoItems.kind, 'tool'))).length).toBeGreaterThanOrEqual(3);
   });
 
-  it('never deletes an experience at the same address that another person made at the same time, and names it', async () => {
+  it.each([['another person', '00000000-0000-4000-8000-0000000000ee'], ['the same person, in a second call of the same name', USER]])('never deletes an experience at the same address that %s made at the same time, and names it', async (_who, userId) => {
     const indexId = await makeIndex();
     const name = nextName();
-    // Another person's experience takes the address while this call is still making its own, which then fails
-    creating.rival = { userId: '00000000-0000-4000-8000-0000000000ee' };
-    creating.failWith = new Error('Tool "x" is not active');
+    // An experience takes the address while this call is still making its own, which then fails
+    creating.rival = { userId };
+    creating.failWith = new ConflictError('Tool "x" is not active');
     const out = await call('create_chat_experience', { name, indexIds: [indexId] });
     expect(out.outcome).toBe('failed');
-    expect(out.data.note).toMatch(/could not be created: Tool "x" is not active\. These could not be removed: a chat experience named ".*" at the same address, which was not made by this call/);
-    const rows = await testDb.db.select().from(aiExperiences).where(eq(aiExperiences.createdBy, '00000000-0000-4000-8000-0000000000ee'));
-    expect(rows).toHaveLength(1);
+    expect(out.data.note).toMatch(/could not be created: Tool "x" is not active\. These could not be removed: a chat experience named ".*" may have been saved at the address ".*"/);
+    expect(await testDb.db.select().from(aiExperiences).where(eq(aiExperiences.name, name))).toHaveLength(1);
     // What this call made itself is gone
     expect((await testDb.db.select().from(dataSources).where(eq(dataSources.searchIndexId, indexId)))).toEqual([]);
   });
 
   it('says why it failed before what it could not remove, in plain words only', async () => {
     const indexId = await makeIndex();
-    creating.failAfterSaving = new Error('engine said secret-token-123');
+    afterSaving.fails = new Error('engine said secret-token-123');
     tooling.failDelete = true;
     const out = await call('create_chat_experience', { name: nextName(), indexIds: [indexId] });
     expect(out.data.note).toMatch(/^The chat experience could not be created: an unexpected error \(it is in the server log\)\. These could not be removed: /);
@@ -541,13 +564,32 @@ describe('try_experience on a chat experience', () => {
     expect(out.data.answer.endsWith('…')).toBe(true);
   });
 
-  it('says a failed turn in words and never shows what the model said went wrong', async () => {
+  /** try_experience as the endpoint runs it, to see the answer an AI app gets */
+  async function readAnswer(experienceId: string, query: string) {
+    let handler!: (a: Record<string, unknown>) => Promise<unknown>;
+    registerReadTool({ registerTool: (_n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handler = h; } } as never, { access: admin, clientId: 'app-1', grantId: 'g1' } satisfies McpConnection, all.find((t) => t.name === 'try_experience') as never);
+    return (await handler({ experienceId, query })) as { isError?: boolean; content: Array<{ text: string }> };
+  }
+
+  it('says a failed turn in words and shows a pipeline failure as a failed result, cut short', async () => {
     const experienceId = await makeChat();
-    model.fails = true;
-    const out = await call('try_experience', { experienceId, query: 'Do you have jackets?' });
-    expect(JSON.stringify([out, logs.filter((l) => l.level !== 'error' && l.level !== 'warn')])).not.toContain('upstream secret detail');
-    expect(out.data.answer ?? out.data.failed).toBeTruthy();
-    expect(out.data.note).toBe('This question spent AI tokens.');
+    turn.ends = 'error';
+    await expect(call('try_experience', { experienceId, query: 'Do you have jackets?' })).rejects.toThrow(/^The chat failed: The assistant could not answer\. x+…\. The question may have spent AI tokens\.$/);
+    const answer = await readAnswer(experienceId, 'Do you have jackets?');
+    expect(answer.isError).toBe(true);
+    expect(JSON.stringify([answer, logs.filter((l) => l.level !== 'error' && l.level !== 'warn')])).not.toContain('upstream secret detail');
+  });
+
+  it('is a failed try when the chat answers with nothing', async () => {
+    const experienceId = await makeChat();
+    turn.ends = 'empty';
+    await expect(call('try_experience', { experienceId, query: 'Do you have jackets?' })).rejects.toThrow(/answered with nothing/);
+  });
+
+  it('asks the question trimmed, as the playground does', async () => {
+    const experienceId = await makeChat();
+    const out = await call('try_experience', { experienceId, query: '  Do you have jackets?  ' });
+    expect(out.data.answer).toBeTruthy();
   });
 
   it('turns away a question outside the topics, saying so, without asking the model to plan', async () => {
