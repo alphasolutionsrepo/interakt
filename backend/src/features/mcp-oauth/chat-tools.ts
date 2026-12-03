@@ -19,7 +19,7 @@
 
 import 'server-only';
 
-import { tagDemo, untagDemo, type DemoMaker } from './demo-tag';
+import { tagDemo, untagDemo, type DemoKind, type DemoMaker } from './demo-tag';
 import { experienceSlug, readSources } from './experience-shared';
 import { chatModelProblem, embeddingModelProblem, resolveNamedChatModel } from './model-check';
 import { publicBaseUrl } from './oauth-config';
@@ -27,7 +27,7 @@ import { requireAll, requireArea, requireChangeable } from './tool-guards';
 import { setupTool, ToolRefusal, type SetupTool, type SetupToolResult } from './tool-types';
 
 import type { UserAccess } from '@/features/access/user-access';
-import { createAIExperience, getAIExperienceById, isSlugAvailable as isChatSlugAvailable } from '@/features/ai-experience/ai-experience.service';
+import { createAIExperience, deleteAIExperience, getAIExperienceById, getAIExperienceBySlug, isSlugAvailable as isChatSlugAvailable } from '@/features/ai-experience/ai-experience.service';
 import { createAIExperienceSchema, TONES } from '@/features/ai-experience/ai-experience.validation';
 import { DEFAULT_BLOCK_MESSAGE, DEFAULT_RESPONSE_FORMATS, generateSystemInstructions, toolDisplayFrom, topicGuardrail } from '@/features/ai-experience/chat-setup';
 import { createDataSource, deleteDataSource, getDataSourceById, isSlugAvailable as isDataSourceSlugAvailable } from '@/features/data-source/data-source.service';
@@ -38,7 +38,7 @@ import type { PipelineStreamEvent } from '@/features/pipeline/pipeline.types';
 import { suggestDisplay } from '@/features/search-experience/display-suggestions';
 import { runWithTelemetryLevel } from '@/features/telemetry';
 import { applyResultDisplay, ensureToolsForDataSource, indexDataSourceFor } from '@/features/tools/data-source-tools';
-import { deleteTool, splitReadyToAssign } from '@/features/tools/tools.service';
+import { deleteTool, getToolsByDataSourceId, splitReadyToAssign } from '@/features/tools/tools.service';
 import type { Tool } from '@/features/tools/tools.types';
 import { rateLimiter } from '@/shared/api/rate-limit';
 import { streamEvents } from '@/shared/api/stream-events';
@@ -74,7 +74,18 @@ const createSchema = z.object({
 });
 type CreateInput = z.infer<typeof createSchema>;
 
-type Made = { sources: Array<{ id: string }>; tools: Tool[] };
+/** What this call made, recorded as soon as each item exists so a failure at any point can take it all away */
+type Made = {
+  experience?: { id: string; name: string };
+  /** The address the experience was to be made with: a row under it after a failure is this call's, since it was free when the call began */
+  slug?: string;
+  /** Data sources this call made (all their tools are this call's) */
+  sources: Array<{ id: string; name: string }>;
+  /** Tools this call made */
+  tools: Array<{ id: string; name: string }>;
+  /** A data source that already existed and is being given tools: the tools it had before, so those made after are found even when the making failed midway */
+  before: Map<string, Set<string>>;
+};
 
 /** What the person must hold, and the data sources they may change, before anything is made */
 async function checkBeforeCreating(access: UserAccess, input: CreateInput, slug: string) {
@@ -124,23 +135,67 @@ async function checkBeforeCreating(access: UserAccess, input: CreateInput, slug:
   return { sources, reused, toMake, model };
 }
 
-/** Takes away what this call made, best effort: the tools first (they use the data sources), then the data sources. Each failure is logged. */
-async function undo(made: Made, userId: string): Promise<void> {
-  for (const tool of made.tools) {
-    try {
-      await deleteTool(tool.id, userId);
-      await untagDemo('tool', tool.id);
-    } catch (error) {
-      logger.error('Removing a tool of a chat that could not be made failed', error instanceof Error ? error : new Error(String(error)), { toolId: tool.id, userId });
+/** Runs one removal; a failure is logged and the item's name goes to `left` */
+async function tryRemove(left: string[], describe: string, remove: () => Promise<unknown>, context: Record<string, string>): Promise<boolean> {
+  try {
+    await remove();
+    return true;
+  } catch (error) {
+    logger.error('Removing something of a chat that could not be made failed', error instanceof Error ? error : new Error(String(error)), context);
+    left.push(describe);
+    return false;
+  }
+}
+
+/**
+ * Takes away what this call made, in an order that frees each item before what it depends on: the
+ * experience, the tools (including any a failed tool-making left behind), the data sources, and
+ * a tag after its item. Returns what could not be removed, by name.
+ */
+async function undo(made: Made, userId: string): Promise<string[]> {
+  const left: string[] = [];
+  let experienceLeft = false;
+  // A failure inside the service may come after its row was written, so the row is looked for by its address
+  if (!made.experience && made.slug) {
+    const row = await getAIExperienceBySlug(made.slug).catch(() => null);
+    if (row) made.experience = { id: row.id, name: row.name };
+  }
+  if (made.experience) {
+    const { id, name } = made.experience;
+    if (await tryRemove(left, `the chat experience "${name}"`, () => deleteAIExperience(id, userId), { experienceId: id, userId })) await untagQuietly('ai-experience', id);
+    else experienceLeft = true;
+  }
+
+  // The tools: those recorded, and any a failed tool-making left behind (on a data source made here, all of its tools; on one that was there, those it did not have before)
+  const toolsToRemove = new Map(made.tools.map((t) => [t.id, t.name]));
+  const looked = [...made.sources.map((s) => [s.id, new Set<string>()] as const), ...made.before];
+  for (const [dataSourceId, had] of looked) {
+    for (const tool of await getToolsByDataSourceId(dataSourceId).catch(() => [])) {
+      if (!had.has(tool.id)) toolsToRemove.set(tool.id, tool.name);
     }
   }
-  for (const { id } of made.sources) {
-    try {
-      await deleteDataSource(id, userId);
-      await untagDemo('data-source', id);
-    } catch (error) {
-      logger.error('Removing a data source of a chat that could not be made failed', error instanceof Error ? error : new Error(String(error)), { dataSourceId: id, userId });
-    }
+  let toolLeft = false;
+  for (const [id, name] of toolsToRemove) {
+    // A chat experience that could not be removed still uses its tools
+    if (experienceLeft) { left.push(`the tool "${name}"`); toolLeft = true; continue; }
+    if (await tryRemove(left, `the tool "${name}"`, () => deleteTool(id, userId), { toolId: id, userId })) await untagQuietly('tool', id);
+    else toolLeft = true;
+  }
+
+  for (const { id, name } of made.sources) {
+    // A data source whose tools are still there cannot go
+    if (toolLeft) { left.push(`the data source "${name}"`); continue; }
+    if (await tryRemove(left, `the data source "${name}"`, () => deleteDataSource(id, userId), { dataSourceId: id, userId })) await untagQuietly('data-source', id);
+  }
+  return left;
+}
+
+/** A tag left behind is a stale row the hourly sweep removes, so it is only logged */
+async function untagQuietly(kind: DemoKind, id: string): Promise<void> {
+  try {
+    await untagDemo(kind, id);
+  } catch (error) {
+    logger.error('Removing the demo tag of a removed item failed', error instanceof Error ? error : new Error(String(error)), { kind, itemId: id });
   }
 }
 
@@ -162,7 +217,7 @@ const createChatExperienceTool = setupTool({
     const { sources, reused, toMake, model } = await checkBeforeCreating(access, input, slug);
     const who: DemoMaker = { userId: access.userId, clientId, grantId };
     const label = input.demo ?? input.name;
-    const made: Made = { sources: [], tools: [] };
+    const made: Made = { sources: [], tools: [], before: new Map(), slug };
 
     try {
       // New data sources, one for each index that had none
@@ -170,7 +225,7 @@ const createChatExperienceTool = setupTool({
       for (const item of toMake) {
         const created = await createDataSource(createDataSourceSchema.parse({ type: 'search_index', name: item.name, slug: item.slug, config: { searchIndexId: item.indexId } }), access.userId);
         // Tagged right away, so a failure after this still leaves it found by the clean-up
-        made.sources.push({ id: created.id });
+        made.sources.push({ id: created.id, name: created.name });
         await tagDemo('data-source', created.id, who, label);
         dataSourceIds.set(item.indexId, created.id);
       }
@@ -180,9 +235,11 @@ const createChatExperienceTool = setupTool({
       const usable: Tool[] = [];
       const madeNow = new Set<string>();
       for (const dataSourceId of allIds) {
+        // What a reused data source has now, so tools made before a failure are found; a data source made here has only this call's tools
+        if (!made.sources.some((m) => m.id === dataSourceId)) made.before.set(dataSourceId, new Set((await getToolsByDataSourceId(dataSourceId)).map((t) => t.id)));
         const { created, all } = await ensureToolsForDataSource(dataSourceId, access.userId);
         for (const tool of created) {
-          made.tools.push(tool);
+          made.tools.push({ id: tool.id, name: tool.name });
           madeNow.add(tool.id);
           await tagDemo('tool', tool.id, who, label);
         }
@@ -196,7 +253,6 @@ const createChatExperienceTool = setupTool({
 
       const { ready, notReady } = await splitReadyToAssign(usable);
       if (ready.length === 0) {
-        await undo(made, access.userId);
         throw new ToolRefusal(`None of the tools could be set up, so there is nothing for the assistant to answer with${notReady.length ? `: ${notReady.join('; ')}` : ''}. Nothing was created.`);
       }
 
@@ -227,6 +283,7 @@ const createChatExperienceTool = setupTool({
         ...model,
         toolIds: ready.map((t) => t.id),
       }), access.userId);
+      if (created) made.experience = { id: created.id, name: created.name };
       if (!created) throw new Error('The chat experience was saved but could not be read back');
       const tagged = await tagDemo('ai-experience', created.id, who, label);
 
@@ -257,8 +314,12 @@ const createChatExperienceTool = setupTool({
         target: { type: 'ai-experience', id: created.id, name: created.name },
       };
     } catch (error) {
-      // A refusal above already took its work away; anything else is taken away here
-      if (!(error instanceof ToolRefusal)) await undo(made, access.userId);
+      // Whatever was made, at whatever point it failed, is taken away; what could not be is named
+      const left = await undo(made, access.userId);
+      if (left.length > 0) {
+        const note = `The chat experience could not be created, and these could not be removed: ${left.join(', ')}. Remove them in Interakt, or run clean_up_demo for this demo.`;
+        return { data: { note, left }, summary: `Could not create chat experience "${input.name}"; ${left.length} ${left.length === 1 ? 'item' : 'items'} could not be removed`, target: { type: 'ai-experience', name: input.name }, outcome: 'failed' };
+      }
       if (isFixable(error)) throw new ToolRefusal(`${(error as Error).message}. Nothing was created.`);
       throw error;
     }

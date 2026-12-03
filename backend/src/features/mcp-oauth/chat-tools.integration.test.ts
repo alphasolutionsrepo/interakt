@@ -74,10 +74,25 @@ vi.mock('@/features/guardrails/topic-gate.service', async (original) => ({
   },
 }));
 // The experience service, with its create made to fail on demand
-const creating = vi.hoisted(() => ({ failWith: undefined as Error | undefined }));
+const creating = vi.hoisted(() => ({ failWith: undefined as Error | undefined, failAfterSaving: undefined as Error | undefined }));
 vi.mock('@/features/ai-experience/ai-experience.service', async (original) => {
   const real = (await original()) as typeof import('@/features/ai-experience/ai-experience.service');
-  return { ...real, createAIExperience: async (...args: Parameters<typeof real.createAIExperience>) => { if (creating.failWith) throw creating.failWith; return real.createAIExperience(...args); } };
+  return { ...real, createAIExperience: async (...args: Parameters<typeof real.createAIExperience>) => { if (creating.failWith) throw creating.failWith; const saved = await real.createAIExperience(...args); if (creating.failAfterSaving) throw creating.failAfterSaving; return saved; } };
+});
+// The tools service, with making tools failing partway on a call, and removing a tool failing, on demand
+const tooling = vi.hoisted(() => ({ calls: 0, failOnCall: 0, failDelete: false }));
+vi.mock('@/features/tools/tools.service', async (original) => {
+  const real = (await original()) as typeof import('@/features/tools/tools.service');
+  return {
+    ...real,
+    createToolsForDataSource: async (...args: Parameters<typeof real.createToolsForDataSource>) => {
+      const made = await real.createToolsForDataSource(...args);
+      // The tools are made, and then the call fails: what it made is not handed back
+      if (++tooling.calls === tooling.failOnCall) throw new Error('tools broke partway');
+      return made;
+    },
+    deleteTool: async (...args: Parameters<typeof real.deleteTool>) => (tooling.failDelete ? Promise.reject(new Error('tool delete refused')) : real.deleteTool(...args)),
+  };
 });
 // The model: what each step of a chat turn is told by the feature that asks, and how many times it was asked
 const model = vi.hoisted(() => ({ calls: [] as string[], fails: false, toolSlug: '' as string, answer: 'We have a red jacket and a blue jacket.' }));
@@ -182,6 +197,10 @@ beforeEach(async () => {
   topics.calls = 0;
   topics.fails = false;
   creating.failWith = undefined;
+  creating.failAfterSaving = undefined;
+  tooling.calls = 0;
+  tooling.failOnCall = 0;
+  tooling.failDelete = false;
   stubEngine();
   clearFeatureSwitchCache();
   await setFeatureSwitches({ 'managed-indexes': true, search: true, chat: true, playground: true, 'ai-summaries': true, 'ai-apps': true });
@@ -389,6 +408,66 @@ describe('create_chat_experience', () => {
     const answer = (await handler({ name: nextName(), indexIds: [indexId] })) as { isError?: boolean; content: Array<{ text: string }> };
     expect(answer.isError).toBe(true);
     expect(answer.content[0].text).toBe('That change could not be made. Try again shortly.');
+  });
+
+  it('takes away everything when the tools of the second data source fail partway: no data source, tool or tag is left', async () => {
+    const first = await makeIndex();
+    const second = await makeIndex();
+    const before = await stored();
+    tooling.calls = 0;
+    tooling.failOnCall = 2;
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [first, second] })).rejects.toThrow('tools broke partway');
+    expect(await stored()).toBe(before);
+  });
+
+  it('takes away everything when something fails after the experience was saved: the experience, its tools and data sources', async () => {
+    const indexId = await makeIndex();
+    const before = await stored();
+    creating.failAfterSaving = new Error('read back failed');
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId] })).rejects.toThrow('read back failed');
+    expect(await stored()).toBe(before);
+  });
+
+  it('takes away the tools a reused data source was given before the failure, and keeps the ones it had', async () => {
+    const indexId = await makeIndex();
+    await call('create_chat_experience', { name: nextName(), indexIds: [indexId] });
+    // A tool taken away from the data source, so the next call has one to make again before it fails
+    const [lookup] = await testDb.db.select().from(tools).where(eq(tools.operation, 'lookup'));
+    await testDb.db.delete(aiExperienceTools).where(eq(aiExperienceTools.toolId, lookup!.id));
+    await testDb.db.delete(tools).where(eq(tools.id, lookup!.id));
+    const toolIds = async () => (await testDb.db.select({ id: tools.id }).from(tools)).map((t) => t.id).sort();
+    const experiences = async () => (await testDb.db.select({ id: aiExperiences.id }).from(aiExperiences)).length;
+    const before = [await toolIds(), await experiences()];
+    tooling.calls = 0;
+    tooling.failOnCall = 1;
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId] })).rejects.toThrow('tools broke partway');
+    expect([await toolIds(), await experiences()]).toEqual(before);
+    expect(await testDb.db.select().from(dataSources).where(eq(dataSources.searchIndexId, indexId))).toHaveLength(1);
+  });
+
+  it('names exactly what is left when a removal fails, and records the failure', async () => {
+    const indexId = await makeIndex();
+    creating.failAfterSaving = new Error('read back failed');
+    tooling.failDelete = true;
+    let handler!: (a: Record<string, unknown>) => Promise<unknown>;
+    registerSetupTool({ registerTool: (_n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handler = h; } } as never, { access: admin, clientId: 'app-1', grantId: 'g1' }, all.find((t) => t.name === 'create_chat_experience') as never);
+    await testDb.db.delete(aiAppActivity);
+    const name = nextName();
+    const answer = (await handler({ name, indexIds: [indexId] })) as { isError?: boolean; content: Array<{ text: string }> };
+    const body = JSON.parse(answer.content[0].text) as { note: string; left: string[] };
+    expect(answer.isError).toBe(true);
+    // The experience is gone; the tools could not go, so the data source stays with them
+    expect(body.left.some((l) => l.startsWith('the chat experience'))).toBe(false);
+    expect(body.left.filter((l) => l.startsWith('the tool "')).length).toBeGreaterThanOrEqual(3);
+    expect(body.left.filter((l) => l.startsWith('the data source "'))).toHaveLength(1);
+    expect(body.note).toMatch(/could not be created, and these could not be removed: .*clean_up_demo/);
+    expect(await testDb.db.select().from(aiExperiences).where(eq(aiExperiences.name, name))).toEqual([]);
+    const [row] = await testDb.db.select().from(aiAppActivity);
+    expect(row).toMatchObject({ tool: 'create_chat_experience', outcome: 'failed' });
+    expect(row.summary).toMatch(/^Could not create chat experience ".*"; \d+ items could not be removed$/);
+    // What is left is still tagged, so clean_up_demo finds it
+    tooling.failDelete = false;
+    expect((await testDb.db.select().from(demoItems).where(eq(demoItems.kind, 'tool'))).length).toBeGreaterThanOrEqual(3);
   });
 
   it('has the counts and the name only in the change record', async () => {
