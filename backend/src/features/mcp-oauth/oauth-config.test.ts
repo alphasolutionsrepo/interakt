@@ -10,8 +10,8 @@ describe('what the consent screen promises about staying signed in', () => {
   it('matches the real lifetimes: 30 days without use, a year at most', () => {
     expect(TTL_SECONDS.refreshToken).toBe(30 * DAY);
     expect(TTL_SECONDS.grant).toBe(365 * DAY);
-    expect(SCOPE_TEXT[OFFLINE_SCOPE]).toMatch(/30 days/);
-    expect(SCOPE_TEXT[OFFLINE_SCOPE]).toMatch(/year/);
+    // Said once, in the sentence under the buttons; the list of what the app may do does not repeat it
+    expect(SCOPE_TEXT[OFFLINE_SCOPE]).not.toMatch(/30 days|year/);
     expect(CONNECTION_LIFETIME_TEXT).toMatch(/30 days/);
     expect(CONNECTION_LIFETIME_TEXT).toMatch(/year/);
   });
