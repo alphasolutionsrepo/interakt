@@ -93,3 +93,20 @@ describe('home page health tasks, from the stored health check', { timeout: 30_0
     expect(home.tasks.filter((t) => t.id.startsWith('health:'))).toEqual([]);
   });
 });
+
+describe('recent changes, from the jobs table', { timeout: 30_000 }, () => {
+  const run = (name: string, state: string, minutesAgo: number) =>
+    testDb.db.execute(`INSERT INTO pgboss.job (name, state, completed_on) VALUES ('${name}', '${state}', now() - interval '${minutesAgo} minutes')`);
+
+  it('does not let the hourly AI-app sign-in cleanup crowd out other changes, but shows it when it failed', async () => {
+    for (let i = 1; i <= 6; i++) await run('oauth-cleanup', 'completed', i);
+    await run('refresh-insights', 'completed', 600);
+    const quiet = await getHomeData('UTC', false);
+    expect(quiet.recent.map((r) => r.label)).toEqual(['Insights refresh']);
+
+    invalidateHomeCache();
+    await run('oauth-cleanup', 'failed', 0);
+    const failed = await getHomeData('UTC', false);
+    expect(failed.recent.map((r) => [r.label, r.failed])).toEqual([['AI app sign-in cleanup', true], ['Insights refresh', false]]);
+  });
+});

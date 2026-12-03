@@ -17,6 +17,8 @@ export const QUEUE = {
   REFRESH_INSIGHTS: 'refresh-insights',
   /** Check the database, search engine and AI providers; the result is the job's output. */
   HEALTH_CHECK: 'health-check',
+  /** Remove expired sign-in records (tokens, codes, sessions) of AI apps signing in to Interakt. */
+  OAUTH_CLEANUP: 'oauth-cleanup',
 } as const;
 
 export type QueueName = (typeof QUEUE)[keyof typeof QUEUE];

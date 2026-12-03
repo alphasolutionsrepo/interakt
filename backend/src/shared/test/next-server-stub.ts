@@ -11,6 +11,15 @@ export class NextResponse<Body = unknown> extends Response {
     if (!headers.has('content-type')) headers.set('content-type', 'application/json');
     return new NextResponse<T>(JSON.stringify(body), { ...init, headers });
   }
+
+  /** Let the request go on, as the middleware does (the real one marks it with this header) */
+  static next(): NextResponse {
+    return new NextResponse(null, { headers: { 'x-middleware-next': '1' } });
+  }
+
+  static redirect(url: string | URL, status = 307): NextResponse {
+    return new NextResponse(null, { status, headers: { location: String(url) } });
+  }
 }
 
 export class NextRequest extends Request {

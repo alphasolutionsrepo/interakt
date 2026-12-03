@@ -1,5 +1,7 @@
-import { auth } from '@/features/auth/auth.api.handlers';
 import { NextResponse } from 'next/server';
+
+import { auth } from '@/features/auth/auth.api.handlers';
+import { isAiAppSignInPath } from '@/features/mcp-oauth/oauth-paths';
 
 export default auth((req) => {
   const { nextUrl } = req;
@@ -40,6 +42,14 @@ export default auth((req) => {
         { status: 401 }
       );
     }
+    return NextResponse.next();
+  }
+
+  // --- Sign-in for AI apps -------------------------------------------------
+  // Discovery documents and the authorization server's own endpoints answer anyone; each checks
+  // the "AI apps: admin access" switch itself. The sign-in and consent step (/oauth/interaction/*)
+  // stays a page: no session sends the browser to /login and back.
+  if (isAiAppSignInPath(pathname)) {
     return NextResponse.next();
   }
 

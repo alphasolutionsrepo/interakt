@@ -99,6 +99,20 @@ function source(): Source {
   return parsed.source;
 }
 
+/**
+ * Whether the deployment has said what is in front of Interakt: CLIENT_IP_SOURCE is set to
+ * forwarded-for:N, forwarded-for or header:<name>, and is understood. Unset, empty or not
+ * understood (the default is then only a guess) is false, and so is `none` (no address is
+ * trusted). Anything that treats an address as special (such as an AI service's published
+ * range) needs this: with nothing in front of Interakt the caller writes the address read.
+ */
+export function clientIpSourceIsExplicit(): boolean {
+  if (!process.env.CLIENT_IP_SOURCE?.trim()) return false;
+  const from = source();
+  if (from.kind === 'none') return false;
+  return from.kind === 'header' || !from.invalid;
+}
+
 // An address with the port some platforms add: 1.2.3.4:5678 or [2001:db8::1]:5678
 const IPV4_WITH_PORT = /^(\d{1,3}(?:\.\d{1,3}){3}):\d{1,5}$/;
 const BRACKETED_IPV6 = /^\[([^\]]+)\](?::\d{1,5})?$/;

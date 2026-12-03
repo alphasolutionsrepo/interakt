@@ -1,6 +1,7 @@
 'use client'
 
-import { KeyRound, LogIn, LogOut } from 'lucide-react'
+import { Bot, KeyRound, LogIn, LogOut } from 'lucide-react'
+import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { signOut, useSession } from 'next-auth/react'
 import { useEffect, useState } from 'react'
@@ -101,6 +102,13 @@ export function UserMenu() {
                 <DropdownMenuItem onClick={() => setPasswordOpen(true)}>
                     <KeyRound className="mr-2 h-4 w-4" />
                     <span>Change password</span>
+                </DropdownMenuItem>
+                {/* Always there, switch or not: apps stay connected when "AI apps: admin access" is switched off, and this is where they are removed */}
+                <DropdownMenuItem asChild>
+                    <Link href="/account/ai-apps">
+                        <Bot className="mr-2 h-4 w-4" />
+                        <span>Connected AI apps</span>
+                    </Link>
                 </DropdownMenuItem>
                 <DropdownMenuItem
                     onClick={() => {

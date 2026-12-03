@@ -15,7 +15,7 @@ import { and, count, eq, ne } from 'drizzle-orm';
 import { conflictOnConstraint } from './constraint-errors';
 import { ADMIN_ROLE_ID } from './permissions';
 
-import { db } from '@/db/index';
+import { db, type DbHandle } from '@/db/index';
 import { roles, type NewRole, type Role } from '@/db/schema/roles.schema';
 import { user } from '@/db/schema/users.schema';
 import { ConflictError } from '@/shared/errors/app-error';
@@ -92,6 +92,8 @@ export async function updateUserAccess(
   changes: { roleId?: string; isActive?: boolean },
   /** Profile fields to save in the same write, so a refused change saves neither */
   profile: Partial<Pick<typeof user.$inferInsert, 'email' | 'firstName' | 'lastName'>> = {},
+  /** More writes to make in the same transaction, after the change is accepted: a failure undoes the change too */
+  alsoInTransaction?: (tx: DbHandle) => Promise<void>,
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
     // Lock every active admin row so concurrent demotions are serialised.
@@ -115,6 +117,7 @@ export async function updateUserAccess(
       .update(user)
       .set({ ...profile, ...changes, updatedAt: new Date() })
       .where(eq(user.id, userId));
+    await alsoInTransaction?.(tx);
     return true;
   });
 }

@@ -10,7 +10,9 @@ import "server-only";
 
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
+
 import { databaseConfig } from '../config';
+
 import * as schema from './schema';
 
 // ============================================================================
@@ -171,4 +173,6 @@ export { schema };
 
 // Export types
 export type Database = typeof db;
+/** The database or a transaction on it: what a query function takes to run in either */
+export type DbHandle = Database | Parameters<Parameters<Database['transaction']>[0]>[0];
 export type AnalyticsDatabase = typeof analyticsDB;

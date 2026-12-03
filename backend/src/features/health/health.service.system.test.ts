@@ -21,6 +21,14 @@ vi.mock('@/features/search/providers', () => ({
 vi.mock('@/features/ai-providers/ai-providers.repository', () => ({
   listProviders: async () => [{ id: 'p1', providerKey: 'ollama', displayName: 'Ollama', baseUrl: 'http://10.0.0.5:11434', isEnabled: true }],
 }));
+const switches = vi.hoisted(() => ({ aiAppsAdmin: false as boolean | Error }));
+vi.mock('@/features/feature-switches/feature-switches.service', () => ({
+  isAreaOn: async (area: string) => {
+    if (area !== 'ai-apps-admin') return true;
+    if (switches.aiAppsAdmin instanceof Error) throw switches.aiAppsAdmin;
+    return switches.aiAppsAdmin;
+  },
+}));
 const realFetch = globalThis.fetch;
 globalThis.fetch = vi.fn(async () => new Response('{}', { status: 200 })) as typeof fetch;
 
@@ -29,6 +37,7 @@ import { checkSystemHealth } from './health.service';
 import { clientIp, resetClientAddressSetup } from '@/shared/api/client-ip';
 
 afterEach(() => {
+  switches.aiAppsAdmin = false;
   vi.unstubAllEnvs();
   resetClientAddressSetup();
 });
@@ -56,5 +65,49 @@ describe('checkSystemHealth', () => {
     expect(app?.message).toMatch(/^Version .* · b8ac759 · /);
     expect(app?.configOnly).toBe(true);
     expect(health.status).toBe('healthy');
+  });
+
+  it('has no sign-in for AI apps check while that switch is off (the default), or when the switch can\'t be read', async () => {
+    expect((await checkSystemHealth()).services.map((s) => s.name)).not.toContain('Sign-in for AI apps');
+    switches.aiAppsAdmin = new Error('database down');
+    expect((await checkSystemHealth()).services.map((s) => s.name)).not.toContain('Sign-in for AI apps');
+  });
+
+  it('includes the sign-in for AI apps check while the switch is on, and a missing key makes the status unhealthy', async () => {
+    switches.aiAppsAdmin = true;
+    vi.stubEnv('SECRETS_ENCRYPTION_KEY', 'ab'.repeat(32));
+    vi.stubEnv('AUTH_SECRET', 'a-long-enough-secret-for-tests-1234');
+    const healthy = await checkSystemHealth();
+    expect(healthy.services.find((s) => s.name === 'Sign-in for AI apps')?.status).toBe('healthy');
+    vi.stubEnv('SECRETS_ENCRYPTION_KEY', '');
+    const broken = await checkSystemHealth();
+    expect(broken.services.find((s) => s.name === 'Sign-in for AI apps')?.status).toBe('unhealthy');
+    expect(broken.status).toBe('unhealthy');
+  });
+});
+
+describe('AI apps and client addresses note', () => {
+  const NOTE = 'AI apps and client addresses';
+
+  it('shows while the AI apps switch is on and CLIENT_IP_SOURCE is not set: degraded (not unhealthy), in plain words', async () => {
+    switches.aiAppsAdmin = true;
+    vi.stubEnv('CLIENT_IP_SOURCE', '');
+    vi.stubEnv('SECRETS_ENCRYPTION_KEY', 'ab'.repeat(32));
+    vi.stubEnv('AUTH_SECRET', 'a-long-enough-secret-for-tests-1234');
+    const health = await checkSystemHealth();
+    const note = health.services.find((s) => s.name === NOTE);
+    expect(note?.status).toBe('degraded');
+    expect(note?.message).toContain("Claude's sign-ins count against the per-address registration limit (10 an hour, shared by all claude.ai users) until CLIENT_IP_SOURCE says what is in front of Interakt.");
+    expect(health.status).toBe('degraded');
+  });
+
+  it('is absent once CLIENT_IP_SOURCE is set, and while the switch is off', async () => {
+    vi.stubEnv('CLIENT_IP_SOURCE', '');
+    expect((await checkSystemHealth()).services.map((s) => s.name)).not.toContain(NOTE);
+    switches.aiAppsAdmin = true;
+    vi.stubEnv('CLIENT_IP_SOURCE', 'forwarded-for:1');
+    vi.stubEnv('SECRETS_ENCRYPTION_KEY', 'ab'.repeat(32));
+    vi.stubEnv('AUTH_SECRET', 'a-long-enough-secret-for-tests-1234');
+    expect((await checkSystemHealth()).services.map((s) => s.name)).not.toContain(NOTE);
   });
 });

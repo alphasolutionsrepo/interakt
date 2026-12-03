@@ -15,6 +15,7 @@
 import 'server-only';
 
 import { AREAS, AREA_IDS, FEATURES_OFF_ENV, isArea, needsOf, PINNED_OFF_MESSAGE, type Area } from './areas';
+import { applyChanges, offFromStored } from './stored-switches';
 
 import { getStoredFeaturesOff, updateFeaturesOff } from '@/features/global-settings';
 import { AppError } from '@/shared/errors/app-error';
@@ -32,7 +33,7 @@ let generation = 0;
 async function readStored(): Promise<ReadonlySet<Area>> {
   const mine = generation;
   try {
-    const off = new Set((await getStoredFeaturesOff()).filter(isArea));
+    const off = offFromStored(await getStoredFeaturesOff());
     if (mine === generation) stored = { off, at: Date.now() };
     return off;
   } catch (error) {
@@ -142,16 +143,9 @@ export async function setFeatureSwitches(
     throw new AppError(`${pinnedOn.join(', ')}: ${PINNED_OFF_MESSAGE}`, { code: 'FEATURE_PINNED_OFF', status: 409 });
   }
   // Read and write under one lock, so a save doesn't undo another Admin's change
-  const { before, after } = await updateFeaturesOff((current) => {
-    const next = new Set(current.filter(isArea));
-    for (const [area, wanted] of Object.entries(changes) as Array<[Area, boolean]>) {
-      if (wanted) next.delete(area);
-      else next.add(area);
-    }
-    return AREA_IDS.filter((a) => next.has(a));
-  });
-  const off = new Set(after.filter(isArea));
-  const helpWasOn = on('help-assistant', new Set([...pins, ...before.filter(isArea)]));
+  const { before, after } = await updateFeaturesOff((current) => applyChanges(current, changes));
+  const off = offFromStored(after);
+  const helpWasOn = on('help-assistant', new Set([...pins, ...offFromStored(before)]));
   const areas = Object.keys(changes) as Area[];
   logger.info('Feature switches changed', {
     userId: actingUserId,

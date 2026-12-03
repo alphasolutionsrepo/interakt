@@ -331,3 +331,13 @@ describe('AI apps (MCP) access', () => {
     expect(checkPublicAccess(from('203.0.113.3'), { ...one, scope: 'mcp:e2' })).toBeNull();
   });
 });
+
+describe('readAccessToken with bearerOnly', () => {
+  const request = (headers: Record<string, string>) => ({ headers: new Headers(headers) });
+
+  it('reads the Authorization header alone, ignoring X-Access-Token', () => {
+    expect(readAccessToken(request({ 'x-access-token': 'from-header', authorization: 'Bearer from-bearer' }))).toBe('from-header');
+    expect(readAccessToken(request({ 'x-access-token': 'from-header', authorization: 'Bearer from-bearer' }), { bearerOnly: true })).toBe('from-bearer');
+    expect(readAccessToken(request({ 'x-access-token': 'only-header' }), { bearerOnly: true })).toBe('');
+  });
+});

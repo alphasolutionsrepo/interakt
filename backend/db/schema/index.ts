@@ -133,6 +133,10 @@ import {
 export * from './secrets.schema';
 import { secrets } from './secrets.schema';
 
+// Sign-in for AI apps (OAuth server records)
+export * from './oauth-records.schema';
+import { oauthRecords } from './oauth-records.schema';
+
 // Prompt Templates
 export * from './prompt-templates.schema';
 import {
@@ -331,6 +335,9 @@ export const schema = {
 
   // Secrets
   secrets,
+
+  // Sign-in for AI apps
+  oauthRecords,
 
   // Prompt Templates
   promptTemplates,
