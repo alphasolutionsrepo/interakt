@@ -84,7 +84,8 @@ export function registerRequestWriteAccess(server: McpServer, connection: McpCon
     async () => {
       try {
         const until = await writeAccessUntil(connection.grantId);
-        if (until) return text(`This connection has write access until ${until.toISOString().slice(0, 10)}. After that, the next change asks for a new code.`);
+        // UTC, said so: the app may be anywhere, and the person's card shows it in their own time
+        if (until) return text(`This connection has write access until ${until.toISOString().slice(0, 16).replace('T', ' ')} UTC. After that, the next change asks for a new code.`);
         const { code, secondsLeft } = await currentCode(connection.grantId);
         const appName = await appNameOf(connection.clientId);
         return text(codeInstructions(appName, code, secondsLeft));

@@ -51,17 +51,19 @@ const same = (a: string, b: string): boolean => {
   return x.length === y.length && timingSafeEqual(x, y);
 };
 
-const livePayload = async (kind: string, grantId: string) => new PostgresOAuthAdapter(kind).find(grantId);
-
-export async function isPaired(grantId: string): Promise<boolean> {
-  return (await livePayload(GRANT_PAIRING, grantId)) !== undefined;
-}
-
-/** When this connection's write access lapses, or null when it has none */
+/**
+ * When this connection's write access lapses, or null when it has none. The one test of write
+ * access (the gate, request_write_access and the list all follow it): a grant with no end (made
+ * before write access lapsed) counts as none, so it asks for a new code like a lapsed one.
+ */
 export async function writeAccessUntil(grantId: string): Promise<Date | null> {
   const [row] = await db.select({ expiresAt: oauthRecords.expiresAt }).from(oauthRecords)
     .where(and(eq(oauthRecords.kind, GRANT_PAIRING), eq(oauthRecords.id, grantId), sql`${oauthRecords.expiresAt} > now()`)).limit(1);
   return row?.expiresAt ?? null;
+}
+
+export async function isPaired(grantId: string): Promise<boolean> {
+  return (await writeAccessUntil(grantId)) !== null;
 }
 
 /** The connection's live code (made if there is none: reused while valid) and how long it still works, in whole seconds */
@@ -121,6 +123,8 @@ export async function pairingStates(grantIds: string[]): Promise<Map<string, Cha
     .from(oauthRecords)
     .where(and(inArray(oauthRecords.kind, [PAIRING_CODE, GRANT_PAIRING]), inArray(oauthRecords.id, grantIds), sql`(${oauthRecords.expiresAt} is null or ${oauthRecords.expiresAt} > now())`));
   for (const row of rows) {
+    // A grant with no end counts as none (see writeAccessUntil)
+    if (row.kind === GRANT_PAIRING && !row.expiresAt) continue;
     if (row.kind === GRANT_PAIRING) states.set(row.id, { state: 'write-access', since: typeof row.payload.pairedAt === 'string' ? row.payload.pairedAt : null, until: row.expiresAt?.toISOString() ?? null });
     else if (!states.has(row.id)) states.set(row.id, { state: 'code-pending', since: null, until: null });
   }

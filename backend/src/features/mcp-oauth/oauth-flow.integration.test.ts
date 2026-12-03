@@ -1839,7 +1839,7 @@ describe('an AI app is read-only until its person enters the code it shows', () 
     expect((await pair(person, grantId, `${code.slice(0, 3)}-${code.slice(3)}`)).status).toBe(200);
     expect(await rowsOf(grantId).then((r) => r.map((x) => x.kind))).toEqual(['GrantPairing']);
     expect((await listConnections({ userId: person.id }))[0].changes).toMatchObject({ state: 'write-access' });
-    expect((await tool(accessToken, 'request_write_access')).content[0].text).toMatch(/^This connection has write access until \d{4}-\d{2}-\d{2}\. After that, the next change asks for a new code\.$/);
+    expect((await tool(accessToken, 'request_write_access')).content[0].text).toMatch(/^This connection has write access until \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\. After that, the next change asks for a new code\.$/);
     const done = await tool(accessToken, 'make_thing', { name: 'B' });
     expect(done.isError).toBeUndefined();
     expect(setupStub.effects).toEqual(['B']);
@@ -2043,6 +2043,20 @@ describe('an AI app is read-only until its person enters the code it shows', () 
       expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('write-access');
     });
 
+    it('a grant with no end (made before write access lapsed) counts as none everywhere: the gate, request_write_access and the list', async () => {
+      const { person, accessToken, grantId, code } = await waiting();
+      await pair(person, grantId, code);
+      await testDb.db.update(oauthRecords).set({ expiresAt: null }).where(and(eq(oauthRecords.kind, 'GrantPairing'), eq(oauthRecords.id, grantId)));
+      const refused = await tool(accessToken, 'make_thing', { name: 'A' });
+      expect(refused.isError).toBe(true);
+      expect(setupStub.effects).toEqual([]);
+      expect((await tool(accessToken, 'request_write_access')).content[0].text).toContain('This connection is read-only.');
+      expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('code-pending');
+      // The new code grants it, this time with an end
+      expect((await pair(person, grantId, codeIn(refused))).status).toBe(200);
+      expect((await listConnections({ userId: person.id }))[0].changes).toMatchObject({ state: 'write-access', until: expect.any(String) });
+    });
+
     it('the hourly cleanup removes a lapsed one', async () => {
       const { person, grantId, code } = await waiting();
       await pair(person, grantId, code);
@@ -2168,6 +2182,27 @@ describe('an AI app is read-only until its person enters the code it shows', () 
         expect(past.body.data!.map((r) => r.summary)).toEqual(['Created thing Gone', 'Write access granted (code confirmed)']);
         expect(past.body.data![0]).toMatchObject({ appName: 'Test app', userId: person.id });
         expect(past.body.data!.map((r) => r.summary)).not.toContain('Refused: write access not granted (make a thing)');
+      });
+
+      it('are all of a person\'s records once none of their apps is connected, a record with no connection included, the latest 50, newest first', async () => {
+        const person = await makeUser(ADMIN_ROLE_ID);
+        const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000);
+        await testDb.db.insert(aiAppActivity).values([
+          { userId: person.id, clientId: 'c', grantId: null, appName: 'Old app', tool: 'x', outcome: 'done', summary: 'No connection kept', createdAt: at(1) },
+          ...Array.from({ length: 51 }, (_, i) => ({ userId: person.id, clientId: 'c', grantId: 'gone-grant', appName: 'Old app', tool: 'x', outcome: 'done', summary: `Change ${i}`, createdAt: at(10 + i) })),
+        ]);
+        const past = await readPast(person);
+        expect(past.status).toBe(200);
+        const summaries = past.body.data!.map((r) => r.summary);
+        expect(summaries).toHaveLength(50);
+        expect(summaries.slice(0, 3)).toEqual(['No connection kept', 'Change 0', 'Change 1']);
+        expect(summaries).not.toContain('Change 49');
+      });
+
+      it('a record with no connection is listed while another app of the person is still connected', async () => {
+        const person = await oneGoneOneLeft();
+        await testDb.db.insert(aiAppActivity).values({ userId: person.id, clientId: 'c', grantId: null, appName: 'Old app', tool: 'x', outcome: 'done', summary: 'No connection kept' });
+        expect((await readPast(person)).body.data![0].summary).toBe('No connection kept');
       });
 
       it('are your own only, without ?scope=all', async () => {
