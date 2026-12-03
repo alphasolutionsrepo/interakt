@@ -8,7 +8,7 @@
  */
 
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { registerReadTool, registerSetupTool, type McpConnection } from './admin-mcp-tools';
 import { demoInfo } from './demo-tag';
@@ -432,10 +432,13 @@ describe('an id Azure AI Search cannot hold as a key', () => {
   });
 });
 
-describe('an id path that matches nothing in the documents', () => {
+// On both engines: a document with no value at the id path is refused before it reaches the engine (never sent with no key)
+describe.each(['elasticsearch', 'azure-ai-search'] as const)('an id path that matches nothing in the documents, on %s', (type) => {
   const DOCS = [{ productId: 'p1', title: 'Red' }, { productId: 'p2', title: 'Blue' }, { productId: 'p3', title: 'Green' }];
   const fields = [{ name: 'title', path: 'title', type: 'text' }];
-  const stored = (name: unknown) => memoryEngines.of('elasticsearch').indexes.get(name as string)?.docs.size ?? 0;
+  const stored = (name: unknown) => memoryEngines.of(type).indexes.get(name as string)?.docs.size ?? 0;
+  beforeEach(() => { engine.current = type; });
+  afterEach(() => { engine.current = 'elasticsearch'; });
 
   it('refuses every document, says the id has no value, and stores nothing, however often the file is loaded (no copies)', async () => {
     const made = await call('create_index', { name: nextName(), idPath: 'product_id', fields });
