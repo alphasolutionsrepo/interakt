@@ -133,17 +133,18 @@ vi.mock('@/features/search-experience/search-experience.service', async (importO
   },
 }));
 
-vi.mock('@/features/document-indexing/document-indexer.service', () => ({
-  indexDocuments: async ({ documents }: { documents: unknown[] }) => {
+// The seeder loads through the shared upload (uploadDocuments); its result is the indexer's
+vi.mock('@/features/document-indexing/upload-documents', () => ({
+  uploadDocuments: async ({ documents }: { documents: unknown[] }) => {
     calls.indexDocuments++;
     const hybrid = world.index?.searchType === 'hybrid';
-    if (world.indexDocuments) return world.indexDocuments(documents.length, hybrid);
-    return {
+    const result = world.indexDocuments ? world.indexDocuments(documents.length, hybrid) : {
       indexedDocuments: documents.length,
       failedDocuments: 0,
       errors: [],
       embeddingStats: { generated: hybrid ? documents.length : 0 },
     };
+    return { result, outcome: { kind: 'upload', status: 'succeeded' } };
   },
 }));
 

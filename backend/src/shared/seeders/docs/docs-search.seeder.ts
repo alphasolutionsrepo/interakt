@@ -34,7 +34,7 @@ import { getAdminUserId, readDocs } from './docs-source';
 import { db } from '@/db/index';
 import { SEED_TYPES } from '@/db/schema/seed-registry.schema';
 import { getResolvedDefaults } from '@/features/ai-providers/ai-providers.service';
-import { indexDocuments } from '@/features/document-indexing/document-indexer.service';
+import { uploadDocuments } from '@/features/document-indexing/upload-documents';
 import {
   createSearchExperience,
   deleteSearchExperience,
@@ -261,11 +261,14 @@ async function buildWithMode(
     if (!result.success) throw new Error(`Could not reset the docs search index: ${result.error}`);
   }
 
-  const result = await indexDocuments({
+  // The same upload as the admin page's: a new index's reindex flag (set by applying its fields) is cleared by the first load
+  const { result } = await uploadDocuments({
     searchIndexId: index!.id,
     documents: records as unknown as Record<string, unknown>[],
     sourceFileName: 'src/content/docs',
-    createdBy: adminId,
+    audit: { createdBy: adminId },
+    log: { actor: 'docs-seeder' },
+    callerLogs: true,
   });
   if (result.indexedDocuments === 0) {
     throw new Error(`Docs search indexed no sections: ${result.errors.slice(0, 3).map((e) => JSON.stringify(e)).join('; ')}`);
