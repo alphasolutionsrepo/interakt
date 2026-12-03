@@ -14,6 +14,7 @@ import { MCP_RATE_LIMIT } from './oauth-config';
 
 import { ADMIN_ROLE_ID, ALL_PERMISSIONS, effectivePermissions } from '@/features/access/permissions';
 import { rateLimiter } from '@/shared/api/rate-limit';
+import { featureSwitchesService } from '@/shared/test/feature-switches-stub';
 import type { LogLine } from '@/shared/test/log-recorder';
 
 vi.mock('@/features/feature-switches/feature-switches.service', async () => (await import('@/shared/test/feature-switches-stub')).featureSwitchesService);
@@ -76,6 +77,16 @@ describe('the demo recipes as prompts', () => {
     authenticate.mockResolvedValue({ ...signedIn, extra: { ...signedIn.extra, access: narrow } });
     const narrowList = await resultOf(await call(rpc('prompts/list')));
     expect(narrowList.prompts.map((p: { name: string }) => p.name)).toEqual([`recipe_${RECIPES[1]!.id}`]);
+  });
+
+  it('still serves the tools when the feature switches cannot be read: no prompts, one logged error', async () => {
+    const failing = vi.spyOn(featureSwitchesService, 'isAreaOn').mockRejectedValue(new Error('settings table broke'));
+    const tools = await resultOf(await call(rpc('tools/list')));
+    const prompts = await (await call(rpc('prompts/list'))).text();
+    failing.mockRestore();
+    expect(tools.tools.map((t: { name: string }) => t.name)).toContain('overview');
+    expect(prompts).not.toContain('recipe_');
+    expect(logs.filter((l) => l.message === 'Admin MCP: the demo recipe prompts could not be listed')).toHaveLength(2);
   });
 
   it('gives a prompt the same plan as the demo_recipes tool, and logs which prompt was asked for', async () => {

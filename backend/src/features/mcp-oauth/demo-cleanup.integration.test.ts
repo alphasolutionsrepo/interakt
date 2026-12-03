@@ -47,6 +47,12 @@ const logs = vi.hoisted(() => [] as LogLine[]);
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
 // Deleting on demand fails, to see that one failure does not stop the rest
 const failing = vi.hoisted(() => ({ experience: false, dataSource: false }));
+// An experience outside the demo that appears while a clean-up runs: the second look at an index's users finds it
+const racing = vi.hoisted(() => ({ on: false, looks: 0 }));
+vi.mock('@/features/search-index/search-index.repository', async (original) => {
+  const real = (await original()) as typeof import('@/features/search-index/search-index.repository');
+  return { ...real, findSearchIndexReferences: async (id: string) => (racing.on && racing.looks++ > 0 ? [{ type: 'search_experience' as const, id: crypto.randomUUID(), name: 'Appeared' }] : real.findSearchIndexReferences(id)) };
+});
 vi.mock('@/features/search-experience/search-experience.service', async (original) => {
   const real = (await original()) as typeof import('@/features/search-experience/search-experience.service');
   return { ...real, deleteSearchExperience: (...args: Parameters<typeof real.deleteSearchExperience>) => (failing.experience ? Promise.reject(new Error('engine said no')) : real.deleteSearchExperience(...args)) };
@@ -133,7 +139,7 @@ const CODE = /^\d{3}-\d{3}$/;
 
 beforeAll(async () => {
   testDb = await createAppTestDb();
-  await testDb.db.insert(user).values({ id: USER, email: 'maker@x.test', roleId: ADMIN_ROLE_ID, isActive: true });
+  await testDb.db.insert(user).values([{ id: USER, email: 'maker@x.test', roleId: ADMIN_ROLE_ID, isActive: true }, { id: OTHER, email: 'other@x.test', roleId: ADMIN_ROLE_ID, isActive: true }]);
 }, 60_000);
 afterAll(async () => { await testDb.close(); });
 beforeEach(async () => {
@@ -142,6 +148,8 @@ beforeEach(async () => {
   logs.length = 0;
   failing.experience = false;
   failing.dataSource = false;
+  racing.on = false;
+  racing.looks = 0;
   stubEngine();
   clearFeatureSwitchCache();
   await setFeatureSwitches({ 'managed-indexes': true, search: true, chat: true, playground: true, 'ai-apps': true });
@@ -208,7 +216,7 @@ describe('the second call removes', () => {
     const first = await clean({ demo: d.demo });
     const wrong = await clean({ demo: d.demo, confirm: first.data.confirm === '000-000' ? '111-111' : '000-000' });
     expect(wrong.isError).toBe(true);
-    expect(wrong.text).toMatch(/not valid for this list.*Nothing was removed\. Call clean_up_demo without confirm/);
+    expect(wrong.text).toMatch(/not valid for this list.*Nothing was removed\. The code is used up.*ask for the list again/);
     expect(await stored()).toBe(before);
     // A wrong try uses the code up: the right one no longer works either
     expect((await clean({ demo: d.demo, confirm: first.data.confirm })).isError).toBe(true);
@@ -327,37 +335,52 @@ describe('what is kept, and why', () => {
 });
 
 describe('whose demo', () => {
-  it('leaves another person\'s demo of the same name alone, and refuses anyone to a role that is not an Admin', async () => {
-    const mine = await makeDemo('Shared name');
-    const [theirs] = await testDb.db.insert(searchIndex).values({ name: 'their-index', displayName: 'Their index', searchType: 'lexical' }).returning();
-    await testDb.db.insert(demoItems).values({ kind: 'search-index', itemId: theirs!.id, demoName: 'Shared name', userId: OTHER, clientId: 'app-9', grantId: 'g9', appName: 'Other app' });
+  const theirIndex = async (demo: string, key: string) => {
+    const [row] = await testDb.db.insert(searchIndex).values({ name: key, displayName: key, searchType: 'lexical' }).returning();
+    await testDb.db.insert(demoItems).values({ kind: 'search-index', itemId: row!.id, demoName: demo, userId: OTHER, clientId: 'app-9', grantId: 'g9', appName: 'Other app' });
+    return row!.id;
+  };
 
+  it('cleans up only the person\'s own demo of a name, even when someone else has one of the same name', async () => {
+    const mine = await makeDemo('Shared name');
+    const theirs = await theirIndex('Shared name', 'their-index');
     const preview = await clean({ demo: 'Shared name' });
     expect(preview.data.willRemove).toHaveLength(3);
     await clean({ demo: 'Shared name', confirm: preview.data.confirm });
-    expect(await testDb.db.select().from(searchIndex).where(eq(searchIndex.id, theirs!.id))).toHaveLength(1);
+    expect(await testDb.db.select().from(searchIndex).where(eq(searchIndex.id, theirs))).toHaveLength(1);
     expect(await testDb.db.select().from(searchIndex).where(eq(searchIndex.id, mine.indexId))).toEqual([]);
-
-    const refused = await clean({ demo: 'Shared name', anyone: true }, editor);
-    expect(refused.isError).toBe(true);
-    expect(refused.text).toBe('Only an Admin can clean up someone else\'s demo. Nothing was changed.');
-
-    const everyone = await clean({ demo: 'Shared name', anyone: true });
-    expect(everyone.data.willRemove).toHaveLength(1);
-    await clean({ demo: 'Shared name', anyone: true, confirm: everyone.data.confirm });
-    expect(await testDb.db.select().from(searchIndex).where(eq(searchIndex.id, theirs!.id))).toEqual([]);
   });
 
-  it('says which demos the person has when the name matches none, and what it is told is only theirs', async () => {
+  it('lets an Admin name the owner: only that person\'s demo of that name goes, never the Admin\'s own, and the code is for that owner', async () => {
+    const mine = await makeDemo('Shared name 2');
+    const theirs = await theirIndex('Shared name 2', 'their-index-3');
+
+    const refused = await clean({ demo: 'Shared name 2', owner: 'other@x.test' }, editor);
+    expect(refused.isError).toBe(true);
+    expect(refused.text).toBe('Only an Admin can clean up someone else\'s demo. Nothing was changed.');
+    expect((await clean({ demo: 'Shared name 2', owner: 'nobody@x.test' })).text).toMatch(/No person with that email was found/);
+
+    const preview = await clean({ demo: 'Shared name 2', owner: 'Other@X.test' });
+    expect(preview.data.willRemove).toEqual([{ kind: 'search index', name: 'their-index-3' }]);
+    // The code was made for the owner's list: asked without owner it does not match the Admin's own list
+    expect((await clean({ demo: 'Shared name 2', confirm: preview.data.confirm })).isError).toBe(true);
+    const again = await clean({ demo: 'Shared name 2', owner: 'other@x.test' });
+    await clean({ demo: 'Shared name 2', owner: 'other@x.test', confirm: again.data.confirm });
+    expect(await testDb.db.select().from(searchIndex).where(eq(searchIndex.id, theirs))).toEqual([]);
+    expect(await testDb.db.select().from(searchIndex).where(eq(searchIndex.id, mine.indexId))).toHaveLength(1);
+  });
+
+  it('tells an Admin with no demo of that name whose demos have it, and a role that is not an Admin only its own', async () => {
     await makeDemo('Mine one');
-    const [theirs] = await testDb.db.insert(searchIndex).values({ name: 'their-index-2', displayName: 'Their index 2', searchType: 'lexical' }).returning();
-    await testDb.db.insert(demoItems).values({ kind: 'search-index', itemId: theirs!.id, demoName: 'Theirs only', userId: OTHER, clientId: 'app-9', grantId: 'g9', appName: 'Other app' });
-    const none = await clean({ demo: 'Theirs only' });
+    await theirIndex('Theirs only', 'their-index-2');
+    const admins = await clean({ demo: 'Theirs only' });
+    expect(admins.isError).toBe(true);
+    expect(admins.text).toContain('belong to: other@x.test. Call again with owner set to one of them.');
+    const none = await clean({ demo: 'Theirs only' }, editor);
     expect(none.isError).toBe(true);
     expect(none.text).toContain('Your demos: ');
     expect(none.text).toContain('Mine one');
-    expect(none.text).not.toContain('Theirs only. ');
-    expect((await demosOf(USER)).map((d) => d.name)).toContain('Mine one');
+    expect(none.text).not.toContain('other@x.test');
     expect((await demosOf(USER)).map((d) => d.name)).not.toContain('Theirs only');
   });
 });
@@ -490,5 +513,22 @@ describe('a chat demo', () => {
     clearFeatureSwitchCache();
     const off = await clean({ demo: d.demo });
     expect(off.data.willKeep.find((k: { kind: string }) => k.kind === 'chat experience').reason).toMatch(/Chat is turned off/);
+  });
+});
+
+describe('a confirmed run where everything ends up kept', () => {
+  it('is an answer, not an error: it says what was kept and why, and the record is done with counts', async () => {
+    const index = await build('create_index', { name: `Solo ${++n}`, demo: 'Solo', fields: FIELDS });
+    const preview = await clean({ demo: 'Solo' });
+    expect(preview.data.willRemove).toHaveLength(1);
+    racing.on = true;
+    racing.looks = 0;
+    await testDb.db.delete(aiAppActivity);
+    const done = await clean({ demo: 'Solo', confirm: preview.data.confirm });
+    expect(done.isError).toBe(false);
+    expect(done.data.removed).toEqual([]);
+    expect(done.data.kept).toEqual([{ kind: 'search index', name: expect.any(String), reason: expect.stringContaining('Still used by 1 search experience') }]);
+    expect(await testDb.db.select().from(searchIndex).where(eq(searchIndex.id, index.data.indexId))).toHaveLength(1);
+    expect((await records())[0]).toMatchObject({ outcome: 'done', summary: 'Cleaned up a demo: removed 0, kept 1' });
   });
 });

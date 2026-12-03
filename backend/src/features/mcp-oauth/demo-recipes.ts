@@ -21,7 +21,10 @@ import { AccessDeniedError } from '@/features/access/access-policy';
 import type { Permission } from '@/features/access/permissions';
 import type { UserAccess } from '@/features/access/user-access';
 import type { Area } from '@/features/feature-switches/areas';
+import { createLogger } from '@/shared/logger/logger';
 import { z } from '@/shared/validation/zod';
+
+const logger = createLogger('admin-mcp-demo-recipes');
 
 type Step = { tool: string; do: string; ask?: string };
 
@@ -162,7 +165,14 @@ export const demoRecipesTool = readTool({
 
 /** One MCP prompt per plan the person can follow: the plan as a message the AI app starts from */
 export async function registerRecipePrompts(server: McpServer, access: UserAccess): Promise<void> {
-  const { available } = await recipesFor(access);
+  let available: Recipe[];
+  try {
+    ({ available } = await recipesFor(access));
+  } catch (error) {
+    // Prompts are a convenience: a failed feature-switch read must not take the tools down with them
+    logger.error('Admin MCP: the demo recipe prompts could not be listed', error instanceof Error ? error : new Error(String(error)), { userId: access.userId });
+    return;
+  }
   for (const recipe of available) {
     server.registerPrompt(
       `recipe_${recipe.id}`,
