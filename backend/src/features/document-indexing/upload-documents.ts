@@ -2,7 +2,7 @@
 
 /**
  * Uploading documents to an index, for every caller that is not the bulk write API: the admin
- * upload route, the AI app tools and the one-time upload link. The index's last job is recorded
+ * upload route, the AI app tools, the one-time upload link, and the demo and docs seeders. The index's last job is recorded
  * (running, then how it ended) so its page shows the upload whoever made it, then the indexer
  * runs, then the one line about it is logged. When the upload makes the search engine's index (the
  * first one), a reindex is not due afterwards, since it was built from the fields as they are. Callers authenticate and size-check before; this
@@ -31,6 +31,8 @@ export type UploadRequest = {
   audit: { createdBy?: string; createdByKeyId?: string };
   /** Actor fields for the log line */
   log?: Record<string, unknown>;
+  /** The caller logs the outcome itself (the seeders: a failure there is logged once, by the error it throws), so no completion line is written here */
+  callerLogs?: boolean;
 };
 
 export type UploadResult = {
@@ -39,7 +41,7 @@ export type UploadResult = {
 };
 
 export async function uploadDocuments(request: UploadRequest): Promise<UploadResult> {
-  const { searchIndexId, documents, sourceFileName, sourceSizeBytes, audit, log } = request;
+  const { searchIndexId, documents, sourceFileName, sourceSizeBytes, audit, log, callerLogs } = request;
   logger.info('Starting document indexing', { searchIndexId, documentCount: documents.length, sourceFileName, ...log });
 
   // The outcome is kept on the index so its page can show it later
@@ -56,6 +58,7 @@ export async function uploadDocuments(request: UploadRequest): Promise<UploadRes
   await settleFreshIndex();
   const outcome = uploadOutcome(result, startedAt, sourceFileName);
   await recordLastJob(searchIndexId, outcome);
+  if (callerLogs) return { result, outcome };
 
   // A failed or partial upload is a warning (an error when the search service failed or
   // blocked writes), so a log filtered by level still shows it

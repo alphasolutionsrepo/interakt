@@ -495,6 +495,7 @@ const changeFieldTool = setupTool({
     const becomesMapped = changed.includes('path') && (!field.isMapped || !field.isIndexed);
     let reindex: Record<string, unknown> | 'due' = { ran: false };
     let failed = false;
+    let rebuildError: unknown;
     if (rebuild) {
       try {
         const done = await triggerReindex(id, access.userId);
@@ -504,6 +505,7 @@ const changeFieldTool = setupTool({
           reindex = 'due';
         } else {
           failed = true;
+          rebuildError = error;
           reindex = { ran: false, failed: true };
           logger.error('Rebuilding an index after a field change failed', error instanceof Error ? error : new Error(String(error)), { indexId: id, userId: access.userId });
         }
@@ -512,7 +514,7 @@ const changeFieldTool = setupTool({
 
     const unsearchable = cannotSearch ? searchNotPossible(fieldName, newType) : undefined;
     const note = [unsearchable, failed
-      ? 'The field was changed but the index could not be rebuilt, so the search engine still has the old settings. An admin can reindex it from the index page.'
+      ? rebuildFailedNote(rebuildError)
       : reindex === 'due'
         ? 'The field was changed. Another rebuild of this index is running, so reindex again when it finishes to apply this change.'
         : path !== undefined
@@ -527,6 +529,17 @@ const changeFieldTool = setupTool({
     };
   },
 });
+
+/**
+ * What the AI app is told when the rebuild after a field change failed. A rebuild can fail before
+ * or after the engine index was deleted, so it never claims the old settings or documents are still
+ * there: an explained failure (AppError) passes on its own words, which say what is left and what to do.
+ */
+function rebuildFailedNote(error: unknown): string {
+  const head = 'The field was changed but the index could not be rebuilt.';
+  if (error instanceof AppError) return [head, error.message, error.hint].filter(Boolean).join(' ');
+  return `${head} Check it with check_index; an admin can reindex it from the index page.`;
+}
 
 // ── make_upload_link ─────────────────────────────────────────────────────────
 

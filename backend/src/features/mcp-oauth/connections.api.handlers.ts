@@ -10,14 +10,16 @@
  * Allowing changes (pairing.ts): POST /api/ai-app-connections/[grantId]/pair { code } and DELETE
  * (revoke write access) are for the connection's own person ONLY, not for a user manager: the code
  * proves the person who allowed the connection is the one looking at that AI app. GET .../activity
- * lists the connection's change record, for its person or a user manager.
+ * lists the connection's change record, for its person or a user manager. GET /api/ai-app-activity
+ * lists the records of apps that are no longer connected: your own, or (?scope=all, users:manage)
+ * those of everyone you may manage.
  */
 
 import 'server-only';
 
 import type { NextRequest } from 'next/server';
 
-import { recordChange, recentChanges } from './change-record';
+import { pastChanges, peopleWithChanges, recordChange, recentChanges } from './change-record';
 import { appNameOf, disconnect, grantOwner, listConnections } from './connections.service';
 import { PAIRING } from './oauth-config';
 import { readCode, tryCode, unpair } from './pairing';
@@ -46,17 +48,28 @@ async function mayManage(access: UserAccess, userId: string): Promise<boolean> {
   }
 }
 
+/** Whether the request asks for everyone's (?scope=all); refused without users:manage */
+function everyone(request: NextRequest, access: UserAccess): boolean {
+  const all = request.nextUrl.searchParams.get('scope') === 'all';
+  if (all && !can(access, 'users:manage')) throw new AccessDeniedError('Seeing everyone\'s connected AI apps needs the right to manage users.');
+  return all;
+}
+
+/** Those of these people the caller may manage (themselves included) */
+async function managedAmong(access: UserAccess, userIds: string[]): Promise<Set<string>> {
+  const allowed = new Set<string>();
+  for (const id of new Set(userIds)) if (await mayManage(access, id)) allowed.add(id);
+  return allowed;
+}
+
 export async function handleListConnections(request: NextRequest) {
   try {
     const { access, response } = await checkAccess(SIGNED_IN);
     if (response) return response;
-    const everyone = request.nextUrl.searchParams.get('scope') === 'all';
-    if (everyone && !can(access, 'users:manage')) throw new AccessDeniedError('Seeing everyone\'s connected AI apps needs the right to manage users.');
-    if (!everyone) return apiResponse.success(await listConnections({ userId: access.userId }));
+    if (!everyone(request, access)) return apiResponse.success(await listConnections({ userId: access.userId }));
     const all = await listConnections();
-    const allowed = new Map<string, boolean>();
-    for (const owner of new Set(all.map((c) => c.userId))) allowed.set(owner, await mayManage(access, owner));
-    return apiResponse.success(all.filter((c) => allowed.get(c.userId)));
+    const allowed = await managedAmong(access, all.map((c) => c.userId));
+    return apiResponse.success(all.filter((c) => allowed.has(c.userId)));
   } catch (error) {
     return apiResponse.error(error, undefined, { operation: 'listAiAppConnections' });
   }
@@ -147,5 +160,21 @@ export async function handleActivity(_request: NextRequest, grantId: string) {
     return apiResponse.success(await recentChanges(grantId));
   } catch (error) {
     return apiResponse.error(error, undefined, { operation: 'aiAppActivity' });
+  }
+}
+
+export async function handlePastActivity(request: NextRequest) {
+  try {
+    const { access, response } = await checkAccess(SIGNED_IN);
+    if (response) return response;
+    if (!everyone(request, access)) {
+      const connected = (await listConnections({ userId: access.userId })).map((c) => c.id);
+      return apiResponse.success(await pastChanges([access.userId], connected));
+    }
+    const [people, connected] = await Promise.all([peopleWithChanges(), listConnections()]);
+    const allowed = await managedAmong(access, people);
+    return apiResponse.success(await pastChanges([...allowed], connected.map((c) => c.id)));
+  } catch (error) {
+    return apiResponse.error(error, undefined, { operation: 'aiAppPastActivity' });
   }
 }

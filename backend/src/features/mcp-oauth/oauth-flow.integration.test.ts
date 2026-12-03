@@ -35,6 +35,7 @@ import { getOAuthProvider } from './oauth-provider';
 import * as aasRoute from '@/app/.well-known/oauth-authorization-server/route';
 import * as prmRoute from '@/app/.well-known/oauth-protected-resource/[[...path]]/route';
 import * as oidcRoute from '@/app/.well-known/openid-configuration/route';
+import * as pastActivityRoute from '@/app/api/ai-app-activity/route';
 import * as activityRoute from '@/app/api/ai-app-connections/[grantId]/activity/route';
 import * as pairRoute from '@/app/api/ai-app-connections/[grantId]/pair/route';
 import * as passwordRoute from '@/app/api/users/[id]/change-password/route';
@@ -1307,6 +1308,16 @@ describe('the admin MCP address', () => {
     expect(res.www).toContain('error="invalid_token"');
   });
 
+  it('refuses a token that belongs to no connection, with invalid_token', async () => {
+    const admin = await makeUser(ADMIN_ROLE_ID);
+    const id = 'no-grant-token'.padEnd(43, '_');
+    await new PostgresOAuthAdapter('AccessToken').upsert(id, { jti: id, kind: 'AccessToken', format: 'opaque', accountId: admin.id, clientId: 'c', aud: MCP, scope: 'mcp:admin', exp: Math.floor(Date.now() / 1000) + 3600, iat: Math.floor(Date.now() / 1000) }, 3600);
+    const res = await mcp(id, 'tools/list');
+    expect(res.status).toBe(401);
+    expect(res.www).toContain('error="invalid_token"');
+    expect(res.www).toContain('This token belongs to no connection');
+  });
+
   it('refuses a token without the admin scope', async () => {
     const admin = await makeUser(ADMIN_ROLE_ID);
     await seedGrant(admin.id, 'grant-no-scope-token');
@@ -1783,13 +1794,13 @@ describe('an AI app is read-only until its person enters the code it shows', () 
     expect((await tool(tokens.body.access_token, 'overview')).isError).toBeUndefined();
     const listed = (await mcp(tokens.body.access_token, 'tools/list')).json!.result!.tools!.map((t) => t.name);
     expect(listed).toEqual(expect.arrayContaining(['overview', 'request_write_access', 'make_thing']));
-    expect((await listConnections({ userId: person.id }))[0].changes).toEqual({ state: 'read-only', since: null });
+    expect((await listConnections({ userId: person.id }))[0].changes).toEqual({ state: 'read-only', since: null, until: null });
   });
 
   it('request_write_access gives a code in the words the person is to pass on, the same code while it is live, and the connection then says a code is pending', async () => {
     const { person, accessToken, shown, code } = await waiting();
     expect(shown.isError).toBeUndefined();
-    expect(shown.content[0].text).toMatch(new RegExp(`^This connection is read-only\\. To grant Test app write access, the person who signed in enters this code in Interakt \u2192 My account \u2192 Connected AI apps: \\d{3}-\\d{3}\\. The code expires in 10 minutes\\.$`));
+    expect(shown.content[0].text).toMatch(new RegExp(`^This connection is read-only\\. To grant Test app write access for 30 days, the person who signed in enters this code in Interakt \u2192 My account \u2192 Connected AI apps: \\d{3}-\\d{3}\\. The code expires in 10 minutes\\.$`));
     expect(codeIn(await tool(accessToken, 'request_write_access'))).toBe(code);
     expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('code-pending');
   });
@@ -1828,7 +1839,7 @@ describe('an AI app is read-only until its person enters the code it shows', () 
     expect((await pair(person, grantId, `${code.slice(0, 3)}-${code.slice(3)}`)).status).toBe(200);
     expect(await rowsOf(grantId).then((r) => r.map((x) => x.kind))).toEqual(['GrantPairing']);
     expect((await listConnections({ userId: person.id }))[0].changes).toMatchObject({ state: 'write-access' });
-    expect((await tool(accessToken, 'request_write_access')).content[0].text).toBe('This connection has write access.');
+    expect((await tool(accessToken, 'request_write_access')).content[0].text).toMatch(/^This connection has write access until \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\. After that, the next change asks for a new code\.$/);
     const done = await tool(accessToken, 'make_thing', { name: 'B' });
     expect(done.isError).toBeUndefined();
     expect(setupStub.effects).toEqual(['B']);
@@ -2002,6 +2013,71 @@ describe('an AI app is read-only until its person enters the code it shows', () 
     expect(await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.tool, 'delete_thing'))).toMatchObject([{ outcome: 'refused', summary: 'Refused: your role can\'t delete a thing' }]);
   });
 
+  describe('lapses 30 days after it was granted', () => {
+    const lapse = (grantId: string) => testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(and(eq(oauthRecords.kind, 'GrantPairing'), eq(oauthRecords.id, grantId)));
+
+    it('the grant ends 30 days after the right code: the list says when', async () => {
+      const { person, grantId, code } = await waiting();
+      await pair(person, grantId, code);
+      const [stored] = (await rowsOf(grantId)).filter((r) => r.kind === 'GrantPairing');
+      expect(Math.abs(stored.expiresAt!.getTime() - (Date.now() + 30 * 86_400_000))).toBeLessThan(60_000);
+      const { changes } = (await listConnections({ userId: person.id }))[0];
+      expect(changes).toMatchObject({ state: 'write-access', until: stored.expiresAt!.toISOString() });
+    });
+
+    it('after that, a change is refused with a new code, the list says read-only, and reading still works', async () => {
+      const { person, accessToken, grantId, code } = await waiting();
+      await pair(person, grantId, code);
+      expect((await tool(accessToken, 'make_thing', { name: 'A' })).isError).toBeUndefined();
+      await lapse(grantId);
+      const refused = await tool(accessToken, 'make_thing', { name: 'B' });
+      expect(refused.isError).toBe(true);
+      expect(refused.content[0].text).toContain('This connection is read-only.');
+      expect(codeIn(refused)).toMatch(/^\d{6}$/);
+      expect(setupStub.effects).toEqual(['A']);
+      expect((await listConnections({ userId: person.id }))[0].changes).toMatchObject({ state: 'code-pending', since: null, until: null });
+      expect((await tool(accessToken, 'request_write_access')).content[0].text).toContain('This connection is read-only.');
+      expect((await tool(accessToken, 'overview')).isError).toBeUndefined();
+      // The new code grants it again, for another 30 days from now
+      expect((await pair(person, grantId, codeIn(refused))).status).toBe(200);
+      const [again] = (await rowsOf(grantId)).filter((r) => r.kind === 'GrantPairing');
+      expect(Math.abs(again.expiresAt!.getTime() - (Date.now() + 30 * 86_400_000))).toBeLessThan(60_000);
+      expect((await listConnections({ userId: person.id }))[0].changes).toMatchObject({ state: 'write-access', until: again.expiresAt!.toISOString() });
+    });
+
+    it('a grant with no end (made before write access lapsed) counts as none everywhere: the gate, request_write_access and the list', async () => {
+      const { person, accessToken, grantId, code } = await waiting();
+      await pair(person, grantId, code);
+      await testDb.db.update(oauthRecords).set({ expiresAt: null }).where(and(eq(oauthRecords.kind, 'GrantPairing'), eq(oauthRecords.id, grantId)));
+      const refused = await tool(accessToken, 'make_thing', { name: 'A' });
+      expect(refused.isError).toBe(true);
+      expect(setupStub.effects).toEqual([]);
+      expect((await tool(accessToken, 'request_write_access')).content[0].text).toContain('This connection is read-only.');
+      expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('code-pending');
+      // The new code grants it, this time with an end
+      expect((await pair(person, grantId, codeIn(refused))).status).toBe(200);
+      expect((await listConnections({ userId: person.id }))[0].changes).toMatchObject({ state: 'write-access', until: expect.any(String) });
+    });
+
+    it('revoking one that has lapsed answers success, removes it, and records nothing', async () => {
+      const { person, grantId, code } = await waiting();
+      await pair(person, grantId, code);
+      await lapse(grantId);
+      const before = (await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.grantId, grantId))).length;
+      expect((await unpair(person, grantId)).status).toBe(200);
+      expect(await rowsOf(grantId)).toEqual([]);
+      expect(await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.grantId, grantId))).toHaveLength(before);
+    });
+
+    it('the hourly cleanup removes a lapsed one', async () => {
+      const { person, grantId, code } = await waiting();
+      await pair(person, grantId, code);
+      await lapse(grantId);
+      await deleteExpiredOAuthRecords();
+      expect(await rowsOf(grantId)).toEqual([]);
+    });
+  });
+
   describe('goes with the connection', () => {
     it('disconnecting removes the code and the pairing', async () => {
       const { person, grantId, code } = await waiting();
@@ -2089,6 +2165,102 @@ describe('an AI app is read-only until its person enters the code it shows', () 
       await testDb.db.update(aiAppActivity).set({ createdAt: new Date(Date.now() - 366 * 86_400_000) });
       await deleteExpiredOAuthRecords();
       expect(await testDb.db.select().from(aiAppActivity)).toEqual([]);
+    });
+
+    describe('of apps that are no longer connected', () => {
+      type Past = { status: number; body: { data?: Array<{ summary: string; appName: string; userId: string }>; message?: string } };
+      const readPast = async (who: { id: string; email: string }, scope?: 'all'): Promise<Past> => {
+        as(who);
+        const res = await pastActivityRoute.GET(new NextRequest(`${ORIGIN}/api/ai-app-activity${scope ? '?scope=all' : ''}`));
+        return { status: res.status, body: await res.json() };
+      };
+      const summariesOf = (past: Past, userId: string) => past.body.data!.filter((r) => r.userId === userId).map((r) => r.summary);
+      /** A person with one app that made a change and was then disconnected, and one still connected that made one too */
+      async function oneGoneOneLeft(roleId = ADMIN_ROLE_ID) {
+        const gone = await waiting(roleId);
+        await pair(gone.person, gone.grantId, gone.code);
+        await tool(gone.accessToken, 'make_thing', { name: 'Gone' });
+        const { tokens } = await connect(gone.person);
+        await tool(tokens.body.access_token, 'make_thing', { name: 'Left' });
+        const { disconnect } = await import('./connections.service');
+        await disconnect(gone.grantId);
+        return gone.person;
+      }
+
+      it('are listed for their person after the disconnect (the connection\'s own route then says not found), and not those of apps still connected', async () => {
+        const person = await oneGoneOneLeft();
+        const past = await readPast(person);
+        expect(past.status).toBe(200);
+        expect(past.body.data!.map((r) => r.summary)).toEqual(['Created thing Gone', 'Write access granted (code confirmed)']);
+        expect(past.body.data![0]).toMatchObject({ appName: 'Test app', userId: person.id });
+        expect(past.body.data!.map((r) => r.summary)).not.toContain('Refused: write access not granted (make a thing)');
+      });
+
+      it('are all of a person\'s records once none of their apps is connected, a record with no connection included, the latest 50, newest first', async () => {
+        const person = await makeUser(ADMIN_ROLE_ID);
+        const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000);
+        await testDb.db.insert(aiAppActivity).values([
+          { userId: person.id, clientId: 'c', grantId: null, appName: 'Old app', tool: 'x', outcome: 'done', summary: 'No connection kept', createdAt: at(1) },
+          ...Array.from({ length: 51 }, (_, i) => ({ userId: person.id, clientId: 'c', grantId: 'gone-grant', appName: 'Old app', tool: 'x', outcome: 'done', summary: `Change ${i}`, createdAt: at(10 + i) })),
+        ]);
+        const past = await readPast(person);
+        expect(past.status).toBe(200);
+        const summaries = past.body.data!.map((r) => r.summary);
+        expect(summaries).toHaveLength(50);
+        expect(summaries.slice(0, 3)).toEqual(['No connection kept', 'Change 0', 'Change 1']);
+        expect(summaries).not.toContain('Change 49');
+      });
+
+      it('a record of a person who has since been deleted is not listed, not even to an Admin (as in the connections list), and does not fail the list', async () => {
+        const gone = await makeUser(VIEWER);
+        await testDb.db.insert(aiAppActivity).values({ userId: gone.id, clientId: 'c', grantId: 'g-of-deleted', appName: 'Old app', tool: 'x', outcome: 'done', summary: 'Made before deletion' });
+        await testDb.db.delete(user).where(eq(user.id, gone.id));
+        const admin = await makeUser(ADMIN_ROLE_ID);
+        const seen = await readPast(admin, 'all');
+        expect(seen.status).toBe(200);
+        // mayManage treats a deleted person as not one to show: nothing of theirs
+        expect(seen.body.data!.filter((r) => r.userId === gone.id)).toEqual([]);
+      });
+
+      it('a record with no connection is listed while another app of the person is still connected', async () => {
+        const person = await oneGoneOneLeft();
+        await testDb.db.insert(aiAppActivity).values({ userId: person.id, clientId: 'c', grantId: null, appName: 'Old app', tool: 'x', outcome: 'done', summary: 'No connection kept' });
+        expect((await readPast(person)).body.data![0].summary).toBe('No connection kept');
+      });
+
+      it('with ?scope=all, a user manager who may manage none of the people with records gets an empty list', async () => {
+        await oneGoneOneLeft(ADMIN_ROLE_ID);
+        const [bare] = await testDb.db.insert(roles).values({ name: `Bare managers ${++n}`, permissions: ['users:read', 'users:manage'] }).returning();
+        const seen = await readPast(await makeUser(bare.id), 'all');
+        expect(seen.status).toBe(200);
+        // May manage only themselves (they have no records): nothing of anyone else
+        expect(seen.body.data).toEqual([]);
+      });
+
+      it('are your own only, without ?scope=all', async () => {
+        const someoneElse = await oneGoneOneLeft();
+        const me = await makeUser(ADMIN_ROLE_ID);
+        const past = await readPast(me);
+        expect(past.status).toBe(200);
+        expect(summariesOf(past, someoneElse.id)).toEqual([]);
+      });
+
+      it('with ?scope=all: a user manager sees those of the people they may manage, not of an Admin they may not; a person who may not manage users is refused', async () => {
+        const viewerPerson = await oneGoneOneLeft(VIEWER);
+        const adminPerson = await oneGoneOneLeft(ADMIN_ROLE_ID);
+        // A role may manage only people whose role it could give: the Viewer's rights, and users:manage
+        const [viewerRole] = await testDb.db.select().from(roles).where(eq(roles.id, VIEWER));
+        const [managerRole] = await testDb.db.insert(roles).values({ name: `Managers ${++n}`, permissions: [...viewerRole.permissions, 'users:read', 'users:manage'] }).returning();
+        const manager = await makeUser(managerRole.id);
+        const seen = await readPast(manager, 'all');
+        expect(seen.status).toBe(200);
+        expect(summariesOf(seen, viewerPerson.id)).toEqual(['Created thing Gone', 'Write access granted (code confirmed)']);
+        expect(summariesOf(seen, adminPerson.id)).toEqual([]);
+        // An Admin manages everyone
+        const admin = await readPast(await makeUser(ADMIN_ROLE_ID), 'all');
+        expect(summariesOf(admin, adminPerson.id)).toEqual(['Created thing Gone', 'Write access granted (code confirmed)']);
+        expect((await readPast(await makeUser(VIEWER), 'all')).status).toBe(403);
+      });
     });
 
     it('records a change that failed, with no detail of the failure', async () => {

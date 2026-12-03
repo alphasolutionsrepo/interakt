@@ -12,7 +12,8 @@
  *  - PairingCode: the live code, ten minutes, with a count of wrong tries. The code is stored
  *    encrypted (Secrets Vault key), never in the clear: it must be shown again while it is live,
  *    so a one-way hash would not do. Compared in constant time.
- *  - GrantPairing: that the person entered the right code, and when. No expiry; it goes with the grant.
+ *  - GrantPairing: that the person entered the right code, and when. It lapses PAIRING.writeAccessDays
+ *    after that (then the next change asks for a new code), and goes with the grant before then.
  */
 
 import 'server-only';
@@ -31,7 +32,8 @@ import { decrypt, encrypt } from '@/features/secrets/secrets.encryption';
 export const PAIRING_CODE = 'PairingCode';
 export const GRANT_PAIRING = 'GrantPairing';
 
-export type ChangeState = { state: 'read-only' | 'code-pending' | 'write-access'; since: string | null };
+/** since and until: when write access was granted and when it lapses (null unless state is write-access) */
+export type ChangeState = { state: 'read-only' | 'code-pending' | 'write-access'; since: string | null; until: string | null };
 
 /** 482913 → "482-913" */
 export const showCode = (code: string): string => `${code.slice(0, 3)}-${code.slice(3)}`;
@@ -49,10 +51,19 @@ const same = (a: string, b: string): boolean => {
   return x.length === y.length && timingSafeEqual(x, y);
 };
 
-const livePayload = async (kind: string, grantId: string) => new PostgresOAuthAdapter(kind).find(grantId);
+/**
+ * When this connection's write access lapses, or null when it has none. The one test of write
+ * access (the gate, request_write_access and the list all follow it): a grant with no end (made
+ * before write access lapsed) counts as none, so it asks for a new code like a lapsed one.
+ */
+export async function writeAccessUntil(grantId: string): Promise<Date | null> {
+  const [row] = await db.select({ expiresAt: oauthRecords.expiresAt }).from(oauthRecords)
+    .where(and(eq(oauthRecords.kind, GRANT_PAIRING), eq(oauthRecords.id, grantId), sql`${oauthRecords.expiresAt} > now()`)).limit(1);
+  return row?.expiresAt ?? null;
+}
 
 export async function isPaired(grantId: string): Promise<boolean> {
-  return (await livePayload(GRANT_PAIRING, grantId)) !== undefined;
+  return (await writeAccessUntil(grantId)) !== null;
 }
 
 /** The connection's live code (made if there is none: reused while valid) and how long it still works, in whole seconds */
@@ -92,28 +103,30 @@ export async function tryCode(grantId: string, typed: string, by: string): Promi
     }
     return 'wrong';
   }
-  await new PostgresOAuthAdapter(GRANT_PAIRING).upsert(grantId, { grantId, by, pairedAt: new Date().toISOString() }, 0);
+  await new PostgresOAuthAdapter(GRANT_PAIRING).upsert(grantId, { grantId, by, pairedAt: new Date().toISOString() }, PAIRING.writeAccessDays * 86_400);
   await new PostgresOAuthAdapter(PAIRING_CODE).destroy(grantId);
   return 'paired';
 }
 
-/** Revokes write access: the next change needs a new code. Whether there was write access to revoke. */
+/** Revokes write access: the next change needs a new code. Whether there was write access to revoke (one that had lapsed, or had no end, was none: see writeAccessUntil). */
 export async function unpair(grantId: string): Promise<boolean> {
-  const removed = await db.delete(oauthRecords).where(and(eq(oauthRecords.kind, GRANT_PAIRING), eq(oauthRecords.id, grantId))).returning({ id: oauthRecords.id });
+  const removed = await db.delete(oauthRecords).where(and(eq(oauthRecords.kind, GRANT_PAIRING), eq(oauthRecords.id, grantId))).returning({ expiresAt: oauthRecords.expiresAt });
   await new PostgresOAuthAdapter(PAIRING_CODE).destroy(grantId);
-  return removed.length > 0;
+  return removed.some((r) => r.expiresAt !== null && r.expiresAt > new Date());
 }
 
 /** What each of these connections may do, by grant id (one that is not in the map only looks) */
 export async function pairingStates(grantIds: string[]): Promise<Map<string, ChangeState>> {
   const states = new Map<string, ChangeState>();
   if (grantIds.length === 0) return states;
-  const rows = await db.select({ id: oauthRecords.id, kind: oauthRecords.kind, payload: oauthRecords.payload })
+  const rows = await db.select({ id: oauthRecords.id, kind: oauthRecords.kind, payload: oauthRecords.payload, expiresAt: oauthRecords.expiresAt })
     .from(oauthRecords)
     .where(and(inArray(oauthRecords.kind, [PAIRING_CODE, GRANT_PAIRING]), inArray(oauthRecords.id, grantIds), sql`(${oauthRecords.expiresAt} is null or ${oauthRecords.expiresAt} > now())`));
   for (const row of rows) {
-    if (row.kind === GRANT_PAIRING) states.set(row.id, { state: 'write-access', since: typeof row.payload.pairedAt === 'string' ? row.payload.pairedAt : null });
-    else if (!states.has(row.id)) states.set(row.id, { state: 'code-pending', since: null });
+    // A grant with no end counts as none (see writeAccessUntil)
+    if (row.kind === GRANT_PAIRING && !row.expiresAt) continue;
+    if (row.kind === GRANT_PAIRING) states.set(row.id, { state: 'write-access', since: typeof row.payload.pairedAt === 'string' ? row.payload.pairedAt : null, until: row.expiresAt?.toISOString() ?? null });
+    else if (!states.has(row.id)) states.set(row.id, { state: 'code-pending', since: null, until: null });
   }
   return states;
 }
@@ -122,5 +135,5 @@ export async function pairingStates(grantIds: string[]): Promise<Map<string, Cha
 export function codeInstructions(appName: string, code: string, secondsLeft: number): string {
   const minutes = Math.ceil(secondsLeft / 60);
   const works = minutes >= PAIRING.codeMinutes ? `${PAIRING.codeMinutes} minutes` : `${minutes} more minute${minutes === 1 ? '' : 's'}`;
-  return `This connection is read-only. To grant ${appName} write access, the person who signed in enters this code in Interakt → My account → Connected AI apps: ${showCode(code)}. The code expires in ${works}.`;
+  return `This connection is read-only. To grant ${appName} write access for ${PAIRING.writeAccessDays} days, the person who signed in enters this code in Interakt → My account → Connected AI apps: ${showCode(code)}. The code expires in ${works}.`;
 }
