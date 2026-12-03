@@ -48,6 +48,12 @@ vi.mock('@/features/search/providers', async (original) => {
   return { ...(await providersWithMemoryEngine(original)), providerRegistry: { list: () => [engine], get: () => engine }, initializeSearchProviders: vi.fn() };
 });
 vi.mock('./pairing', () => ({ isPaired: async () => true, currentCode: async () => ({ code: '000000', secondsLeft: 60 }), codeInstructions: () => 'Enter the code.' }));
+// Reading the AI apps switch failing on demand, for the test that a failure leaves the link as it was
+const switchRead = vi.hoisted(() => ({ failsFor: undefined as string | undefined }));
+vi.mock('@/features/feature-switches/feature-switches.service', async (original) => {
+  const real = (await original()) as typeof import('@/features/feature-switches/feature-switches.service');
+  return { ...real, isAreaOn: (area: Parameters<typeof real.isAreaOn>[0]) => (switchRead.failsFor === area ? Promise.reject(new Error('switch read broke')) : real.isAreaOn(area)) };
+});
 const logs = vi.hoisted(() => [] as LogLine[]);
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
 
@@ -146,6 +152,7 @@ beforeEach(async () => {
   model.calls = 0;
   model.fails = false;
   engineState.down = false;
+  switchRead.failsFor = undefined;
   model.pieces = modelReplies.answer;
   defaults.model = true;
   defaults.providerOn = true;
@@ -416,6 +423,62 @@ describe('create_search_experience across sources', () => {
   });
 });
 
+describe('share_experience: whether the AI-app address answers now', () => {
+  const link = async (experienceId: string) => (await call('share_experience', { experienceId, aiAppLink: true })).data.aiApp;
+
+  it('says it answers when the experience is active and AI apps is on', async () => {
+    expect(await link(await makeExperience())).toMatchObject({ on: true, answersNow: true });
+  });
+
+  it('says a deactivated experience will not answer, and how to fix it', async () => {
+    const experienceId = await makeExperience();
+    await updateSearchExperience(experienceId, { isActive: false }, USER);
+    const aiApp = await link(experienceId);
+    expect(aiApp).toMatchObject({ on: true, answersNow: false, problems: ['The experience is deactivated, so the address will not answer: activate it on its page in Interakt.'] });
+    // The setting itself is still saved
+    expect((await getSearchExperienceById(experienceId)).mcpAccess).toBe('open');
+  });
+
+  it('says a built-in experience cannot be reached by AI apps (an Admin may still share it)', async () => {
+    const experienceId = await makeExperience();
+    await testDb.db.update(searchExperiences).set({ isBuiltIn: true }).where(eq(searchExperiences.id, experienceId));
+    expect(await link(experienceId)).toMatchObject({ answersNow: false, problems: ['This is a built-in experience, which AI apps cannot reach.'] });
+  });
+
+  it('says nothing about answering when the link is turned off, and the embed answer says a deactivated experience shows no results', async () => {
+    const experienceId = await makeExperience();
+    await updateSearchExperience(experienceId, { isActive: false }, USER);
+    const out = await call('share_experience', { experienceId, aiAppLink: false });
+    expect(out.data.aiApp).toEqual({ on: false });
+    expect(out.data.deactivated).toMatch(/deactivated, so the widget shows no results until it is activated: activate it on its page/);
+    expect((await call('share_experience', { experienceId: await makeExperience() })).data).not.toHaveProperty('deactivated');
+  });
+
+  it('leaves the link as it was when a step fails before the change', async () => {
+    const experienceId = await makeExperience();
+    switchRead.failsFor = 'ai-apps';
+    await expect(call('share_experience', { experienceId, aiAppLink: true })).rejects.toThrow('switch read broke');
+    expect((await getSearchExperienceById(experienceId)).mcpAccess).toBe('off');
+  });
+});
+
+describe('create_search_experience names that make an invalid address', () => {
+  it('prefixes a name that starts with a digit, within the length limit', async () => {
+    const indexId = await makeIndex();
+    const digits = `9${'1'.repeat(98)}`;
+    const out = await call('create_search_experience', { name: digits, indexIds: [indexId] });
+    expect(out.data.slug).toMatch(/^search-91+$/);
+    expect(String(out.data.slug).length).toBe(100);
+    const short = await call('create_search_experience', { name: '7 up', indexIds: [indexId] });
+    expect(short.data.slug).toBe('search-7-up');
+  });
+
+  it('refuses in words a name that still makes no valid address', async () => {
+    const indexId = await makeIndex();
+    await expect(call('create_search_experience', { name: '--', indexIds: [indexId] })).rejects.toThrow(/too few letters or digits to make an address from/);
+  });
+});
+
 describe('share_experience is checked like the admin routes', () => {
   it('is refused without search-experiences:edit and with Search off, and changes nothing', async () => {
     const experienceId = await makeExperience();
@@ -443,14 +506,14 @@ describe('share_experience', () => {
     const experienceId = await makeExperience();
     const { slug, name } = await getSearchExperienceById(experienceId);
     const on = await call('share_experience', { experienceId, aiAppLink: true });
-    expect(on.data.aiApp).toMatchObject({ on: true, url: mcpUrl(publicBaseUrl(), slug), note: 'Anyone with this address can search what the experience shows.' });
+    expect(on.data.aiApp).toMatchObject({ on: true, url: mcpUrl(publicBaseUrl(), slug), note: 'Anyone with this address can search what the experience shows.', answersNow: true });
     expect((await getSearchExperienceById(experienceId)).mcpAccess).toBe('open');
     expect(on.summary).toBe(`Shared search experience "${name}"; AI-app link on`);
 
     await setFeatureSwitches({ 'ai-apps': false });
     clearFeatureSwitchCache();
     const stillOn = await call('share_experience', { experienceId, aiAppLink: true });
-    expect(stillOn.data.aiApp).toMatchObject({ on: true, areaOn: false, areaNote: expect.stringContaining("On, but AI apps are switched off in Settings, so the address won't answer") });
+    expect(stillOn.data.aiApp).toMatchObject({ on: true, answersNow: false, problems: [expect.stringContaining("AI apps are switched off in Settings, so the address won't answer")] });
 
     const off = await call('share_experience', { experienceId, aiAppLink: false });
     // Turning it off needs no warning about the area

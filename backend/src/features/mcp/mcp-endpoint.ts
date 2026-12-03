@@ -62,12 +62,24 @@ function originAllowed(request: NextRequest): boolean {
   return origin === request.nextUrl.origin || origin === publicOrigin(request);
 }
 
+/**
+ * Why the address of an experience answers 404 (the one check of the endpoint that depends on
+ * the experience itself), or null when it answers: the setting is Off, it is switched off, or
+ * it is built in. The installation's Search and AI apps switches come on top (route-areas.ts).
+ */
+export function mcpUnreachableReason(row: { mcpAccess: string; isActive: boolean; isBuiltIn: boolean }): 'off' | 'inactive' | 'built-in' | null {
+  if (row.isBuiltIn) return 'built-in';
+  if (row.mcpAccess !== 'open') return 'off';
+  if (!row.isActive) return 'inactive';
+  return null;
+}
+
 /** The experience the address names, when AI apps may reach it. */
 async function reachableExperience(slug: string): Promise<SearchExperienceWithIndexes | null> {
   // The setting is read from the database on every request, never from the cache, so Off
   // takes effect at once (on every server instance), not when a cached copy expires
   const row = await repository.getSearchExperienceBySlug(slug);
-  if (!row || row.mcpAccess !== 'open' || !row.isActive || row.isBuiltIn) return null;
+  if (!row || mcpUnreachableReason(row)) return null;
   return service.getSearchExperienceWithIndexes(row.id);
 }
 
