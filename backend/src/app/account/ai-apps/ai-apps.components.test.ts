@@ -7,6 +7,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ConnectionsList } from './_components/ConnectionsList';
+import { PastRecords } from './_components/PastActivity';
 import { confirmDisconnect } from './_lib/connection-view';
 import ConnectedAiAppsPage from './page';
 
@@ -14,7 +15,7 @@ import { uiAccess } from '@/shared/test/ui-access-stub';
 
 vi.mock('@/shared/access/useAccess', async () => (await import('@/shared/test/ui-access-stub')).useAccessModule);
 const pairState = vi.hoisted(() => ({ isError: false, error: null as unknown, reset: vi.fn() }));
-const state = vi.hoisted(() => ({ query: {} as Record<string, unknown>, scope: '', disconnect: { mutateAsync: (async () => {}) as (id: string) => Promise<void>, isPending: false, isError: false, error: null as unknown, reset: () => {} } }));
+const state = vi.hoisted(() => ({ query: {} as Record<string, unknown>, scope: '', past: { isLoading: false, isError: false, data: [] } as Record<string, unknown>, pastScope: '', disconnect: { mutateAsync: (async () => {}) as (id: string) => Promise<void>, isPending: false, isError: false, error: null as unknown, reset: () => {} } }));
 const dialog = vi.hoisted(() => ({ props: {} as Record<string, unknown> }));
 vi.mock('@/shared/ui/custom/DeleteConfirmDialog', () => ({ DeleteConfirmDialog: (props: Record<string, unknown>) => ((dialog.props = props), null) }));
 vi.mock('./_lib/hooks/useConnections', () => ({
@@ -23,11 +24,12 @@ vi.mock('./_lib/hooks/useConnections', () => ({
   usePair: () => ({ mutate: () => {}, isPending: false, ...pairState }),
   useUnpair: () => ({ mutate: () => {}, isPending: false }),
   useChangeRecords: () => ({ isLoading: false, isError: false, data: [] }),
+  usePastChangeRecords: (scope: string) => ((state.pastScope = scope), state.past),
 }));
 
 const row = (over: Record<string, unknown> = {}) => ({
   id: 'g1', userId: 'me', userEmail: 'me@x.test', userName: 'Me Self', appName: 'Claude Code', verified: true,
-  scopes: ['mcp:admin', 'offline_access'], connectedAt: new Date().toISOString(), lastActiveAt: null, connectedFrom: null, clientId: 'c1', changes: { state: 'read-only', since: null }, ...over,
+  scopes: ['mcp:admin', 'offline_access'], connectedAt: new Date().toISOString(), lastActiveAt: null, connectedFrom: null, clientId: 'c1', changes: { state: 'read-only', since: null, until: null }, ...over,
 });
 const render = (scope: 'mine' | 'all') => renderToStaticMarkup(createElement(ConnectionsList, { scope }));
 
@@ -79,18 +81,19 @@ describe('ConnectionsList', () => {
 
 describe('what an app may do, on its card', () => {
   beforeEach(() => uiAccess.hold());
-  const pendingRow = row({ id: 'g-wait', changes: { state: 'code-pending', since: null } });
-  const grantedRow = row({ id: 'g-ok', changes: { state: 'write-access', since: new Date(Date.now() - 3 * 86_400_000).toISOString() } });
+  const pendingRow = row({ id: 'g-wait', changes: { state: 'code-pending', since: null, until: null } });
+  const grantedRow = row({ id: 'g-ok', changes: { state: 'write-access', since: new Date(Date.now() - 3 * 86_400_000).toISOString(), until: new Date(Date.now() + 27 * 86_400_000).toISOString() } });
   const readOnlyRow = row({ id: 'g-look' });
   const all3 = () => { state.query = { isLoading: false, isError: false, data: [readOnlyRow, pendingRow, grantedRow] }; };
 
-  it('says each of the three states on the badge, with when write access was granted', () => {
+  it('says each of the three states on the badge, with when write access was granted and when it ends', () => {
     all3();
     const html = render('mine');
     expect(html).toContain('>Read-only<');
     expect(html).toContain('Read-only \u00b7 code pending');
     expect(html).toContain('>Write access<');
-    expect(html).toContain('granted 3 days ago');
+    expect(html).toContain('granted 3 days ago \u00b7 ends in 27 days');
+    expect(html.match(/ends in/g)).toHaveLength(1);
   });
 
   it('tells your own read-only card what to do next, and has the code box only on your own card whose code is pending', () => {
@@ -99,7 +102,7 @@ describe('what an app may do, on its card', () => {
     expect(html).toContain('To grant Claude Code write access, ask Claude Code to request write access, then enter the code it shows.');
     expect(html.match(/Code from Claude Code/g)).toHaveLength(1);
     expect(html).toContain('id="code-g-wait"');
-    expect(html).toContain('Enter the 6-digit code Claude Code showed you.');
+    expect(html).toContain('Enter the 6-digit code Claude Code showed you. Only enter a code shown in your own AI app. If someone sent you a code, don&#x27;t enter it.');
     expect(html.match(/>Grant write access</g)).toHaveLength(1);
   });
 
@@ -225,5 +228,37 @@ describe('the Connected AI apps page', () => {
     expect(html).toContain('Connected AI apps');
     expect(html).toContain('They act as you, within your role');
     expect(state.scope).toBe('mine');
+    // The record of apps that are gone has its own section, closed until opened
+    expect(html).toContain('Activity of disconnected apps');
+    expect(html).toContain('aria-expanded="false"');
+  });
+});
+
+describe('the activity of disconnected apps', () => {
+  const past = (over: Record<string, unknown> = {}) => ({ id: 'r1', at: new Date(Date.now() - 2 * 86_400_000).toISOString(), tool: 'make_thing', outcome: 'done', summary: 'Created thing A', target: null, appName: 'Claude Code', userId: 'u2', userName: 'Ana Lee', userEmail: 'ana@x.test', ...over });
+  const renderPast = (scope: 'mine' | 'all') => renderToStaticMarkup(createElement(PastRecords, { scope }));
+  beforeEach(() => { state.past = { isLoading: false, isError: false, data: [] }; });
+
+  it('lists each record with when, which app and what happened; whose only in the list of everyone\'s', () => {
+    state.past = { isLoading: false, isError: false, data: [past(), past({ id: 'r2', userName: null, summary: 'Write access revoked' })] };
+    const mine = renderPast('mine');
+    expect(state.pastScope).toBe('mine');
+    expect(mine).toContain('2 days ago \u00b7 </span>Claude Code \u00b7 Created thing A');
+    expect(mine).not.toContain('Ana Lee');
+    const all = renderPast('all');
+    expect(state.pastScope).toBe('all');
+    expect(all).toContain('Claude Code \u00b7 Ana Lee (ana@x.test) \u00b7 Created thing A');
+    // No name: the email alone
+    expect(all).toContain('Claude Code \u00b7 ana@x.test \u00b7 Write access revoked');
+  });
+
+  it('says when there is none, how long they are kept (your own), and the server\'s words on an error', () => {
+    expect(renderPast('mine')).toContain('When you disconnect an app, what it did stays listed here for a year.');
+    expect(renderPast('all')).toContain('No activity of disconnected apps.');
+    expect(renderPast('all')).not.toContain('When you disconnect');
+    state.past = { isLoading: false, isError: true, error: new Error('Database is down') };
+    expect(renderPast('mine')).toContain('Database is down');
+    state.past = { isLoading: true };
+    expect(renderPast('mine')).toContain('animate-pulse');
   });
 });

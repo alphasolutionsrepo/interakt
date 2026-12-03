@@ -5,7 +5,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 
-import { disconnectApp, getChangeRecords, getConnections, pairApp, unpairApp, type ConnectionScope } from '../api-client';
+import { disconnectApp, getChangeRecords, getConnections, getPastChangeRecords, pairApp, unpairApp, type ConnectionScope } from '../api-client';
 import { connectionKeys, refetchWhileCodePending } from '../connection-view';
 
 import { errorText } from '@/shared/api/api-error';
@@ -58,4 +58,9 @@ export function useUnpair() {
 
 export function useChangeRecords(grantId: string, enabled: boolean) {
   return useQuery({ queryKey: connectionKeys.records(grantId), queryFn: () => getChangeRecords(grantId), enabled });
+}
+
+/** Read again with the list: a disconnect (which invalidates connectionKeys.all) moves an app's records here */
+export function usePastChangeRecords(scope: ConnectionScope) {
+  return useQuery({ queryKey: connectionKeys.past(scope), queryFn: () => getPastChangeRecords(scope) });
 }

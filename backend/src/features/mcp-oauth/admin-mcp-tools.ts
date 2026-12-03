@@ -23,7 +23,8 @@ import type { McpServer } from '@modelcontextprotocol/server';
 
 import { recordChange } from './change-record';
 import { appNameOf } from './connections.service';
-import { codeInstructions, currentCode, isPaired } from './pairing';
+import { PAIRING } from './oauth-config';
+import { codeInstructions, currentCode, isPaired, writeAccessUntil } from './pairing';
 import { ToolRefusal, type ReadTool, type SetupTool } from './tool-types';
 
 import { AccessDeniedError } from '@/features/access/access-policy';
@@ -123,12 +124,14 @@ export function registerRequestWriteAccess(server: McpServer, connection: McpCon
     'request_write_access',
     {
       title: 'Request write access',
-      description: 'Interakt connections start out read-only. Returns a 6-digit code that the person enters in Interakt (My account → Connected AI apps) to grant this connection write access. Show the code to the person and tell them where to enter it. It changes nothing itself.',
+      description: `Interakt connections start out read-only. Returns a 6-digit code that the person enters in Interakt (My account → Connected AI apps) to grant this connection write access, for ${PAIRING.writeAccessDays} days. Show the code to the person and tell them where to enter it. It changes nothing itself.`,
       annotations: { readOnlyHint: true, idempotentHint: true, destructiveHint: false, openWorldHint: false },
     },
     async () => {
       try {
-        if (await isPaired(connection.grantId)) return text('This connection has write access.');
+        const until = await writeAccessUntil(connection.grantId);
+        // UTC, said so: the app may be anywhere, and the person's card shows it in their own time
+        if (until) return text(`This connection has write access until ${until.toISOString().slice(0, 16).replace('T', ' ')} UTC. After that, the next change asks for a new code.`);
         const { code, secondsLeft } = await currentCode(connection.grantId);
         const appName = await appNameOf(connection.clientId);
         return text(codeInstructions(appName, code, secondsLeft));

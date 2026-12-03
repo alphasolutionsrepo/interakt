@@ -15,7 +15,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { disconnect } from './connections.service';
 import { INDEX_SETUP_TOOLS } from './index-tools';
 import { PostgresOAuthAdapter } from './oauth-adapter';
-import { UPLOAD_NOT_FINISHED } from './oauth-config';
+import { PAIRING, UPLOAD_NOT_FINISHED } from './oauth-config';
 import { GRANT_PAIRING, unpair } from './pairing';
 import { UPLOAD_LINK_KIND } from './upload-link';
 
@@ -69,7 +69,8 @@ async function connect(userId: string, grantId = GRANT) {
     { kind: 'AccessToken', id: `at-${grantId}`, grantId, expiresAt: new Date(Date.now() + 3_600_000), payload: { grantId } },
   ]).onConflictDoNothing();
   await testDb.db.insert(oauthRecords).values({ kind: 'Client', id: CLIENT, payload: { client_id: CLIENT, client_name: 'Claude Code' } }).onConflictDoNothing();
-  await new PostgresOAuthAdapter(GRANT_PAIRING).upsert(grantId, { grantId, by: userId, pairedAt: new Date().toISOString() }, 0);
+  // Write access as a right code grants it: with its 30-day end (one with no end counts as none)
+  await new PostgresOAuthAdapter(GRANT_PAIRING).upsert(grantId, { grantId, by: userId, pairedAt: new Date().toISOString() }, PAIRING.writeAccessDays * 86_400);
 }
 
 async function indexWithField(isBuiltIn = false) {
