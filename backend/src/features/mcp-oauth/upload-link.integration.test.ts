@@ -316,6 +316,21 @@ describe('a link whose upload does not go through is still used up, and says so'
     expect(engineDocs(index.name)).toBe(0);
   });
 
+  it('answers "did not finish" and records a refusal when the link stops working in the moment between the check and its use', async () => {
+    const index = await indexWithField();
+    const { token } = await linkFor(editorId, index.id);
+    // The check before use passes; the one after use is refused (write access lost in between)
+    accessCheck.error = new AccessDeniedError('no');
+    accessCheck.on = accessCheck.calls + 2;
+    const res = await call('POST', token, JSON.stringify(DOCS));
+    expect(res.status).toBe(409);
+    expect(await json(res)).toMatchObject({ code: UPLOAD_NOT_FINISHED, message: 'The upload did not finish. Ask the AI app for a new upload link.' });
+    const [row] = await testDb.db.select().from(aiAppActivity);
+    expect(row).toMatchObject({ tool: 'upload_link', outcome: 'refused', summary: 'Loading a file did not finish', target: { type: 'search-index', id: index.id } });
+    accessCheck.error = null;
+    expect(engineDocs(index.name)).toBe(0);
+  });
+
   it('records a failed upload that the engine refused as a whole, with the counts, and the link stays used', async () => {
     const index = await indexWithField();
     const { token } = await linkFor(editorId, index.id);

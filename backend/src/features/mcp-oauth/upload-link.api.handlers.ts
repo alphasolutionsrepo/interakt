@@ -130,9 +130,22 @@ export async function handleUploadViaLink(request: NextRequest, token: string) {
     // Whatever fails from here, the link is used up: the change record says so (no error text), and the page says to ask for a new link
     let index: Awaited<ReturnType<typeof usableIndex>> = null;
     let loaded: Awaited<ReturnType<typeof uploadDocuments>>;
+    const unfinished = (outcome: 'failed' | 'refused') => recordChange({
+      userId: access.userId,
+      clientId: link.clientId,
+      grantId: link.grantId,
+      tool: 'upload_link',
+      outcome,
+      summary: index ? `Loading a file into "${index.displayName}" did not finish` : 'Loading a file did not finish',
+      target: { type: 'search-index', id: link.searchIndexId, ...(index && { name: index.displayName }) },
+    });
     try {
       index = await usableIndex(link, access);
-      if (!index) return apiResponse.notFound(NO_LINK);
+      if (!index) {
+        // It stopped working in the moment between the check above and its use (write access revoked, AI apps switched off, the index deleted): not our failure, but the link is spent all the same
+        await unfinished('refused');
+        return apiResponse.error(new AppError(UNFINISHED, { code: UPLOAD_NOT_FINISHED, status: 409 }), 409, { operation: 'uploadViaAiAppLink' });
+      }
       loaded = await uploadDocuments({
         searchIndexId: index.id,
         documents: valid.data.documents,
@@ -142,15 +155,7 @@ export async function handleUploadViaLink(request: NextRequest, token: string) {
         log: { actor: 'ai-app-upload', userId: access.userId, clientId: link.clientId },
       });
     } catch (error) {
-      await recordChange({
-        userId: access.userId,
-        clientId: link.clientId,
-        grantId: link.grantId,
-        tool: 'upload_link',
-        outcome: 'failed',
-        summary: index ? `Loading a file into "${index.displayName}" did not finish` : 'Loading a file did not finish',
-        target: { type: 'search-index', id: link.searchIndexId, ...(index && { name: index.displayName }) },
-      });
+      await unfinished('failed');
       return apiResponse.error(new AppError(UNFINISHED, { code: UPLOAD_NOT_FINISHED, status: 500, cause: error, ourSide: true }), 500, { operation: 'uploadViaAiAppLink' });
     }
     const { result, outcome } = loaded;
