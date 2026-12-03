@@ -244,6 +244,18 @@ describe('opening and using a link', () => {
     expect(engineDocs(index.name)).toBe(0);
   });
 
+  it('a link that stopped working after the page opened is not used up by a send: it works again once write access is granted again', async () => {
+    const index = await indexWithField();
+    const { token } = await linkFor(editorId, index.id);
+    expect((await call('GET', token)).status).toBe(200);
+    await unpair(GRANT);
+    expect((await call('POST', token, JSON.stringify(DOCS))).status).toBe(404);
+    // Granted again (as a right code does): the same link still loads the file
+    await new PostgresOAuthAdapter(GRANT_PAIRING).upsert(GRANT, { grantId: GRANT, by: editorId, pairedAt: new Date().toISOString() }, PAIRING.writeAccessDays * 86_400);
+    expect((await call('POST', token, JSON.stringify(DOCS))).status).toBe(200);
+    expect(engineDocs(index.name)).toBe(2);
+  });
+
   it('does not work once the index has become the built-in help\'s (an Editor may not change it)', async () => {
     const index = await indexWithField();
     const { token } = await linkFor(editorId, index.id);

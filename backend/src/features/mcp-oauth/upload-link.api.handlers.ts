@@ -64,10 +64,15 @@ async function usableIndex(link: UploadLink, access: UserAccess) {
 }
 
 /** Why the file's ids cannot be loaded into the link's index, or null (also when the link is not live: the use of it answers that) */
-async function idRefusalOfLink(token: string, access: UserAccess, documents: Record<string, unknown>[]): Promise<string | null> {
+/**
+ * Checked before the link is used, so a link that no longer works (the connection lost write access,
+ * was disconnected, or AI apps were switched off since the page opened) is answered as one without
+ * being used up: NO_LINK. Otherwise the words refusing a document id the engine can't hold, or null.
+ */
+async function refusalBeforeUse(token: string, access: UserAccess, documents: Record<string, unknown>[]): Promise<typeof NO_LINK | string | null> {
   const link = await peekUploadLink(token, access.userId);
   const index = link && await usableIndex(link, access);
-  if (!index) return null;
+  if (!index) return NO_LINK;
   const fields = await getFieldsBySearchIndexId(index.id);
   return documentIdRefusal(index.searchProvider, transformDocuments(documents, fields, { provider: index.searchProvider as SearchProviderType }));
 }
@@ -113,9 +118,10 @@ export async function handleUploadViaLink(request: NextRequest, token: string) {
       return apiResponse.badRequest(`The file must hold a list of 1 to ${elasticsearchConfig.indexing.maxDocumentsPerUpload.toLocaleString('en-US')} documents (objects).`);
     }
 
-    // An id the engine cannot hold is refused here too, while the link is still usable (the same check as load_documents)
-    const idRefusal = await idRefusalOfLink(token, access, valid.data.documents);
-    if (idRefusal) return apiResponse.badRequest(idRefusal);
+    // A link that no longer works is answered before it is used; an id the engine cannot hold is refused here too, while the link is still usable (the same check as load_documents)
+    const refusal = await refusalBeforeUse(token, access, valid.data.documents);
+    if (refusal === NO_LINK) return apiResponse.notFound(NO_LINK);
+    if (refusal) return apiResponse.badRequest(refusal);
 
     // From here the link is used up, whatever happens next
     const link = await consumeUploadLink(token, access.userId);
