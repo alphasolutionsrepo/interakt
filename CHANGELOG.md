@@ -126,5 +126,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Server calls to addresses an admin sets (AI providers, external search sources, data source checks, MCP servers, web search) follow redirects only on the same server. A redirect to another server stops the call and names that server.
 - zod 4, for a security fix in validation. Requests are checked as before, except numbers that JSON can't carry exactly (infinity, whole numbers above 2^53), which are now rejected.
 - Dependencies were updated for security fixes: Next.js, next-auth, axios, DOMPurify and the Elasticsearch client, with other updates from `npm audit fix`.
+- The docs preview server (`npm start` in `docs-site`) uses websocket-driver 0.8.1 or later, for a security fix in a dependency of its dev server. The published docs and Interakt itself are not affected.
 
 [Unreleased]: https://github.com/alphasolutionsrepo/interakt/commits/main
