@@ -12,8 +12,8 @@
  * so Disconnect and the hourly cleanup remove it like the connection's other records. A new
  * server is built for every request, so the record has to live in the database.
  *
- * Whose demos: the person's own, from any of their connections; an Admin may name `anyone: true`
- * to clean up someone else's. Each item still needs the permission its admin delete route needs,
+ * Whose demos: the person's own, from any of their connections; an Admin may name `owner` (a
+ * person's email) to clean up that person's demo of that name, and no one else's. Each item still needs the permission its admin delete route needs,
  * the built-in rule and the area switch: one the person may not remove is kept, and says why.
  * Also kept: an item someone else changed since the demo made it, and an index or data source
  * something outside the demo uses (a data source has no in-use check of its own and would
@@ -38,6 +38,7 @@ import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { searchExperienceExternalSources, searchExperiences } from '@/db/schema/search-experience.schema';
 import { searchIndex } from '@/db/schema/search-index.schema';
 import { tools } from '@/db/schema/tools.schema';
+import { user } from '@/db/schema/users.schema';
 import { AccessDeniedError } from '@/features/access/access-policy';
 import type { BuiltInKind } from '@/features/access/built-in';
 import type { Permission } from '@/features/access/permissions';
@@ -172,7 +173,7 @@ async function refusalFor(access: UserAccess, spec: KindSpec, id: string, loaded
 }
 
 /** What a clean-up of these tagged items would do now: what goes, what stays and why, which tags point at items that are gone */
-async function planCleanup(access: UserAccess, demo: string, anyone: boolean, tags: Tag[]): Promise<Plan> {
+async function planCleanup(access: UserAccess, demo: string, owner: string, tags: Tag[]): Promise<Plan> {
   const remove: Item[] = [];
   const keep: Kept[] = [];
   const stale: Plan['stale'] = [];
@@ -196,7 +197,7 @@ async function planCleanup(access: UserAccess, demo: string, anyone: boolean, ta
     }
   }
   const ids = (list: Array<{ kind: string; id: string }>) => list.map((i) => keyOf(i.kind, i.id)).sort().join(',');
-  return { remove, keep, stale, fingerprint: sha(`${demo}|${anyone}|remove:${ids(remove)}|keep:${ids(keep)}|stale:${ids(stale)}`) };
+  return { remove, keep, stale, fingerprint: sha(`${demo}|${owner}|remove:${ids(remove)}|keep:${ids(keep)}|stale:${ids(stale)}`) };
 }
 
 // ── The confirm record ───────────────────────────────────────────────────────
@@ -217,14 +218,14 @@ async function takeConfirm(grantId: string): Promise<{ codeHash: string; fingerp
   return row ? { codeHash: String(row.payload.codeHash), fingerprint: String(row.payload.fingerprint) } : null;
 }
 
-const NOT_VALID = 'That confirm code is not valid for this list (it expired, was used, or the demo changed). Nothing was removed. Call clean_up_demo without confirm to see the list again.';
+const NOT_VALID = 'That confirm code is not valid for this list (it expired, was used, or the demo changed). Nothing was removed. The code is used up and cannot be tried again: call clean_up_demo without confirm to ask for the list again and get a new code.';
 
 // ── The tool ─────────────────────────────────────────────────────────────────
 
 const cleanUpSchema = z.object({
   demo: z.string().min(1).max(200).describe('The demo label the items were made under (the `demo` you passed when making them, or the name of the first item)'),
   confirm: z.string().max(20).optional().describe('The confirm code from the first call. Leave out to see what would be removed'),
-  anyone: z.boolean().optional().describe('Admin only: clean up a demo someone else made instead of your own'),
+  owner: z.string().max(200).optional().describe('Admin only: the email of the person whose demo of this name to clean up, instead of your own'),
 });
 
 const describeItem = ({ kind, name }: Item) => ({ kind: KINDS[kind].label.one, name });
@@ -249,13 +250,26 @@ function breakdown(removed: Item[]): string {
   return parts.length > 0 ? ` (${parts.join(', ')})` : '';
 }
 
-async function ownDemosMessage(userId: string, demo: string): Promise<string> {
-  const names = (await demosOf(userId)).map((d) => d.name);
+/** The id of the person with this email, or a refusal */
+async function ownerIdOf(email: string): Promise<string> {
+  const [row] = await db.select({ id: user.id }).from(user).where(sql`lower(${user.email}) = ${email.trim().toLowerCase()}`).limit(1);
+  if (!row) throw new ToolRefusal('No person with that email was found. Check the address.');
+  return row.id;
+}
+
+/** Why no demo was found, in words that say what to do next */
+async function noDemoMessage(access: UserAccess, demo: string, owner: string): Promise<string> {
+  if (owner !== access.userId) return `No demo called "${demo}" was found for that person.`;
+  if (access.isAdmin) {
+    const others = await db.selectDistinct({ email: user.email }).from(demoItems).innerJoin(user, eq(user.id, demoItems.userId)).where(eq(demoItems.demoName, demo));
+    if (others.length > 0) return `None of your demos is called "${demo}". Demos with that name belong to: ${others.map((o) => o.email).join(', ')}. Call again with owner set to one of them.`;
+  }
+  const names = (await demosOf(access.userId)).map((d) => d.name);
   return `No demo called "${demo}" was found among your demos. ${names.length > 0 ? `Your demos: ${names.join(', ')}.` : 'You have not made any demos.'}`;
 }
 
 /** The first call: what would be removed and kept, and the code to remove exactly that */
-async function preview(demo: string, anyone: boolean, plan: Plan, grantId: string): Promise<SetupToolResult> {
+async function preview(demo: string, plan: Plan, grantId: string): Promise<SetupToolResult> {
   const willKeep = plan.keep.map((k) => ({ ...describeItem(k), reason: k.reason }));
   if (plan.remove.length === 0) {
     // The first call changes nothing, so tags of items that are gone are left to the hourly sweep
@@ -294,6 +308,7 @@ async function removeAll(access: UserAccess, demo: string, plan: Plan): Promise<
   const removed: Item[] = [];
   const kept: Kept[] = [...plan.keep];
   const gone = new Set<string>();
+  let errored = false;
   for (const item of plan.remove) {
     const spec = KINDS[item.kind];
     const keepIt = (reason: string) => kept.push({ ...item, reason });
@@ -305,6 +320,7 @@ async function removeAll(access: UserAccess, demo: string, plan: Plan): Promise<
       if (error instanceof SearchIndexInUseError) {
         keepIt('Now used by something outside this demo. Remove that first, or keep this.');
       } else {
+        errored = true;
         logger.error('Removing a demo item failed', error instanceof Error ? error : new Error(String(error)), { kind: item.kind, itemId: item.id, userId: access.userId });
         keepIt('Could not be removed. Try again.');
       }
@@ -315,7 +331,8 @@ async function removeAll(access: UserAccess, demo: string, plan: Plan): Promise<
     await clearTags([item]);
   }
   const staleTagsRemoved = await clearTags(plan.stale);
-  const failed = plan.remove.length > 0 && removed.length === 0;
+  // Only a delete that really failed is a failure: items kept because something now uses them are an answer, not an error
+  const failed = errored && removed.length === 0;
   return {
     data: { demo, removed: removed.map(describeItem), kept: kept.map((k) => ({ ...describeItem(k), reason: k.reason })), staleTagsRemoved },
     summary: `Cleaned up a demo: removed ${removed.length}${breakdown(removed)}, kept ${kept.length}`,
@@ -333,22 +350,23 @@ export const cleanUpDemoTool = setupTool({
     + 'First call it with just the demo label: it lists what it would remove and what it keeps with the reason, changes nothing, and returns a confirm code valid for 10 minutes. '
     + 'Show the person the list; only if they agree, call it again with the same demo and that code. If anything changed in between, nothing is removed. '
     + 'It keeps anything the person\'s role may not delete, anything someone else changed since the demo made it, and any index or data source that something outside the demo uses. '
-    + 'It cleans up only your own demos; an Admin can pass anyone: true for someone else\'s.',
+    + 'It cleans up only your own demos; an Admin can pass owner (a person\'s email) for that person\'s demo of that name.',
   inputSchema: cleanUpSchema,
   async run(input, { access, grantId }) {
     requireAny(access, ...Object.values(KINDS).map((k) => k.permission));
-    const anyone = input.anyone === true;
-    if (anyone && !access.isAdmin) throw new ToolRefusal('Only an Admin can clean up someone else\'s demo.');
+    if (input.owner !== undefined && !access.isAdmin) throw new ToolRefusal('Only an Admin can clean up someone else\'s demo.');
+    const owner = input.owner === undefined ? access.userId : await ownerIdOf(input.owner);
     const tags = await db.select({ kind: demoItems.kind, itemId: demoItems.itemId, userId: demoItems.userId }).from(demoItems)
-      .where(and(eq(demoItems.demoName, input.demo), inArray(demoItems.kind, Object.keys(KINDS)), anyone ? undefined : eq(demoItems.userId, access.userId)));
-    if (tags.length === 0) throw new ToolRefusal(await ownDemosMessage(access.userId, input.demo));
+      .where(and(eq(demoItems.demoName, input.demo), inArray(demoItems.kind, Object.keys(KINDS)), eq(demoItems.userId, owner)));
+    if (tags.length === 0) throw new ToolRefusal(await noDemoMessage(access, input.demo, owner));
 
-    if (input.confirm === undefined) return preview(input.demo, anyone, await planCleanup(access, input.demo, anyone, tags), grantId);
+    if (input.confirm === undefined) return preview(input.demo, await planCleanup(access, input.demo, owner, tags), grantId);
 
     const typed = readCode(input.confirm);
-    const record = typed ? await takeConfirm(grantId) : null;
+    // Taken first, whatever was typed: a refused try always uses the code up, as the refusal says
+    const record = await takeConfirm(grantId);
     if (!typed || !record) throw new ToolRefusal(NOT_VALID);
-    const plan = await planCleanup(access, input.demo, anyone, tags);
+    const plan = await planCleanup(access, input.demo, owner, tags);
     if (record.codeHash !== sha(typed) || record.fingerprint !== plan.fingerprint) throw new ToolRefusal(NOT_VALID);
     return removeAll(access, input.demo, plan);
   },
