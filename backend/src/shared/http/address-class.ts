@@ -16,15 +16,21 @@ const LINK_LOCAL = new BlockList();
 LINK_LOCAL.addSubnet('169.254.0.0', 16, 'ipv4');
 LINK_LOCAL.addSubnet('fe80::', 10, 'ipv6');
 LINK_LOCAL.addAddress('fd00:ec2::254', 'ipv6');
+// Addresses cloud services keep for themselves (Azure's wire server, Alibaba, Oracle), and ones that are no host at all
+LINK_LOCAL.addAddress('168.63.129.16', 'ipv4');
+LINK_LOCAL.addAddress('100.100.100.200', 'ipv4');
+LINK_LOCAL.addAddress('192.0.0.192', 'ipv4');
+LINK_LOCAL.addSubnet('0.0.0.0', 8, 'ipv4');
+LINK_LOCAL.addAddress('255.255.255.255', 'ipv4');
 
 const PRIVATE = new BlockList();
-for (const [net, bits] of [['127.0.0.0', 8], ['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['100.64.0.0', 10], ['0.0.0.0', 8]] as const) PRIVATE.addSubnet(net, bits, 'ipv4');
+for (const [net, bits] of [['127.0.0.0', 8], ['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['100.64.0.0', 10], ['192.0.0.0', 24], ['198.18.0.0', 15]] as const) PRIVATE.addSubnet(net, bits, 'ipv4');
 PRIVATE.addAddress('::1', 'ipv6');
 PRIVATE.addAddress('::', 'ipv6');
 PRIVATE.addSubnet('fc00::', 7, 'ipv6');
 
 /** Names cloud services answer to, whatever they resolve to */
-const METADATA_NAMES = new Set(['metadata.google.internal', 'metadata', 'instance-data']);
+const METADATA_NAMES = new Set(['metadata.google.internal', 'metadata', 'instance-data', 'instance-data.ec2.internal', 'metadata.tencentyun.com']);
 
 /** The 16 bytes of an IPv6 address, or null when it is not one */
 function ipv6Bytes(address: string): number[] | null {
@@ -43,7 +49,7 @@ function ipv6Bytes(address: string): number[] | null {
   return groups.flatMap((g) => [g >> 8, g & 255]);
 }
 
-/** The IPv4 address an IPv6 one carries (IPv4-mapped ::ffff:a.b.c.d, IPv4-compatible, NAT64 64:ff9b::/96), or null */
+/** The IPv4 address an IPv6 one carries (IPv4-mapped ::ffff:a.b.c.d, IPv4-compatible, NAT64 64:ff9b::/96, 6to4 2002::/16), or null */
 function embeddedIpv4(address: string): string | null {
   const b = ipv6Bytes(address);
   if (!b) return null;
@@ -51,7 +57,9 @@ function embeddedIpv4(address: string): string | null {
   const mapped = zeros(0, 10) && b[10] === 255 && b[11] === 255;
   const compatible = zeros(0, 12) && b.slice(12).some((x) => x !== 0) && !(zeros(12, 15) && b[15] === 1);
   const nat64 = b[0] === 0 && b[1] === 0x64 && b[2] === 0xff && b[3] === 0x9b && zeros(4, 12);
-  return mapped || compatible || nat64 ? b.slice(12).join('.') : null;
+  if (mapped || compatible || nat64) return b.slice(12).join('.');
+  // 6to4 (2002::/16) carries its IPv4 address right after the prefix
+  return b[0] === 0x20 && b[1] === 0x02 ? b.slice(2, 6).join('.') : null;
 }
 
 /** The address a literal names, with one carried inside an IPv6 address read as the IPv4 it holds */
