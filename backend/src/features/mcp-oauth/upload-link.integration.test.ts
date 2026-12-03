@@ -47,6 +47,19 @@ vi.mock('@/features/search/providers', async (original) => (await import('@/shar
 vi.mock('@/config/search-provider.config', async (original) =>
   Object.defineProperty({ ...((await original()) as object) }, 'selectedSearchProvider', { get: () => 'elasticsearch', enumerable: true }));
 
+// The index check of a link failing on demand (a database error): on the nth call from now, or on every call when `on` is 0
+const accessCheck = vi.hoisted(() => ({ error: null as Error | null, on: 0, calls: 0 }));
+vi.mock('@/features/access/built-in', async (original) => {
+  const real = (await original()) as typeof import('@/features/access/built-in');
+  return {
+    ...real,
+    assertMayChangeAs: (...args: Parameters<typeof real.assertMayChangeAs>) => {
+      accessCheck.calls += 1;
+      return accessCheck.error && (accessCheck.on === 0 || accessCheck.on === accessCheck.calls) ? Promise.reject(accessCheck.error) : real.assertMayChangeAs(...args);
+    },
+  };
+});
+
 const EDITOR = '00000000-0000-4000-8000-000000000002';
 const VIEWER = '00000000-0000-4000-8000-000000000003';
 const GRANT = 'grant-upload-1';
@@ -100,6 +113,9 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(async () => { await testDb.close(); });
 beforeEach(async () => {
+  accessCheck.error = null;
+  accessCheck.on = 0;
+  accessCheck.calls = 0;
   memoryEngines.reset();
   await testDb.db.delete(oauthRecords);
   await testDb.db.delete(aiAppActivity);
@@ -237,8 +253,56 @@ describe('opening and using a link', () => {
   });
 });
 
+describe('a check that fails for a reason of ours is not "this link does not work"', () => {
+  it('answers 500 with a request id on opening and on sending (link untouched), and the link still works afterwards', async () => {
+    const index = await indexWithField();
+    const { token } = await linkFor(editorId, index.id);
+    accessCheck.error = new Error('connection terminated');
+    for (const method of ['GET', 'POST'] as const) {
+      const res = await call(method, token, method === 'POST' ? JSON.stringify(DOCS) : undefined);
+      const body = await json(res) as { message?: string; requestId?: string };
+      expect(res.status).toBe(500);
+      expect(body.message).not.toBe(DEAD);
+      expect(JSON.stringify(body)).not.toContain('connection terminated');
+      expect(body.requestId).toBeTruthy();
+    }
+    accessCheck.error = null;
+    expect((await call('GET', token)).status).toBe(200);
+    expect((await call('POST', token, JSON.stringify(DOCS))).status).toBe(200);
+    expect(engineDocs(index.name)).toBe(2);
+  });
+
+  it('still answers "does not work" when the check refuses the person (the index became the built-in help\'s)', async () => {
+    const index = await indexWithField();
+    const { token } = await linkFor(editorId, index.id);
+    accessCheck.error = new AccessDeniedError('no');
+    const res = await call('GET', token);
+    expect(res.status).toBe(404);
+    expect((await json(res)).message).toBe(DEAD);
+  });
+});
+
 describe('a link whose upload does not go through is still used up, and says so', () => {
   const engineName = (index: { name: string }) => index.name;
+
+  it('answers "did not finish" and records a failed change when a check fails after the link was used up', async () => {
+    const index = await indexWithField();
+    const { token } = await linkFor(editorId, index.id);
+    // The first check (before the link is used) passes; the second (after) fails
+    accessCheck.error = new Error('connection terminated');
+    accessCheck.on = accessCheck.calls + 2;
+    const res = await call('POST', token, JSON.stringify(DOCS));
+    const body = await json(res);
+    expect(res.status).toBe(500);
+    expect(body).toMatchObject({ code: UPLOAD_NOT_FINISHED, message: 'The upload did not finish. Ask the AI app for a new upload link.' });
+    expect(JSON.stringify(body)).not.toContain('connection terminated');
+    const [row] = await testDb.db.select().from(aiAppActivity);
+    expect(row).toMatchObject({ tool: 'upload_link', outcome: 'failed', userId: editorId, summary: 'Loading a file did not finish', target: { type: 'search-index', id: index.id } });
+    expect(JSON.stringify(row)).not.toContain('connection terminated');
+    accessCheck.error = null;
+    for (const method of ['GET', 'POST'] as const) expect((await call(method, token, method === 'POST' ? JSON.stringify(DOCS) : undefined)).status).toBe(404);
+    expect(engineDocs(index.name)).toBe(0);
+  });
 
   it('records a failed upload that the engine refused as a whole, with the counts, and the link stays used', async () => {
     const index = await indexWithField();

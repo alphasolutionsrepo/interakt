@@ -8,9 +8,9 @@
  * Routes gate both with withPermission('documents:edit') in the Managed indexes area; with AI apps:
  * admin access off, a link does not work either (usableIndex). A link that is not live, is for someone else, is used, or whose connection can
  * no longer change things (disconnected, write access revoked, an index the person may not change)
- * all answer the same 404, so nothing tells them apart. The file is read, size-checked and parsed
+ * all answer the same 404, so nothing tells them apart (only a refusal does: any other error of the index check is a 500 with a request id). The file is read, size-checked and parsed
  * BEFORE the link is used (so is its check that every document id can be held by the index's engine), so a file that can not be read leaves the link for another try. Once it is used it stays used: if the
- * upload then fails as a whole (thrown), the change record says so and the answer is UPLOAD_NOT_FINISHED (ask for a new link).
+ * upload (or the index check after it) then fails as a whole (thrown), the change record says so and the answer is UPLOAD_NOT_FINISHED (ask for a new link).
  * The POST is the same upload as the admin upload page (uploadDocuments), as the person.
  */
 
@@ -26,6 +26,7 @@ import { isPaired } from './pairing';
 import { consumeUploadLink, peekUploadLink, type UploadLink } from './upload-link';
 
 import { elasticsearchConfig } from '@/config';
+import { AccessDeniedError } from '@/features/access/access-policy';
 import { assertMayChangeAs } from '@/features/access/built-in';
 import { checkAccess } from '@/features/access/route-guard';
 import type { UserAccess } from '@/features/access/user-access';
@@ -54,8 +55,10 @@ async function usableIndex(link: UploadLink, access: UserAccess) {
   if (!index) return null;
   try {
     await assertMayChangeAs(access, 'search-index', index.id);
-  } catch {
-    return null;
+  } catch (error) {
+    // Only a refusal means "this link does not work"; any other error (a database failure) is ours and surfaces as one
+    if (error instanceof AccessDeniedError) return null;
+    throw error;
   }
   return index;
 }
@@ -116,11 +119,14 @@ export async function handleUploadViaLink(request: NextRequest, token: string) {
 
     // From here the link is used up, whatever happens next
     const link = await consumeUploadLink(token, access.userId);
-    const index = link && await usableIndex(link, access);
-    if (!link || !index) return apiResponse.notFound(NO_LINK);
+    if (!link) return apiResponse.notFound(NO_LINK);
 
+    // Whatever fails from here, the link is used up: the change record says so (no error text), and the page says to ask for a new link
+    let index: Awaited<ReturnType<typeof usableIndex>> = null;
     let loaded: Awaited<ReturnType<typeof uploadDocuments>>;
     try {
+      index = await usableIndex(link, access);
+      if (!index) return apiResponse.notFound(NO_LINK);
       loaded = await uploadDocuments({
         searchIndexId: index.id,
         documents: valid.data.documents,
@@ -130,15 +136,14 @@ export async function handleUploadViaLink(request: NextRequest, token: string) {
         log: { actor: 'ai-app-upload', userId: access.userId, clientId: link.clientId },
       });
     } catch (error) {
-      // The link is used up and nothing more can be done with it: the change record says so (no error text), and the page says to ask for a new link
       await recordChange({
         userId: access.userId,
         clientId: link.clientId,
         grantId: link.grantId,
         tool: 'upload_link',
         outcome: 'failed',
-        summary: `Loading a file into "${index.displayName}" did not finish`,
-        target: { type: 'search-index', id: index.id, name: index.displayName },
+        summary: index ? `Loading a file into "${index.displayName}" did not finish` : 'Loading a file did not finish',
+        target: { type: 'search-index', id: link.searchIndexId, ...(index && { name: index.displayName }) },
       });
       return apiResponse.error(new AppError(UNFINISHED, { code: UPLOAD_NOT_FINISHED, status: 500, cause: error, ourSide: true }), 500, { operation: 'uploadViaAiAppLink' });
     }

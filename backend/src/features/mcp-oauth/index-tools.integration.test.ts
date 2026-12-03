@@ -432,6 +432,32 @@ describe('an id Azure AI Search cannot hold as a key', () => {
   });
 });
 
+describe('an id path that matches nothing in the documents', () => {
+  const DOCS = [{ productId: 'p1', title: 'Red' }, { productId: 'p2', title: 'Blue' }, { productId: 'p3', title: 'Green' }];
+  const fields = [{ name: 'title', path: 'title', type: 'text' }];
+  const stored = (name: unknown) => memoryEngines.of('elasticsearch').indexes.get(name as string)?.docs.size ?? 0;
+
+  it('refuses every document, says the id has no value, and stores nothing, however often the file is loaded (no copies)', async () => {
+    const made = await call('create_index', { name: nextName(), idPath: 'product_id', fields });
+    for (let load = 0; load < 2; load++) {
+      const out = await call('load_documents', { indexId: made.data.indexId, documents: DOCS });
+      expect(out.outcome).toBe('failed');
+      expect(out.data).toMatchObject({ total: 3, indexed: 0, failed: 3, outcome: { status: 'failed' } });
+      expect(out.data.errors).toEqual(expect.arrayContaining([{ documentIndex: 0, field: 'uniqueId', error: 'Required field has no value' }]));
+    }
+    expect(stored(made.data.indexName)).toBe(0);
+  });
+
+  it('loads only the documents that have an id when some lack it, and a second load keeps the count', async () => {
+    const made = await call('create_index', { name: nextName(), idPath: 'productId', fields });
+    const docs = [DOCS[0], { title: 'No id' }];
+    const first = await call('load_documents', { indexId: made.data.indexId, documents: docs });
+    expect(first.data).toMatchObject({ total: 2, indexed: 1, failed: 1 });
+    await call('load_documents', { indexId: made.data.indexId, documents: docs });
+    expect(stored(made.data.indexName)).toBe(1);
+  });
+});
+
 describe('who may do what', () => {
   it('lets a Viewer suggest and check but create, load and change nothing', async () => {
     const { id } = await makeIndex();
