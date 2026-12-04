@@ -132,5 +132,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - zod 4, for a security fix in validation. Requests are checked as before, except numbers that JSON can't carry exactly (infinity, whole numbers above 2^53), which are now rejected.
 - Dependencies were updated for security fixes: Next.js, next-auth, axios, DOMPurify and the Elasticsearch client, with other updates from `npm audit fix`.
 - The docs preview server (`npm start` in `docs-site`) uses websocket-driver 0.8.1 or later, for a security fix in a dependency of its dev server. The published docs and Interakt itself are not affected.
+- The docs site's API reference uses DOMPurify 3.5.1 or later, for a security fix in the sanitizer its viewer depends on. Interakt itself is not affected.
 
 [Unreleased]: https://github.com/alphasolutionsrepo/interakt/commits/main
