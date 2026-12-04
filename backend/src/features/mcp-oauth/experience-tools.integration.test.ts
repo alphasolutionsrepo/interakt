@@ -607,3 +607,46 @@ describe('the change record of create_search_experience', () => {
     expect((await demoInfo('search-experience', [id])).get(id)?.demoName).toBe(name);
   });
 });
+
+describe('create_search_experience with preview', () => {
+  it('makes nothing, and says the sources, the fields it would show, the AI summary and what can be changed', async () => {
+    const indexId = await makeIndex();
+    const before = (await testDb.db.select().from(searchExperiences)).length;
+    const tags = (await testDb.db.select().from(demoItems)).length;
+    const name = nextName();
+    const plan = (await call('create_search_experience', { name, demo: 'Spring launch', indexIds: [indexId], preview: true })).data;
+
+    expect(plan).toMatchObject({
+      preview: true,
+      nothingWasMade: 'This is a preview: nothing was made or changed.',
+      willMake: { searchExperience: { name }, searches: [{ kind: 'index' }], aiSummary: 'off', shownForEachResult: { title: 'title', link: 'url' }, demo: 'Spring launch' },
+    });
+    expect(plan.choices.aiSummary).toBe('Pass aiSummary true to add an AI summary above the results; it spends AI tokens on every search.');
+    expect(plan.choices.display).toMatch(/^Name other fields in display \(title, description, link, image, price\)\. Fields the sources can show: .*title/);
+    expect(plan).not.toHaveProperty('experienceId');
+    expect((await testDb.db.select().from(searchExperiences)).length).toBe(before);
+    expect((await testDb.db.select().from(demoItems)).length).toBe(tags);
+
+    // The same input without preview makes what the preview said
+    const made = (await call('create_search_experience', { name, demo: 'Spring launch', indexIds: [indexId] })).data;
+    expect(made.display).toEqual(plan.willMake.shownForEachResult);
+  });
+
+  it('says an AI summary is on and what it costs when asked for, and refuses in a preview what the real call refuses', async () => {
+    const indexId = await makeIndex();
+    const plan = (await call('create_search_experience', { name: nextName(), indexIds: [indexId], aiSummary: true, preview: true })).data;
+    expect(plan.willMake.aiSummary).toBe('on (spends AI tokens on every search)');
+    await expect(call('create_search_experience', { name: nextName(), indexIds: [indexId], display: { title: 'nope' }, preview: true })).rejects.toThrow(/is not a field these sources can show/);
+    await expect(call('create_search_experience', { name: nextName(), preview: true })).rejects.toThrow(/Say what to search/);
+  });
+
+  it('writes no Activity for a preview', async () => {
+    const indexId = await makeIndex();
+    await testDb.db.delete(aiAppActivity);
+    let handler!: (a: Record<string, unknown>) => Promise<unknown>;
+    registerSetupTool({ registerTool: (_n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handler = h; } } as never, { access: admin, clientId: 'app-1', grantId: 'g1' }, all.find((t) => t.name === 'create_search_experience') as never);
+    const answer = (await handler({ name: nextName(), indexIds: [indexId], preview: true })) as { isError?: boolean };
+    expect(answer.isError).toBeUndefined();
+    expect(await testDb.db.select().from(aiAppActivity)).toEqual([]);
+  });
+});

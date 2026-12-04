@@ -28,7 +28,7 @@ import { chatModelProblem } from './model-check';
 import { publicBaseUrl } from './oauth-config';
 import { isPaired } from './pairing';
 import { requireAll, requireAnyExperience, requireAnyOf, requireArea, requireChangeable } from './tool-guards';
-import { readTool, setupTool, ToolRefusal, type ReadTool, type SetupTool } from './tool-types';
+import { previewInput, previewResult, readTool, setupTool, ToolRefusal, type ReadTool, type SetupTool } from './tool-types';
 
 import { withAnalyticsSource } from '@/features/analytics/analytics-source-context';
 import { createSummaryStream } from '@/features/chat/summary-stream';
@@ -75,6 +75,7 @@ const createSchema = z.object({
     image: fieldName.optional(),
     price: fieldName.optional(),
   }).optional().describe('Field names to show for each result. Left out, they are chosen from the field names (title, description, url, image, price)'),
+  preview: previewInput,
 });
 
 /** The fields the person named must be fields a result can show; refused with the ones that can be */
@@ -94,6 +95,7 @@ const createSearchExperienceTool = setupTool({
     'Creates a search experience over the managed indexes (indexIds) and/or external indexes (externalSourceIds) you made, and marks it as a demo made by this app. '
     + 'The fields it shows for each result (title, description, link, image, price) are chosen from the field names unless you name them in display; the answer says what was chosen and what was not found. '
     + 'An AI summary is off unless aiSummary is true, and then needs a default chat model and AI summaries switched on (it spends AI tokens on every search). '
+    + 'Call this with preview: true to see what would be made (the sources, the fields shown, the AI summary) and show that to the person before making it. '
     + 'Then call try_experience to see results, and share_experience to get the embed code.',
   inputSchema: createSchema,
   async run(input, { access, clientId, grantId }) {
@@ -121,6 +123,25 @@ const createSearchExperienceTool = setupTool({
       }
     }
     const displayFields = displayFieldsOf(picks);
+    const sourceList = [...sources.indexes.map((s) => ({ kind: 'index', name: s.name })), ...sources.externals.map((s) => ({ kind: 'external index', name: s.name }))];
+
+    if (input.preview) {
+      const fieldNames = [...new Set(sources.candidates.map((c) => c.name))];
+      return previewResult('create_search_experience', {
+        willMake: {
+          searchExperience: { name: input.name, address: slug },
+          searches: sourceList,
+          aiSummary: input.aiSummary ? 'on (spends AI tokens on every search)' : 'off',
+          shownForEachResult: picks,
+          demo: input.demo ?? input.name,
+        },
+        ...(notes.length > 0 && { notes }),
+        choices: {
+          aiSummary: input.aiSummary ? 'Pass aiSummary false for no AI summary.' : 'Pass aiSummary true to add an AI summary above the results; it spends AI tokens on every search.',
+          display: `Name other fields in display (title, description, link, image, price). Fields the sources can show: ${fieldNames.slice(0, MAX_FIELD_NAMES_TOLD).join(', ') || 'none'}${fieldNames.length > MAX_FIELD_NAMES_TOLD ? ', …' : ''}.`,
+        },
+      });
+    }
 
     let created: SearchExperienceWithIndexes;
     try {
@@ -146,7 +167,7 @@ const createSearchExperienceTool = setupTool({
         experienceId: created.id,
         slug: created.slug,
         name: created.name,
-        sources: [...sources.indexes.map((s) => ({ kind: 'index', name: s.name })), ...sources.externals.map((s) => ({ kind: 'external index', name: s.name }))],
+        sources: sourceList,
         aiSummary: input.aiSummary,
         display: picks,
         notes,

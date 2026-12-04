@@ -24,7 +24,7 @@ import { experienceSlug, readSources } from './experience-shared';
 import { chatModelProblem, embeddingModelProblem, resolveNamedChatModel } from './model-check';
 import { publicBaseUrl } from './oauth-config';
 import { requireAll, requireArea, requireChangeable } from './tool-guards';
-import { setupTool, ToolRefusal, type SetupTool, type SetupToolResult } from './tool-types';
+import { previewInput, previewResult, setupTool, ToolRefusal, type SetupTool, type SetupToolResult } from './tool-types';
 
 import type { UserAccess } from '@/features/access/user-access';
 import { createAIExperience, deleteAIExperience, getAIExperienceById, getAIExperienceBySlug, isSlugAvailable as isChatSlugAvailable } from '@/features/ai-experience/ai-experience.service';
@@ -72,6 +72,7 @@ const createSchema = z.object({
   topics: z.array(z.string().min(1).max(100)).max(10).optional().describe('Only questions about these subjects are answered; others are politely turned away, naming these subjects. Spends a few AI tokens once, now, to learn the subjects. Needs a default embedding model'),
   model: z.string().min(1).max(200).optional().describe('The chat model key to answer with, such as "gpt-5-mini". Left out, the system default chat model is used'),
   provider: z.string().min(1).max(100).optional().describe('The AI provider key, only to tell apart a model key that two providers offer'),
+  preview: previewInput,
 });
 type CreateInput = z.infer<typeof createSchema>;
 
@@ -215,11 +216,32 @@ const createChatExperienceTool = setupTool({
     'Creates an AI chat assistant that answers from the managed indexes (indexIds) and/or external indexes (externalSourceIds) you made, and marks everything it makes as a demo made by this app. '
     + 'It makes the data source for an index that has none, and the four tools the assistant uses (search, inspect, enumerate, find record) where they are missing; tools that already exist are reused as they are. Search and find-record results are shown as cards with the title, image, price and link fields found in the data. '
     + 'The assistant answers with the system default chat model unless you name a model; it spends AI tokens only when someone chats with it. topics (optional) limits it to those subjects and spends a few tokens once, now. '
+    + 'Call this with preview: true to see what would be made (the data sources and tools, the model, the persona, the topics) and show that to the person before making it. '
     + 'If the experience cannot be made, what this call made is removed again. Then call try_experience to ask it a question (spends tokens), and share_experience to get the embed code.',
   inputSchema: createSchema,
   async run(input, { access, clientId, grantId }) {
     const slug = experienceSlug(input.name, 'chat');
     const { sources, reused, toMake, model } = await checkBeforeCreating(access, input, slug);
+
+    if (input.preview) {
+      return previewResult('create_chat_experience', {
+        willMake: {
+          chatExperience: { name: input.name, address: slug },
+          answersFrom: [...sources.indexes.map((s) => ({ kind: 'index', name: s.name })), ...sources.externals.map((s) => ({ kind: 'external index', name: s.name }))],
+          ...(toMake.length > 0 && { dataSourcesMade: toMake.map((t) => t.name) }),
+          tools: 'search, inspect, filter values and Find Record for each data source, where they are missing; tools that are already there are used as they are',
+          model: input.model ?? 'the system default chat model',
+          persona: { ...(input.persona.assistantName && { name: input.persona.assistantName }), tone: input.persona.tone, instructions: input.persona.instructions ? 'yours' : 'written from the name, the description and the tools' },
+          topics: input.topics?.length ? input.topics : 'any question (no topic limit)',
+          demo: input.demo ?? input.name,
+        },
+        choices: {
+          model: 'Pass model (and provider) to answer with another chat model. A chat spends AI tokens only when someone asks it something.',
+          persona: `Pass persona.assistantName, persona.tone (${TONES.join(', ')}), persona.instructions and persona.focus.`,
+          topics: 'Pass topics to answer only questions about those subjects; setting them up spends a few AI tokens once.',
+        },
+      });
+    }
     const who: DemoMaker = { userId: access.userId, clientId, grantId };
     const label = input.demo ?? input.name;
     const made: Made = { sources: [], tools: [], before: new Map() };

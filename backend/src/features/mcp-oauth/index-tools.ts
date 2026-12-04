@@ -27,7 +27,7 @@ import { documentIdRefusal } from './document-id-check';
 import { UPLOAD_LINK } from './oauth-config';
 import { isPaired } from './pairing';
 import { requireAll, requireArea, requireChangeable, requireIndex } from './tool-guards';
-import { readTool, setupTool, ToolRefusal, type ReadTool, type SetupTool, type SetupToolResult } from './tool-types';
+import { previewInput, previewResult, readTool, setupTool, ToolRefusal, type ReadTool, type SetupTool, type SetupToolResult } from './tool-types';
 import { makeUploadLink } from './upload-link';
 
 import { elasticsearchConfig } from '@/config';
@@ -35,7 +35,7 @@ import { selectedSearchProvider } from '@/config/search-provider.config';
 import type { SearchIndexField } from '@/db/schema/search-index-fields.schema';
 import { transformDocuments } from '@/features/document-indexing/document-transformer.service';
 import { uploadDocuments } from '@/features/document-indexing/upload-documents';
-import { getSearchEngineProvider, type SearchProviderType } from '@/features/search/providers';
+import { getEnabledProviderTypes, getSearchEngineProvider, type SearchProviderType } from '@/features/search/providers';
 import { AZURE_DOCUMENT_KEY } from '@/features/search/providers/azure-ai-search/azure-constants';
 import { defaultIsSearchableForType, isReservedFieldName, suggestFields } from '@/features/search-index/field-suggestions';
 import {
@@ -68,6 +68,8 @@ const cut = (text: string, max = 200) => (text.length > max ? `${text.slice(0, m
 
 const MAX_SAMPLE = 50;
 const MAX_FIELDS = 100;
+const ENGINES = ['elasticsearch', 'azure-ai-search'] as const satisfies readonly SearchProviderType[];
+const ENGINE_NAMES: Record<SearchProviderType, string> = { elasticsearch: 'Elasticsearch', 'azure-ai-search': 'Azure AI Search' };
 
 const suggestFieldsTool = readTool({
   name: 'suggest_fields',
@@ -78,13 +80,14 @@ const suggestFieldsTool = readTool({
     + 'Saves nothing: look at the suggestions, change what you disagree with, then call create_index. Send 1 to 50 documents that stand for the whole file (not all of them).',
   inputSchema: z.object({
     sample: z.union([record, z.array(record).min(1).max(MAX_SAMPLE)]).describe('One document, or an array of 1 to 50 documents'),
+    engine: z.enum(ENGINES).optional().describe('The engine the index will be made on, if not the default (the same value you will pass to create_index)'),
   }),
-  async run({ sample }, { access }) {
+  async run({ sample, engine }, { access }) {
     requireAll(access, 'search-indexes:view');
     await requireArea('managed-indexes');
     const docs = Array.isArray(sample) ? sample : [sample];
     // The id rule of the engine create_index would use, so an idPath that load_documents would refuse is not proposed
-    const idRule = selectedSearchProvider === 'azure-ai-search' ? { pattern: AZURE_DOCUMENT_KEY, allowed: 'letters, digits, _, - and =', engine: 'Azure AI Search' } : undefined;
+    const idRule = (engine ?? selectedSearchProvider) === 'azure-ai-search' ? { pattern: AZURE_DOCUMENT_KEY, allowed: 'letters, digits, _, - and =', engine: 'Azure AI Search' } : undefined;
     const suggestions = suggestFields(docs, 2, idRule);
     const fields = suggestions.fields.slice(0, MAX_FIELDS);
     return {
@@ -144,8 +147,30 @@ const createIndexSchema = z.object({
   demo: z.string().min(1).max(200).optional().describe('A label for the demo this index belongs to. Default: the index name. Use the same demo label on every item of one demo, so clean_up_demo removes them together'),
   idPath: z.string().min(1).max(200).optional().describe('Where each document\'s own id is read from, if it has one. Loading the file again then replaces documents instead of adding copies. A field that reads this path is kept as the id field'),
   fields: z.array(fieldSpec).min(1).max(MAX_FIELDS),
+  engine: z.enum(ENGINES).optional().describe('The search engine the index is made on. Left out: the default of this Interakt. A preview lists the engines this Interakt has; ask the person when there is more than one'),
+  preview: previewInput,
 });
 type CreateIndexInput = z.infer<typeof createIndexSchema>;
+
+/** The engines this Interakt has, the default first, and the one a new index would use */
+function engineChoice(wanted: SearchProviderType | undefined): { engine: SearchProviderType; available: SearchProviderType[] } {
+  const enabled = getEnabledProviderTypes().filter((t): t is SearchProviderType => (ENGINES as readonly string[]).includes(t));
+  const available = [...new Set([selectedSearchProvider, ...enabled])];
+  if (wanted && !available.includes(wanted)) {
+    throw new ToolRefusal(`This Interakt has no ${ENGINE_NAMES[wanted]} to make an index on. It has: ${available.map((t) => ENGINE_NAMES[t]).join(' and ')}. To search an index that already exists on another server, use connect_external_index.`);
+  }
+  return { engine: wanted ?? selectedSearchProvider, available };
+}
+
+/** A field as it will be made, with the defaults the tool fills in said out loud */
+const fieldAsMade = (f: z.infer<typeof fieldSpec>) => ({
+  name: f.name,
+  path: f.path,
+  type: f.type,
+  searchable: f.searchable ?? defaultIsSearchableForType(f.type),
+  filter: f.filter ?? ['keyword', 'number', 'boolean'].includes(f.type),
+  shown: f.shown ?? true,
+});
 
 const createIndexTool = setupTool({
   name: 'create_index',
@@ -153,8 +178,8 @@ const createIndexTool = setupTool({
   areas: ['managed-indexes'],
   description:
     'Creates a search index with the fields you chose, each linked to the place its value is read from in your documents, so loading documents fills them. '
-    + 'The index is a plain keyword index (no AI embeddings) made on the engine this Interakt uses, and is marked as a demo made by this app so it can be found and cleaned up later. '
-    + 'Use suggest_fields first. Then call load_documents with the id this returns.',
+    + 'The index is a plain keyword index (no AI embeddings) made on the default engine of this Interakt unless you name another it has in engine, and is marked as a demo made by this app so it can be found and cleaned up later. '
+    + 'Use suggest_fields first. Call this with preview: true to see what would be made (the engine, the engines to choose from, each field with its defaults) and show that to the person before making it. Then call load_documents with the id this returns.',
   inputSchema: createIndexSchema,
   async run(input, { access, clientId, grantId }) {
     requireAll(access, 'search-indexes:edit');
@@ -164,9 +189,30 @@ const createIndexTool = setupTool({
     const name = indexNameFrom(input.name);
     if (name.length < 2) throw new ToolRefusal('That name has no letters or digits to make an index name from. Choose another name.');
     if (!(await isNameAvailable(name))) throw new ToolRefusal(`An index named "${name}" already exists. Choose another name, or use load_documents to add to it.`);
+    const { engine, available } = engineChoice(input.engine);
+
+    if (input.preview) {
+      return previewResult('create_index', {
+        willMake: {
+          index: { name: input.name, indexName: name },
+          engine: ENGINE_NAMES[engine],
+          searchType: 'keyword search (no AI embeddings)',
+          ...(input.idPath && { documentId: `read from "${input.idPath}", so loading the file again replaces documents` }),
+          fields: input.fields.map(fieldAsMade),
+          demo: input.demo ?? input.name,
+        },
+        choices: {
+          engine: available.length > 1
+            ? `This Interakt has ${available.map((t) => ENGINE_NAMES[t]).join(' and ')}; the default is ${ENGINE_NAMES[selectedSearchProvider]}. Ask the person which to use and pass it as engine (${available.join(' or ')}).`
+            : `This Interakt has one engine, ${ENGINE_NAMES[engine]}. To search an index that lives on another server, use connect_external_index.`,
+          fields: 'For each field the person can change the type, whether it is searched (searchable), offered as a filter (filter) and shown with results (shown).',
+          ...(!input.idPath && { documentId: 'No idPath: each load adds new documents. Pass idPath if the documents have a unique id, so loading again replaces them.' }),
+        },
+      });
+    }
 
     const created = await createSearchIndex(
-      createSearchIndexSchema.parse({ name, displayName: input.name, description: input.description, searchType: 'lexical', searchProvider: selectedSearchProvider, providerSettings: {} }),
+      createSearchIndexSchema.parse({ name, displayName: input.name, description: input.description, searchType: 'lexical', searchProvider: engine, providerSettings: {} }),
       access.userId,
     );
     // Tagged before anything else is done to it, so what follows can fail and the index is still found by the clean-up
@@ -189,9 +235,9 @@ async function finishIndex(created: SearchIndexComplete, input: CreateIndexInput
     displayName: f.displayName ?? null,
     mapping: { mode: 'source', sourceField: f.path, transform: 'none' },
     attributes: {
-      isSearchable: f.searchable ?? defaultIsSearchableForType(f.type),
-      isFacetable: f.filter ?? ['keyword', 'number', 'boolean'].includes(f.type),
-      includeInResponse: f.shown ?? true,
+      isSearchable: fieldAsMade(f).searchable,
+      isFacetable: fieldAsMade(f).filter,
+      includeInResponse: fieldAsMade(f).shown,
       boostValue: 1,
       isVectorSource: false,
     },

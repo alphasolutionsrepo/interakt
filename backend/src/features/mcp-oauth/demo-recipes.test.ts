@@ -8,7 +8,7 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { demoRecipesTool, RECIPES, renderRecipe } from './demo-recipes';
+import { demoRecipesTool, RECIPES, renderRecipe, TOOLS_WITH_PREVIEW } from './demo-recipes';
 import { READ_TOOLS, SETUP_TOOLS } from './setup-tools';
 
 import { AccessDeniedError } from '@/features/access/access-policy';
@@ -91,5 +91,18 @@ describe('renderRecipe', () => {
     const text = renderRecipe(RECIPES[1]!);
     expect(text).toContain(`# ${RECIPES[1]!.title}`);
     expect(text).toMatch(/1\. `overview`.*\n2\. `connect_external_index`.*Ask the person: Which engine/);
+  });
+});
+
+describe('a step that makes something', () => {
+  it('says to show a preview first for every tool that takes one, and only for those', () => {
+    const takesPreview = SETUP_TOOLS.filter((t) => 'preview' in (t.inputSchema as unknown as { shape: Record<string, unknown> }).shape).map((t) => t.name).sort();
+    expect([...TOOLS_WITH_PREVIEW].sort()).toEqual(takesPreview);
+    for (const recipe of RECIPES) {
+      const lines = renderRecipe(recipe).split('\n').filter((l) => /^\d+\. /.test(l));
+      for (const [i, step] of recipe.steps.entries()) {
+        expect(lines[i]!.includes('First call it with preview: true')).toBe(TOOLS_WITH_PREVIEW.includes(step.tool));
+      }
+    }
   });
 });

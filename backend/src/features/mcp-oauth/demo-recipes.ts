@@ -107,8 +107,12 @@ export const RECIPES: Recipe[] = [
 ];
 
 /** The plan as the AI app reads it: the same words for the tool's answer and the prompt */
+/** The tools that take `preview`: a recipe step that makes something with one shows the plan first */
+export const TOOLS_WITH_PREVIEW: readonly string[] = ['create_index', 'create_search_experience', 'create_chat_experience'];
+const PLAN_FIRST = ' First call it with preview: true, show the person what it would make and what they can change, and wait for their yes.';
+
 export function renderRecipe(recipe: Recipe): string {
-  const steps = recipe.steps.map((s, i) => `${i + 1}. \`${s.tool}\`: ${s.do}${s.ask ? ` Ask the person: ${s.ask}` : ''}`);
+  const steps = recipe.steps.map((s, i) => `${i + 1}. \`${s.tool}\`: ${s.do}${TOOLS_WITH_PREVIEW.includes(s.tool) ? PLAN_FIRST : ''}${s.ask ? ` Ask the person: ${s.ask}` : ''}`);
   return `# ${recipe.title}\n\n${recipe.summary}\n\n${steps.join('\n')}`;
 }
 
