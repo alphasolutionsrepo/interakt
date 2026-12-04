@@ -7,7 +7,7 @@ import { ShieldAlert } from 'lucide-react';
 import { useEffect } from 'react';
 
 import type { AiAppConnection } from '../_lib/api-client';
-import { connectedLine, ownerLabel, readOnlyHint, writeAccessOwnerOnly, writeStatus } from '../_lib/connection-view';
+import { connectedLine, grantedLine, ownerLabel, readOnlyHint, writeAccessOwnerOnly, writeStatus } from '../_lib/connection-view';
 import { usePair, useUnpair } from '../_lib/hooks/useConnections';
 
 import { ChangeRecords } from './ChangeRecords';
@@ -47,7 +47,7 @@ export function ConnectionCard({ connection: c, own, showOwner, open, onToggle, 
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant={granted ? 'default' : 'outline'}>{status.label}</Badge>
-          {status.since && <span className="text-xs text-muted-foreground">granted {ago(status.since)}</span>}
+          {granted && <span className="text-xs text-muted-foreground">{grantedLine(status, ago)}</span>}
         </div>
       </div>
       {line && <p className="break-words text-xs text-muted-foreground">{line}</p>}

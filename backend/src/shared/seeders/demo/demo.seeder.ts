@@ -32,8 +32,7 @@ import {
   getDataSourceBySlug,
   deleteDataSource,
 } from '@/features/data-source/data-source.service';
-import { indexDocuments } from '@/features/document-indexing/document-indexer.service';
-import { uploadOutcome } from '@/features/document-indexing/upload-outcome';
+import { uploadDocuments } from '@/features/document-indexing/upload-documents';
 import { getSearchEngineProvider } from '@/features/search/providers';
 import { capabilitiesOf } from '@/features/search/providers/capabilities-by-provider';
 import {
@@ -424,15 +423,18 @@ async function seedIndexWithDocs(
   if (applied.errors.length) logger.warn('Some fields could not be created', { errors: applied.errors });
   emit({ step: 'fields', status: 'done', detail: `${mapping.fields.length} fields` });
 
-  // Bulk-load + embed the documents. indexDocuments reads embedding config and
+  // Bulk-load + embed the documents, the same upload as the admin page's: the index's last job
+  // is recorded, and the first load (which makes the engine index from the fields as they are)
+  // clears the reindex flag that applying the fields set. The indexer reads embedding config and
   // the vector-source field(s) from the index record.
   emit({ step: 'documents', status: 'start', detail: `${documents.length} products` });
-  const startedAt = new Date().toISOString();
-  const result = await indexDocuments({
+  const { result, outcome } = await uploadDocuments({
     searchIndexId: indexRecord.id,
     documents,
     sourceFileName: cfg.documentsFile,
-    createdBy: adminId,
+    audit: { createdBy: adminId },
+    log: { actor: 'demo-seeder' },
+    callerLogs: true,
   });
   logger.info('Indexed documents', {
     total: result.totalDocuments,
@@ -443,7 +445,6 @@ async function seedIndexWithDocs(
   // A demo without its products is broken: nothing indexed, or a write that failed as a
   // whole (the search service couldn't be reached), fails the setup. The answer logs it
   // once, with the write error as its cause.
-  const outcome = uploadOutcome(result, startedAt, cfg.documentsFile);
   if (documents.length > 0 && (outcome.status === 'failed' || result.writeError !== undefined)) {
     throw new AppError(outcome.error?.message ?? outcome.summary ?? 'The demo products could not be indexed', {
       code: 'INDEXING_FAILED',

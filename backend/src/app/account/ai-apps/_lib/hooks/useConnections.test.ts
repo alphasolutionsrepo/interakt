@@ -2,7 +2,9 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { useConnections, usePair, useUnpair, useDisconnect } from './useConnections';
+import { connectionKeys } from '../connection-view';
+
+import { useConnections, usePair, usePastChangeRecords, useUnpair, useDisconnect } from './useConnections';
 
 import { ApiError } from '@/shared/api/api-error';
 
@@ -72,5 +74,14 @@ describe('useConnections', () => {
     expect(intervalFor([{ changes: { state: 'read-only' } }, { changes: { state: 'code-pending' } }])).toBe(15_000);
     expect(intervalFor([{ changes: { state: 'read-only' } }, { changes: { state: 'write-access' } }])).toBe(false);
     expect(intervalFor(undefined)).toBe(false);
+  });
+});
+
+describe('usePastChangeRecords', () => {
+  it('is read under the list\'s key, so a disconnect (which reads the list again) reads it again too', () => {
+    usePastChangeRecords('all');
+    const key = (h.queryOptions as unknown as { queryKey: readonly string[] }).queryKey;
+    expect(key).toEqual(['ai-app-connections', 'past', 'all']);
+    expect(key.slice(0, connectionKeys.all.length)).toEqual([...connectionKeys.all]);
   });
 });

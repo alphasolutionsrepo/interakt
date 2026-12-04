@@ -17,6 +17,7 @@ import { useUsers } from './_lib/hooks/useUsers';
 import { roleChoices, rolePickerGate } from './_lib/user-gates';
 
 import { ConnectionsList } from '@/app/account/ai-apps/_components/ConnectionsList';
+import { PastActivity } from '@/app/account/ai-apps/_components/PastActivity';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -232,8 +233,9 @@ export default function UsersPage() {
           {showAiApps && <TabsTrigger value="ai-apps">Connected AI apps</TabsTrigger>}
         </TabsList>
         {showAiApps && (
-          <TabsContent value="ai-apps">
+          <TabsContent value="ai-apps" className="space-y-6">
             <ConnectionsList scope="all" />
+            <PastActivity scope="all" />
           </TabsContent>
         )}
         <TabsContent value="roles">

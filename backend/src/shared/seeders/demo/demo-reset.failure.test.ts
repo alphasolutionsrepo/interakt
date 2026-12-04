@@ -44,7 +44,7 @@ vi.mock('@/features/tools/tools.service', () => ({
   getToolsByDataSourceId: records.getToolsByDataSourceId, deleteTool: records.deleteTool,
 }));
 vi.mock('@/features/search-experience', () => ({ invalidateSearchExperienceCacheBySearchIndex: async () => undefined }));
-vi.mock('@/features/document-indexing/document-indexer.service', () => ({}));
+vi.mock('@/features/document-indexing/upload-documents', () => ({}));
 vi.mock('@/features/search-index/search-index.cache', () => ({
   cache: { getOrSet: (_key: string, load: () => unknown) => load(), clear: async () => undefined },
   clearIndexCache: async () => undefined,

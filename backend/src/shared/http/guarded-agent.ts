@@ -12,12 +12,18 @@
  *    not resolve fails on either agent, as it would anyway.
  *
  * One agent of each, kept for the life of the process, so connections are reused.
+ *
+ * Behind a proxy (Node's NODE_USE_ENV_PROXY with HTTP_PROXY / HTTPS_PROXY, as plain fetch honours
+ * it) requests go through the proxy as they would without this module: the proxy, not this
+ * process, connects to the address. Its host is then resolved and checked here just before the
+ * request instead, by the same rule; a name that changes its answer between that check and the
+ * proxy's own lookup is the one case this can't catch.
  */
 
 import { lookup as dnsLookup, type LookupAddress } from 'node:dns';
 import { isIP } from 'node:net';
 
-import { Agent, type Dispatcher } from 'undici';
+import { Agent, EnvHttpProxyAgent, type Dispatcher } from 'undici';
 
 import { classifyAddress } from './address-class';
 
@@ -61,9 +67,40 @@ function guardedLookup(publicOnly: boolean) {
 }
 
 const agents: Partial<Record<'default' | 'public-only', Agent>> = {};
+let proxyAgent: EnvHttpProxyAgent | undefined;
 
-/** The agent for this policy, made on first use */
-export function agentFor(policy: AddressPolicy | undefined): Dispatcher {
+/** Whether outgoing requests go through a proxy set in the environment, as Node's own fetch would send them */
+export function usesEnvProxy(env: NodeJS.ProcessEnv = process.env): boolean {
+  const on = /^(1|true)$/i.test(env.NODE_USE_ENV_PROXY ?? '');
+  return on && !!(env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy);
+}
+
+/** Lookup errors that mean "this machine can't resolve that name", which behind a proxy is often so: only the proxy can */
+const UNRESOLVABLE_HERE = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ENODATA', 'ESERVFAIL']);
+
+/**
+ * Resolves the URL's host and refuses it when any address it resolves to is not allowed (the check
+ * made before a request that a proxy will send). A name this machine can't resolve is left to the
+ * proxy, as plain fetch would; under public-only (a source limited to public addresses) it is refused.
+ */
+async function assertResolvedAllowed(url: string, policy: AddressPolicy | undefined): Promise<void> {
+  const host = URL.canParse(url) ? new URL(url).hostname.replace(/^\[|\]$/g, '') : '';
+  if (!host || isIP(host)) return; // an address written as a number is checked by assertLiteralAllowed
+  await new Promise<void>((resolve, reject) => {
+    guardedLookup(policy === 'public-only')(host, { all: true }, (error) => {
+      if (!error) return resolve();
+      const unresolvable = !(error instanceof AddressNotAllowedError) && UNRESOLVABLE_HERE.has(String((error as NodeJS.ErrnoException).code));
+      return unresolvable && policy !== 'public-only' ? resolve() : reject(error);
+    });
+  });
+}
+
+/** What a request to this URL is sent through: the checked agent for this policy, or the environment's proxy once the host has passed the same check */
+export async function dispatcherFor(url: string, policy: AddressPolicy | undefined): Promise<Dispatcher> {
+  if (usesEnvProxy()) {
+    await assertResolvedAllowed(url, policy);
+    return (proxyAgent ??= new EnvHttpProxyAgent());
+  }
   const key = policy ?? 'default';
   return (agents[key] ??= new Agent({ connect: { lookup: guardedLookup(policy === 'public-only') as never } }));
 }

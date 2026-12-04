@@ -8,7 +8,7 @@
  */
 
 import { eq, sql } from 'drizzle-orm';
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { registerReadTool, registerSetupTool, type McpConnection } from './admin-mcp-tools';
 import { demoInfo } from './demo-tag';
@@ -33,6 +33,7 @@ import { uploadDocuments } from '@/features/document-indexing/upload-documents';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
 import { createField, createFieldsFromJson, getFieldById, getFieldsBySearchIndexId, updateFieldMappingConfig } from '@/features/search-index/search-index-fields.service';
 import { createSearchIndex, getSearchIndexById } from '@/features/search-index/search-index.service';
+import { AppError } from '@/shared/errors/app-error';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import { memoryEngines } from '@/shared/test/memory-search-engine';
 
@@ -43,7 +44,8 @@ const engine = vi.hoisted(() => ({ current: 'elasticsearch' as 'elasticsearch' |
 vi.mock('@/config/search-provider.config', async (original) =>
   Object.defineProperty({ ...((await original()) as object) }, 'selectedSearchProvider', { get: () => engine.current, enumerable: true }));
 // Access to the connection: paired, so the wrapper lets a change through (the pairing itself is in oauth-flow.integration.test.ts)
-vi.mock('./pairing', () => ({ isPaired: async () => true, currentCode: async () => ({ code: '000000', secondsLeft: 60 }), codeInstructions: () => 'Enter the code.' }));
+const pairing = vi.hoisted(() => ({ paired: true }));
+vi.mock('./pairing', () => ({ isPaired: async () => pairing.paired, currentCode: async () => ({ code: '000000', secondsLeft: 60 }), codeInstructions: () => 'Enter the code.' }));
 // A field failure on demand, for the test that the demo tag survives one
 const fieldFailure = vi.hoisted(() => ({ on: false, type: false, path: false }));
 vi.mock('@/features/search-index/search-index-fields.service', async (original) => {
@@ -57,13 +59,13 @@ vi.mock('@/features/search-index/search-index-fields.service', async (original) 
 });
 
 // Removing an index failing on demand, for the test of a half-made index that cannot be removed
-const removal = vi.hoisted(() => ({ fails: false, reindexFails: false }));
+const removal = vi.hoisted(() => ({ fails: false, reindexFails: false, reindexError: undefined as Error | undefined }));
 vi.mock('@/features/search-index/search-index.service', async (original) => {
   const real = (await original()) as typeof import('@/features/search-index/search-index.service');
   return {
     ...real,
     deleteSearchIndex: (...args: Parameters<typeof real.deleteSearchIndex>) => (removal.fails ? Promise.reject(new Error('delete broke')) : real.deleteSearchIndex(...args)),
-    triggerReindex: (...args: Parameters<typeof real.triggerReindex>) => (removal.reindexFails ? Promise.reject(new Error('reindex broke')) : real.triggerReindex(...args)),
+    triggerReindex: (...args: Parameters<typeof real.triggerReindex>) => (removal.reindexFails ? Promise.reject(removal.reindexError ?? new Error('reindex broke')) : real.triggerReindex(...args)),
   };
 });
 
@@ -100,6 +102,7 @@ beforeEach(async () => {
   removal.fails = false;
   tagRemoval.fails = false;
   removal.reindexFails = false;
+  removal.reindexError = undefined;
   memoryEngines.reset();
   clearFeatureSwitchCache();
   await setFeatureSwitches({ 'managed-indexes': true });
@@ -209,6 +212,22 @@ describe.each(['elasticsearch', 'azure-ai-search'] as const)('suggest, create, l
     expect(sample).not.toContain('x'.repeat(201));
     // The first upload made the engine index from the fields as they are: nothing waits for a reindex
     expect(out.reindexDue).toBe(false);
+  });
+
+  it('shows no sample document to a connection without write access (counts and fill only), and says when it will', async () => {
+    const { id } = await makeIndex();
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    pairing.paired = false;
+    try {
+      const out = (await call('check_index', { indexId: id })).data as Record<string, unknown>;
+      expect(out).toMatchObject({ documentCount: SAMPLE.length, sampled: SAMPLE.length });
+      expect(out.fill).toEqual(expect.arrayContaining([expect.objectContaining({ field: 'price' })]));
+      expect(out).not.toHaveProperty('sampleDocument');
+      expect(out.sampleDocumentNote).toBe('A sample document is shown once this connection has write access (request_write_access).');
+      // No document value reaches the answer at all
+      const text = JSON.stringify(out);
+      for (const doc of SAMPLE) expect(text).not.toContain(JSON.stringify(doc.title));
+    } finally { pairing.paired = true; }
   });
 
   it('says a reindex is due after a field is added to an index that already holds documents, but not after the first upload', async () => {
@@ -382,6 +401,18 @@ describe('change_field', () => {
     await expect(call('change_field', { indexId: id, field: 'price' })).rejects.toThrow(/Nothing to change/);
   });
 
+  it('passes on what a rebuild that failed after deleting the index says: its documents are gone and must be uploaded again', async () => {
+    const { id } = await makeIndex();
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    removal.reindexFails = true;
+    removal.reindexError = new AppError('Reindex failed. The index was deleted to rebuild it, but couldn\'t be created again: the search engine is not reachable.', { code: 'REINDEX_FAILED', status: 502, hint: 'Its documents were deleted with it: upload them again once it\'s created.' });
+    const out = await call('change_field', { indexId: id, field: 'price', filter: false });
+    expect(out.outcome).toBe('failed');
+    expect(out.data.note).toContain('The index was deleted to rebuild it');
+    expect(out.data.note).toContain('Its documents were deleted with it: upload them again');
+    expect(out.data.note).not.toContain('old settings');
+  });
+
   it('says the field was changed but the rebuild failed, and records it as failed, when the rebuild fails for another reason than a running one', async () => {
     const { id } = await makeIndex();
     await call('load_documents', { indexId: id, documents: SAMPLE });
@@ -391,6 +422,9 @@ describe('change_field', () => {
     expect(out.outcome).toBe('failed');
     expect(out.data.reindex).toEqual({ ran: false, failed: true });
     expect(out.data.note).toContain('could not be rebuilt');
+    // A failure it can't explain never claims what the engine still holds
+    expect(out.data.note).not.toContain('old settings');
+    expect(out.data.note).toContain('check_index');
     expect(out.summary).toContain('rebuilding the index failed');
     expect(out.summary).not.toContain('reindex broke');
     expect((await getFieldsBySearchIndexId(id)).find((f) => f.fieldName === 'price')).toMatchObject({ isFacetable: false });
@@ -406,6 +440,15 @@ describe('change_field', () => {
     // A path moved between two places a field already reads does not say it
     const moved = await call('change_field', { indexId: id, field: 'price', path: 'metadata.price' });
     expect(moved.data.note).not.toContain('due for a rebuild');
+
+    // A first path that comes with a type change: the rebuild has just run, so nothing is said to be due
+    await createField(id, { fieldName: 'extra2', fieldType: 'keyword' }, USER);
+    const both = await call('change_field', { indexId: id, field: 'extra2', path: 'metadata.extra2', type: 'text' });
+    expect(both.data.reindex).toMatchObject({ ran: true });
+    expect(both.data.note).not.toContain('due for a rebuild');
+    // The same path sent again with a type change: only the type changed, so nothing is said about the path
+    const samePath = await call('change_field', { indexId: id, field: 'extra2', path: 'metadata.extra2', type: 'keyword' });
+    expect(samePath.data.note ?? '').not.toContain('The path was changed');
   });
 
   it('says the rebuild is due, with the change kept, when another rebuild is running', async () => {
@@ -434,6 +477,35 @@ describe('an id Azure AI Search cannot hold as a key', () => {
     engine.current = 'elasticsearch';
     const es = await call('create_index', { name: nextName(), idPath: 'sku', fields });
     expect((await call('load_documents', { indexId: es.data.indexId, documents: docs })).data).toMatchObject({ indexed: 2 });
+  });
+});
+
+// On both engines: a document with no value at the id path is refused before it reaches the engine (never sent with no key)
+describe.each(['elasticsearch', 'azure-ai-search'] as const)('an id path that matches nothing in the documents, on %s', (type) => {
+  const DOCS = [{ productId: 'p1', title: 'Red' }, { productId: 'p2', title: 'Blue' }, { productId: 'p3', title: 'Green' }];
+  const fields = [{ name: 'title', path: 'title', type: 'text' }];
+  const stored = (name: unknown) => memoryEngines.of(type).indexes.get(name as string)?.docs.size ?? 0;
+  beforeEach(() => { engine.current = type; });
+  afterEach(() => { engine.current = 'elasticsearch'; });
+
+  it('refuses every document, says the id has no value, and stores nothing, however often the file is loaded (no copies)', async () => {
+    const made = await call('create_index', { name: nextName(), idPath: 'product_id', fields });
+    for (let load = 0; load < 2; load++) {
+      const out = await call('load_documents', { indexId: made.data.indexId, documents: DOCS });
+      expect(out.outcome).toBe('failed');
+      expect(out.data).toMatchObject({ total: 3, indexed: 0, failed: 3, outcome: { status: 'failed' } });
+      expect(out.data.errors).toEqual(expect.arrayContaining([{ documentIndex: 0, field: 'uniqueId', error: 'Required field has no value' }]));
+    }
+    expect(stored(made.data.indexName)).toBe(0);
+  });
+
+  it('loads only the documents that have an id when some lack it, and a second load keeps the count', async () => {
+    const made = await call('create_index', { name: nextName(), idPath: 'productId', fields });
+    const docs = [DOCS[0], { title: 'No id' }];
+    const first = await call('load_documents', { indexId: made.data.indexId, documents: docs });
+    expect(first.data).toMatchObject({ total: 2, indexed: 1, failed: 1 });
+    await call('load_documents', { indexId: made.data.indexId, documents: docs });
+    expect(stored(made.data.indexName)).toBe(1);
   });
 });
 

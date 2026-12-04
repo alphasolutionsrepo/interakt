@@ -520,7 +520,7 @@ describe('a role with secrets:use', () => {
     expect(res.status, JSON.stringify(res.body)).toBe(403);
   });
 
-  it('is refused a data source at an address inside a private network or a cloud service address, a role that manages secrets only the latter', async () => {
+  it('is refused a data source at an address inside a private network or a cloud service address, with a key or without (an Editor is not), a role that manages secrets only the latter', async () => {
     const at = (slug: string, url: string) => {
       const body = sourceWith(slug, 'demo_key');
       (body.config.connection as { url: string }).url = url;
@@ -535,9 +535,23 @@ describe('a role with secrets:use', () => {
     const id = (created.body?.data as { id: string }).id;
     // Moving an existing source to a private address is refused too
     expect((await call(dataSourceRoute.PUT, 'PUT', `/api/data-sources/${id}`, { config: at('x', 'http://192.168.0.9').config }, { id })).status).toBe(403);
-    // A keyless source is as before
-    const keyless = { name: 'Local', slug: `keyless-${n}`, type: 'search_index_external', config: { provider: 'elasticsearch', connection: { url: 'http://127.0.0.1:9200', authType: 'none', indexName: 'p' }, searchDefaults: { searchType: 'lexical' }, healthCheck: { enabled: false } } };
-    expect((await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', keyless)).status).toBe(201);
+    // With no key too: a Demo builder never reaches an address inside a private network, on the admin pages as through the AI app
+    const keyless = (slug: string, url: string) => ({ name: 'Local', slug, type: 'search_index_external', config: { provider: 'elasticsearch', connection: { url, authType: 'none', indexName: 'p' }, searchDefaults: { searchType: 'lexical' }, healthCheck: { enabled: false } } });
+    for (const url of ['http://127.0.0.1:9200', 'http://10.0.0.5:9200']) {
+      expect((await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', keyless(`keyless-${n}-${url.length}`, url))).status, url).toBe(403);
+    }
+    const keylessPublic = await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', keyless(`keyless-public-${n}`, 'https://es.example.test'));
+    expect(keylessPublic.status).toBe(201);
+    const keylessId = (keylessPublic.body?.data as { id: string }).id;
+    // Held to public addresses when it connects as well (a name that later points inside is refused then)
+    expect(((await testDb.db.select().from(dataSources).where(eq(dataSources.id, keylessId)))[0].config as { addressPolicy?: string }).addressPolicy).toBe('public-only');
+    expect((await call(dataSourceRoute.PUT, 'PUT', `/api/data-sources/${keylessId}`, { config: keyless('x', 'http://192.168.0.9').config }, { id: keylessId })).status).toBe(403);
+    // An Editor (no secrets:use) is trusted with data sources as before: an internal cluster with no key is a normal setup
+    as(editor);
+    const editorKeyless = await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', keyless(`keyless-editor-${n}`, 'http://127.0.0.1:9200'));
+    expect(editorKeyless.status).toBe(201);
+    const editorId = (editorKeyless.body?.data as { id: string }).id;
+    expect(((await testDb.db.select().from(dataSources).where(eq(dataSources.id, editorId)))[0].config as { addressPolicy?: string }).addressPolicy).toBeUndefined();
     as(await makeUser(await makeRole(`Keepers private ${n}`, ['secrets:manage', 'data-sources:edit'])));
     expect((await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', at(`private-ok-${n}`, 'http://127.0.0.1:9200'))).status).toBe(201);
     expect((await call(dataSourcesRoute.POST, 'POST', '/api/data-sources', at(`meta-${n}`, 'http://169.254.169.254'))).status).toBe(201);

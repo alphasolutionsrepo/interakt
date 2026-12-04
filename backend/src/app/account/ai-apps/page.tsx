@@ -5,6 +5,7 @@
 import { Bot, UserCircle } from 'lucide-react';
 
 import { ConnectionsList } from './_components/ConnectionsList';
+import { PastActivity } from './_components/PastActivity';
 
 import { PageHeader } from '@/shared/ui/custom/PageHeader';
 
@@ -21,6 +22,7 @@ export default function ConnectedAiAppsPage() {
         breadcrumb={<><UserCircle className="size-4" /><span className="font-medium">My account</span></>}
       />
       <ConnectionsList scope="mine" />
+      <PastActivity scope="mine" />
     </div>
   );
 }
