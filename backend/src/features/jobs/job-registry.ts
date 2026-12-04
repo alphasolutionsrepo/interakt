@@ -96,7 +96,7 @@ export const JOB_TYPES: readonly JobTypeDef[] = [
     queue: QUEUE.OAUTH_CLEANUP,
     label: 'Clean up AI app sign-in records',
     description:
-      'Remove expired tokens, codes and sessions of AI apps signed in to Interakt, and apps that registered themselves but were never allowed by anyone within an hour, or have had no connection or use for 30 days (which frees their place under the registration limit). Expired ones are already refused. No payload.',
+      'Remove expired tokens, codes and sessions of AI apps signed in to Interakt, and apps that registered themselves but were never allowed by anyone within an hour, or have had no connection or use for 30 days (which frees their place under the registration limit), and the demo tags of items AI apps made that were deleted since. Expired ones are already refused. No payload.',
     payloadExample: {},
     worker: oauthCleanupWorker,
     batchSize: 1,

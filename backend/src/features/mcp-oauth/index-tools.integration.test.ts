@@ -608,7 +608,7 @@ describe('every registered admin tool checks the role and the area before it doe
     const { id } = await makeIndex();
     await call('load_documents', { indexId: id, documents: SAMPLE });
     // One argument set that fits every tool, so the refusal can only come from a check
-    const args = { indexId: id, field: 'price', filter: true, documents: SAMPLE, sample: SAMPLE, name: 'Refused', fields: [{ name: 'a', path: 'a', type: 'keyword' }], provider: 'elasticsearch', url: 'https://es.example.test', indexName: 'refused', authType: 'none', experienceId: '00000000-0000-4000-8000-000000000999', query: 'refused', indexIds: [id] };
+    const args = { indexId: id, field: 'price', filter: true, documents: SAMPLE, sample: SAMPLE, name: 'Refused', fields: [{ name: 'a', path: 'a', type: 'keyword' }], provider: 'elasticsearch', url: 'https://es.example.test', indexName: 'refused', authType: 'none', experienceId: '00000000-0000-4000-8000-000000000999', query: 'refused', indexIds: [id], demo: 'Refused' };
     const before = await stored();
 
     const noRole = await answerOf(kind, noPermissions, t, args);
@@ -633,7 +633,7 @@ describe('every registered admin tool checks the role and the area before it doe
     expect(all.filter(([, t]) => t.areas?.includes('managed-indexes')).map(([, t]) => t.name).sort()).toEqual(['change_field', 'check_index', 'create_index', 'load_documents', 'make_upload_link', 'suggest_fields']);
     expect(all.filter(([, t]) => t.areas?.includes('search')).map(([, t]) => t.name).sort()).toEqual(['create_search_experience', 'share_experience', 'try_experience']);
     expect(all.find(([, t]) => t.name === 'try_experience')![1].areas).toEqual(['search', 'playground']);
-    expect(all.filter(([, t]) => !t.areas?.length).map(([, t]) => t.name)).toEqual(['connect_external_index']);
+    expect(all.filter(([, t]) => !t.areas?.length).map(([, t]) => t.name)).toEqual(['connect_external_index', 'clean_up_demo', 'demo_recipes']);
   });
 });
 

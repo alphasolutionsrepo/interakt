@@ -9,12 +9,15 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { handleAdminMcp } from './admin-mcp';
+import { RECIPES, renderRecipe } from './demo-recipes';
 import { MCP_RATE_LIMIT } from './oauth-config';
 
-import { ADMIN_ROLE_ID, ALL_PERMISSIONS } from '@/features/access/permissions';
+import { ADMIN_ROLE_ID, ALL_PERMISSIONS, effectivePermissions } from '@/features/access/permissions';
 import { rateLimiter } from '@/shared/api/rate-limit';
+import { featureSwitchesService } from '@/shared/test/feature-switches-stub';
 import type { LogLine } from '@/shared/test/log-recorder';
 
+vi.mock('@/features/feature-switches/feature-switches.service', async () => (await import('@/shared/test/feature-switches-stub')).featureSwitchesService);
 const logs = vi.hoisted(() => [] as LogLine[]);
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
 const authenticate = vi.hoisted(() => vi.fn());
@@ -56,6 +59,43 @@ describe('every request is logged', () => {
   it('each message of a batch', async () => {
     await call([rpc('tools/list', {}, 1), rpc('tools/call', { name: 'overview' }, 2)]);
     expect(requestLogs().map((c) => c.method)).toEqual(['tools/list', 'tools/call']);
+  });
+});
+
+describe('the demo recipes as prompts', () => {
+  /** The JSON-RPC result of an answer, whether it came as JSON or as an event stream */
+  const resultOf = async (res: Response) => {
+    const text = await res.text();
+    const json = text.trimStart().startsWith('{') ? text : text.split('\n').find((l) => l.startsWith('data:'))!.slice(5);
+    return JSON.parse(json).result;
+  };
+  const narrow = { ...access, roleId: 'r1', roleName: 'Role', isAdmin: false, permissions: new Set(effectivePermissions(RECIPES[1]!.needs)) };
+
+  it('lists one prompt per recipe to an Admin, and only the ones a narrower role can follow to that role', async () => {
+    const adminList = await resultOf(await call(rpc('prompts/list')));
+    expect(adminList.prompts.map((p: { name: string }) => p.name)).toEqual(RECIPES.map((r) => `recipe_${r.id}`));
+    authenticate.mockResolvedValue({ ...signedIn, extra: { ...signedIn.extra, access: narrow } });
+    const narrowList = await resultOf(await call(rpc('prompts/list')));
+    expect(narrowList.prompts.map((p: { name: string }) => p.name)).toEqual([`recipe_${RECIPES[1]!.id}`]);
+  });
+
+  it('still serves the tools when the feature switches cannot be read: no prompts, one logged error', async () => {
+    const failing = vi.spyOn(featureSwitchesService, 'isAreaOn').mockRejectedValue(new Error('settings table broke'));
+    const tools = await resultOf(await call(rpc('tools/list')));
+    const prompts = await (await call(rpc('prompts/list'))).text();
+    failing.mockRestore();
+    expect(tools.tools.map((t: { name: string }) => t.name)).toContain('overview');
+    expect(prompts).not.toContain('recipe_');
+    expect(logs.filter((l) => l.message === 'Admin MCP: the demo recipe prompts could not be listed')).toHaveLength(2);
+  });
+
+  it('gives a prompt the same plan as the demo_recipes tool, and logs which prompt was asked for', async () => {
+    const got = await resultOf(await call(rpc('prompts/get', { name: `recipe_${RECIPES[0]!.id}` })));
+    expect(got.messages).toHaveLength(1);
+    expect(got.messages[0]).toMatchObject({ role: 'user', content: { type: 'text' } });
+    expect(got.messages[0].content.text).toContain(renderRecipe(RECIPES[0]!));
+    expect(got.messages[0].content.text).toContain('ask me where a step says ask');
+    expect(requestLogs()).toEqual([{ userId: 'u1', clientId: 'app-1', method: 'prompts/get', tool: undefined, prompt: `recipe_${RECIPES[0]!.id}` }]);
   });
 });
 

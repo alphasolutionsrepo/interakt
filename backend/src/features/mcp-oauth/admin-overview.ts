@@ -4,12 +4,15 @@
  * What the admin MCP "overview" tool tells a person: the indexes, search experiences, data
  * sources and chat experiences their role may see, each row cut down the way the experience
  * editor's pickers cut them (picker-reads.ts): names and kinds, never connection settings, keys,
- * prompts or document samples. A kind the role may not see is said to be not allowed, and one
+ * prompts or document samples. Also the demos the person made through AI apps (their own, never
+ * anyone else's, so it works on a read-only connection and for any role). A kind the role may not see is said to be not allowed, and one
  * whose area an Admin switched off (Search, Chat, Managed indexes) is said to be turned off,
  * never left out silently.
  */
 
 import 'server-only';
+
+import { demosOf } from './demo-tag';
 
 import { PICKER_READERS } from '@/features/access/permissions';
 import { only, PICKER_FIELDS, type Row } from '@/features/access/picker-reads';
@@ -44,7 +47,7 @@ async function kind<T>(areaOn: boolean, allowed: boolean, read: () => Promise<{ 
 export async function buildOverview(access: UserAccess): Promise<Record<string, unknown>> {
   const page = { page: 1, pageSize: OVERVIEW_LIMIT, sortBy: 'name', sortOrder: 'asc' } as const;
   const [searchOn, chatOn, managedOn] = await Promise.all([isAreaOn('search'), isAreaOn('chat'), isAreaOn('managed-indexes')]);
-  const [searchIndexes, searchExperiences, dataSources, chatExperiences] = await Promise.all([
+  const [searchIndexes, searchExperiences, dataSources, chatExperiences, demos] = await Promise.all([
     kind(managedOn, readsAny(access, PICKER_READERS.indexes), async () => {
       const list = await listSearchIndexes({ ...page });
       return { total: list.pagination.totalItems, rows: list.items };
@@ -61,6 +64,7 @@ export async function buildOverview(access: UserAccess): Promise<Record<string, 
       const list = await listAIExperiences({ ...page });
       return { total: list.pagination.totalItems, rows: list.experiences };
     }, EXPERIENCE_FIELDS),
+    demosOf(access.userId),
   ]);
-  return { you: { userId: access.userId, role: access.roleName }, searchIndexes, searchExperiences, dataSources, chatExperiences };
+  return { you: { userId: access.userId, role: access.roleName }, searchIndexes, searchExperiences, dataSources, chatExperiences, demos };
 }

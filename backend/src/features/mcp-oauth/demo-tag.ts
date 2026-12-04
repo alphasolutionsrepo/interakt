@@ -10,17 +10,28 @@
 
 import 'server-only';
 
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, max, min, or, sql } from 'drizzle-orm';
+import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 
 import { appNameOf } from './connections.service';
 
 import { db } from '@/db/index';
+import { dataSources } from '@/db/schema/data-sources.schema';
 import { demoItems } from '@/db/schema/demo-items.schema';
+import { searchExperiences } from '@/db/schema/search-experience.schema';
+import { searchIndex } from '@/db/schema/search-index.schema';
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('demo-tag');
 
 export type DemoKind = 'search-index' | 'data-source' | 'search-experience';
+
+/** The table each kind of item lives in: a kind added to DemoKind must say where it lives, so the sweep below covers it */
+const DEMO_TABLES: Record<DemoKind, PgTable & { id: PgColumn }> = {
+  'search-index': searchIndex,
+  'data-source': dataSources,
+  'search-experience': searchExperiences,
+};
 
 /** Who made the item: the connection's person, app and grant */
 export type DemoMaker = { userId: string; clientId: string; grantId: string };
@@ -56,4 +67,43 @@ export async function demoInfo(kind: DemoKind, itemIds: readonly string[]): Prom
   if (itemIds.length === 0) return new Map();
   const rows = await db.select().from(demoItems).where(and(eq(demoItems.kind, kind), inArray(demoItems.itemId, [...itemIds])));
   return new Map(rows.map((r) => [r.itemId, { demoName: r.demoName, by: r.appName, at: r.createdAt.toISOString() }]));
+}
+
+/**
+ * Removes the tags of items that are gone (deleted in the admin screens, or by a clean-up that
+ * could not remove the tag). Returns how many tags went. A tag of an item that is there stays.
+ */
+export async function removeOrphanDemoTags(): Promise<number> {
+  let removed = 0;
+  for (const [kind, table] of Object.entries(DEMO_TABLES)) {
+    const gone = await db.delete(demoItems)
+      .where(and(eq(demoItems.kind, kind), sql`not exists (select 1 from ${table} where ${table.id} = ${demoItems.itemId})`))
+      .returning({ itemId: demoItems.itemId });
+    removed += gone.length;
+  }
+  return removed;
+}
+
+type DemoSummary = { name: string; items: Partial<Record<DemoKind, number>>; first: string; app: string };
+
+/** Tags whose item still exists */
+const itemExists = () => or(...Object.entries(DEMO_TABLES).map(([kind, table]) => and(eq(demoItems.kind, kind), sql`exists (select 1 from ${table} where ${table.id} = ${demoItems.itemId})`)));
+
+/** The demos a person made (counting only items that still exist), newest first (at most `limit`): the label, how many items of each kind, when the first was made and by which app */
+export async function demosOf(userId: string, limit = 20): Promise<DemoSummary[]> {
+  const names = await db.select({ name: demoItems.demoName }).from(demoItems)
+    .where(and(eq(demoItems.userId, userId), itemExists())).groupBy(demoItems.demoName).orderBy(desc(max(demoItems.createdAt))).limit(limit);
+  if (names.length === 0) return [];
+  const rows = await db.select({ name: demoItems.demoName, kind: demoItems.kind, count: sql<number>`count(*)::int`, first: min(demoItems.createdAt), app: min(demoItems.appName) })
+    .from(demoItems).where(and(eq(demoItems.userId, userId), inArray(demoItems.demoName, names.map((n) => n.name)), itemExists())).groupBy(demoItems.demoName, demoItems.kind);
+  return names.map(({ name }) => {
+    const mine = rows.filter((r) => r.name === name);
+    const first = mine.map((r) => r.first).filter((d): d is Date => d !== null).sort((a, b) => a.getTime() - b.getTime())[0];
+    return {
+      name,
+      items: Object.fromEntries(mine.map((r) => [r.kind, r.count])),
+      first: (first ?? new Date(0)).toISOString(),
+      app: mine[0]?.app ?? '',
+    };
+  });
 }

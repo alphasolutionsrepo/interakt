@@ -38,6 +38,11 @@ export function requireAll(access: UserAccess, ...permissions: Permission[]): vo
   if (missing.length > 0) throw new AccessDeniedError(`Your role does not hold ${missing.join(', ')}`);
 }
 
+/** Throws unless the role holds at least one of these permissions */
+export function requireAny(access: UserAccess, ...permissions: Permission[]): void {
+  if (!permissions.some((p) => can(access, p))) throw new AccessDeniedError(`Your role holds none of ${permissions.join(', ')}`);
+}
+
 /** Throws a refusal unless an Admin has this area switched on (the admin routes of an area off answer the same) */
 export async function requireArea(area: Area): Promise<void> {
   if (await isAreaOn(area)) return;

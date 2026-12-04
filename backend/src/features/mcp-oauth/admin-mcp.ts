@@ -5,7 +5,7 @@
  * Every call runs as that person within their role. A connection starts out able only to look
  * (`overview` and the other read tools, setup-tools.ts); the tools that change something work once the
  * person has typed the code `request_write_access` gives (pairing.ts). Every request is logged with the person, the app, the MCP
- * method and, for a tool call, the tool; one refused after sign-in (limit, method, body) is logged
+ * method and, for a tool call, the tool (for a prompt, the prompt); one refused after sign-in (limit, method, body) is logged
  * with why. A caller who is not signed in has no person to log: those are counted per address.
  */
 
@@ -16,6 +16,7 @@ import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { authenticateAdminMcp } from './admin-mcp-auth';
 import { registerReadTool, registerRequestWriteAccess, registerSetupTool } from './admin-mcp-tools';
 import { buildOverview } from './admin-overview';
+import { registerRecipePrompts } from './demo-recipes';
 import { MCP_RATE_LIMIT } from './oauth-config';
 import { READ_TOOLS, SETUP_TOOLS } from './setup-tools';
 
@@ -29,13 +30,13 @@ const logger = createLogger('admin-mcp');
 
 const answer = (data: Record<string, unknown>) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: data });
 
-export function createAdminMcpServer(access: UserAccess, clientId: string, grantId: string): McpServer {
+export async function createAdminMcpServer(access: UserAccess, clientId: string, grantId: string): Promise<McpServer> {
   const server = new McpServer({ name: 'interakt-admin', version: '1.0.0' });
   server.registerTool(
     'overview',
     {
       title: 'Overview',
-      description: 'The search indexes, search experiences, data sources and chat experiences you may see in Interakt, with their names and state.',
+      description: 'The search indexes, search experiences, data sources and chat experiences you may see in Interakt, with their names and state, and the demos you made through AI apps.',
       annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
     },
     async () => {
@@ -52,6 +53,7 @@ export function createAdminMcpServer(access: UserAccess, clientId: string, grant
   registerRequestWriteAccess(server, connection);
   for (const tool of READ_TOOLS) registerReadTool(server, connection, tool);
   for (const tool of SETUP_TOOLS) registerSetupTool(server, connection, tool);
+  await registerRecipePrompts(server, access);
   return server;
 }
 
@@ -64,11 +66,16 @@ const tooManyRequests = (retryAfter?: number): Response =>
 const jsonRpcError = (status: number, code: number, message: string): Response =>
   Response.json({ jsonrpc: '2.0', error: { code, message }, id: null }, { status, headers: { 'Cache-Control': 'no-store' } });
 
-/** Logs each message of the request: who, which app, the MCP method and (for a tool call) the tool */
+/** Logs each message of the request: who, which app, the MCP method and (for a tool call) the tool, or the prompt */
 function logRequest(body: unknown, userId: string, clientId: string): void {
   for (const message of Array.isArray(body) ? body : [body]) {
     const { method, params } = (message ?? {}) as { method?: unknown; params?: { name?: unknown } };
-    logger.info('Admin MCP request', { userId, clientId, method: typeof method === 'string' ? method : undefined, tool: method === 'tools/call' && typeof params?.name === 'string' ? params.name : undefined });
+    logger.info('Admin MCP request', {
+      userId, clientId,
+      method: typeof method === 'string' ? method : undefined,
+      tool: method === 'tools/call' && typeof params?.name === 'string' ? params.name : undefined,
+      ...(method === 'prompts/get' && typeof params?.name === 'string' && { prompt: params.name }),
+    });
   }
 }
 

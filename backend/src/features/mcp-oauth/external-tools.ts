@@ -48,7 +48,7 @@ const PROVIDER_LABELS = { elasticsearch: 'Elasticsearch', azure_ai_search: 'Azur
 
 const connectSchema = z.object({
   name: z.string().min(2).max(100).describe('The data source name, such as "Store catalog". Must not be used by another data source'),
-  demo: z.string().min(1).max(200).optional().describe('A label for the demo this data source belongs to. Default: the name'),
+  demo: z.string().min(1).max(200).optional().describe('A label for the demo this data source belongs to. Default: the name. Use the same demo label on every item of one demo, so clean_up_demo removes them together'),
   provider: z.enum(['elasticsearch', 'azure_ai_search', 'sitecore_search']).describe('The engine the index lives on'),
   url: z.string().url().max(2000).describe('The address of the engine, without a user name or password in it. Sitecore Search: the discover address (https://discover.sitecorecloud.io/discover/v2/<domain id>)'),
   indexName: z.string().min(1).max(255).describe('The index name. Sitecore Search: the widget id (rfk_id)'),
