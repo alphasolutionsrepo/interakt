@@ -290,11 +290,13 @@ describe('the address policy the server sets, and the check at every request', (
   const policyOf = async (id: unknown) => ((await rows()).find((r) => r.id === id)?.config as { addressPolicy?: string }).addressPolicy;
   const keyed = (name = nextName()) => ({ name, provider: 'elasticsearch', url: 'https://es.example.test', indexName: 'shop', secretName: 'marked_key' });
 
-  it('is public-only for a source a Demo builder saves with a key, and none when a role that manages secrets or an Admin saves it', async () => {
+  it('is public-only for a source a Demo builder saves, with a key or without, and none when a role that manages secrets, an Admin or an Editor saves it', async () => {
     expect(await policyOf((await connect(keyed(), builder)).data.dataSourceId)).toBe('public-only');
     expect(await policyOf((await connect(keyed(), manager)).data.dataSourceId)).toBeUndefined();
     expect(await policyOf((await connect(keyed(), admin)).data.dataSourceId)).toBeUndefined();
     expect(await policyOf((await connect({ ...keyed(), authType: 'none', secretName: undefined }, editor)).data.dataSourceId)).toBeUndefined();
+    // A Demo builder with no key too: held to public addresses whenever it connects
+    expect(await policyOf((await connect({ ...keyed(), authType: 'none', secretName: undefined }, builder)).data.dataSourceId)).toBe('public-only');
   });
 
   it('refuses a link-local address at the request, for a source an Admin saved too, so the check and the search both say so', async () => {
