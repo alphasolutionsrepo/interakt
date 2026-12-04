@@ -286,7 +286,7 @@ const tryExperienceTool = readTool({
       }
       const problem = await summaryModelProblem(experience.aiConfig, 'Call again without summary, or ask an admin to set one.');
       if (problem) throw new ToolRefusal(problem);
-      // Looked at here so a person over the cap is refused before any search; counted only when a summary really runs (below)
+      // Looked at here so a person over the cap is refused before any search; counted when a summary is asked of the model (below), also if it then fails or comes back empty
       const { remaining, retryAfter } = rateLimiter.peek(summaryKey(access.userId), SUMMARIES_PER_MINUTE, 60_000);
       if (remaining === 0) throw new ToolRefusal(limitMessage(retryAfter));
     }
@@ -329,11 +329,12 @@ const tryExperienceTool = readTool({
     return {
       data: {
         total: found.total,
-        ...(found.partial && { partial: true, note: 'One of the sources did not answer, so these results are incomplete.' }),
+        ...(found.partial && { partial: true }),
+        // Both notes when both apply: the summary's does not replace the one about incomplete results
+        ...((found.partial || spent) && { note: [found.partial && 'One of the sources did not answer, so these results are incomplete.', spent && 'The summary spent AI tokens.'].filter(Boolean).join(' ') }),
         top: found.top,
         ...(summarized && ('failed' in summarized ? { summaryFailed: `The summary failed: ${summarized.failed}` } : empty ? { summaryNote: 'No summary came back.' } : { summary: summarized })),
         ...(wantSummary && !summarized && { summaryNote: 'There were no results, so no summary was made.' }),
-        ...(spent && { note: 'The summary spent AI tokens.' }),
       },
     };
   },
