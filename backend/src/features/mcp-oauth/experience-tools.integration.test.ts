@@ -17,6 +17,7 @@ import { READ_TOOLS, SETUP_TOOLS } from './setup-tools';
 import type { ToolContext } from './tool-types';
 
 import { aiAppActivity } from '@/db/schema/ai-app-activity.schema';
+import { dataSources } from '@/db/schema/data-sources.schema';
 import { demoItems } from '@/db/schema/demo-items.schema';
 import { searchExperiences } from '@/db/schema/search-experience.schema';
 import { user } from '@/db/schema/users.schema';
@@ -203,6 +204,25 @@ describe('create_search_experience', () => {
     const before = (await experienceRows()).length;
     await expect(call('create_search_experience', { name: nextName(), indexIds: [indexId], display: { link: 'nope' } })).rejects.toThrow(/display\.link "nope" is not a field these sources can show. The fields are: .*title.*Nothing was created\./);
     expect((await experienceRows()).length).toBe(before);
+  });
+
+  it('uses an external index that searches with a stored key only for a role that may use that key (as on the Data sources pages)', async () => {
+    // An Admin's source with a key nobody marked for demos
+    const [keyed] = await testDb.db.insert(dataSources).values({
+      name: `Keyed ${++n}`, slug: `keyed-${n}`, type: 'search_index_external',
+      config: { provider: 'elasticsearch', connection: { url: 'https://es.example.test', authType: 'apiKey', credentials: { secretRef: 'admin_only_key' }, indexName: 'shop' } } as never,
+    }).returning();
+    const before = (await experienceRows()).length;
+    // A role that may change experiences but not use that key: refused, plainly, and nothing made
+    for (const who of [editor, role(['search-experiences:edit', 'playground:use', 'secrets:use'])]) {
+      await expect(call('create_search_experience', { name: nextName(), externalSourceIds: [keyed.id] }, who)).rejects.toThrow(/searches with a stored key your role may not use/);
+    }
+    expect((await experienceRows()).length).toBe(before);
+    // A role that manages secrets (an Admin) may
+    expect((await call('create_search_experience', { name: nextName(), externalSourceIds: [keyed.id] })).data.experienceId).toBeTruthy();
+    // A keyless source is for anyone who may change experiences, as before
+    const keyless = await makeExternal();
+    expect((await call('create_search_experience', { name: nextName(), externalSourceIds: [keyless] }, editor)).data.experienceId).toBeTruthy();
   });
 
   it('refuses plainly: no source, a source that is not there, a taken address, and a name with no letters', async () => {

@@ -381,6 +381,19 @@ describe('create_chat_experience', () => {
     expect(await stored()).toBe(before);
   });
 
+  it('uses an external index that searches with a stored key only for a role that may use that key, creating nothing otherwise', async () => {
+    const [keyed] = await testDb.db.insert(dataSources).values({
+      name: `Keyed ${++n}`, slug: `keyed-chat-${n}`, type: 'search_index_external',
+      config: { provider: 'elasticsearch', connection: { url: 'https://es.example.test', authType: 'apiKey', credentials: { secretRef: 'admin_only_key' }, indexName: 'shop' } } as never,
+    }).returning();
+    const count = async () => (await testDb.db.select({ id: aiExperiences.id }).from(aiExperiences)).length;
+    const before = await count();
+    for (const who of [editor, role(['ai-experiences:edit', 'tools:edit', 'data-sources:edit', 'playground:use', 'secrets:use'])]) {
+      await expect(call('create_chat_experience', { name: nextName(), externalSourceIds: [keyed.id] }, who)).rejects.toThrow(/searches with a stored key your role may not use/);
+    }
+    expect(await count()).toBe(before);
+  });
+
   it('refuses plainly: no source, a source that is not there, a taken address and a name with no letters, creating nothing', async () => {
     const indexId = await makeIndex();
     const name = nextName();

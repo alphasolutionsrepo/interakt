@@ -110,7 +110,7 @@ const createSearchExperienceTool = setupTool({
       if (problem) throw new ToolRefusal(problem);
     }
 
-    const sources = await readSources(input.indexIds, input.externalSourceIds);
+    const sources = await readSources(access, input.indexIds, input.externalSourceIds);
     checkChosen(input.display ?? {}, sources.candidates);
     const { picks, notes } = suggestDisplay(sources.candidates, input.display);
     // An experience shows one field per role for every source, so a source without the picked field shows nothing there: say which

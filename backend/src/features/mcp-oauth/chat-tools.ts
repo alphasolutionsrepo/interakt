@@ -112,7 +112,7 @@ async function checkBeforeCreating(access: UserAccess, input: CreateInput, slug:
     if (problem) throw new ToolRefusal(problem);
   }
 
-  const sources = await readSources(input.indexIds, input.externalSourceIds);
+  const sources = await readSources(access, input.indexIds, input.externalSourceIds);
   // An index with a data source already uses it; one without needs a new one made
   const reused = new Map<string, { id: string }>();
   const toMake: Array<{ indexId: string; name: string; slug: string }> = [];
