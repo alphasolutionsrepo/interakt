@@ -121,6 +121,14 @@ describe('behind a proxy set in the environment (NODE_USE_ENV_PROXY), as plain f
     expect(dns.calls).toEqual(['shop.example.test']);
   });
 
+  it('leaves a name this machine can not resolve to the proxy (as plain fetch would), except under public-only', async () => {
+    // No answer here for proxy-only.example.test: only the proxy knows it
+    expect(await get('http://proxy-only.example.test/x')).toBe('ok');
+    expect(seen).toEqual(['proxy-only.example.test:80']);
+    await expect(get('http://proxy-only.example.test/x', 'public-only')).rejects.toThrow();
+    expect(seen).toHaveLength(1);
+  });
+
   it('refuses a cloud-service address before anything reaches the proxy, and a private one under public-only', async () => {
     dns.answers['meta.example.test'] = [['169.254.169.254']];
     await expect(get('http://meta.example.test/latest')).rejects.toBeInstanceOf(AddressNotAllowedError);

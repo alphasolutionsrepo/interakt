@@ -75,12 +75,23 @@ export function usesEnvProxy(env: NodeJS.ProcessEnv = process.env): boolean {
   return on && !!(env.HTTPS_PROXY || env.https_proxy || env.HTTP_PROXY || env.http_proxy);
 }
 
-/** Resolves the URL's host and refuses it when any address it resolves to is not allowed (the check made before a request that a proxy will send) */
+/** Lookup errors that mean "this machine can't resolve that name", which behind a proxy is often so: only the proxy can */
+const UNRESOLVABLE_HERE = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ENODATA', 'ESERVFAIL']);
+
+/**
+ * Resolves the URL's host and refuses it when any address it resolves to is not allowed (the check
+ * made before a request that a proxy will send). A name this machine can't resolve is left to the
+ * proxy, as plain fetch would; under public-only (a source limited to public addresses) it is refused.
+ */
 async function assertResolvedAllowed(url: string, policy: AddressPolicy | undefined): Promise<void> {
   const host = URL.canParse(url) ? new URL(url).hostname.replace(/^\[|\]$/g, '') : '';
   if (!host || isIP(host)) return; // an address written as a number is checked by assertLiteralAllowed
   await new Promise<void>((resolve, reject) => {
-    guardedLookup(policy === 'public-only')(host, { all: true }, (error) => (error ? reject(error) : resolve()));
+    guardedLookup(policy === 'public-only')(host, { all: true }, (error) => {
+      if (!error) return resolve();
+      const unresolvable = !(error instanceof AddressNotAllowedError) && UNRESOLVABLE_HERE.has(String((error as NodeJS.ErrnoException).code));
+      return unresolvable && policy !== 'public-only' ? resolve() : reject(error);
+    });
   });
 }
 
