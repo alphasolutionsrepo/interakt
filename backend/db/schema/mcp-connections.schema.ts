@@ -77,6 +77,8 @@ export const mcpConnections = pgTable('mcp_connections', {
   serverUrl: text('server_url').notNull(),
   transport: mcpTransportEnum('transport').notNull().default('streamable-http'),
   authConfig: json('auth_config').$type<McpAuthConfig>(),
+  /** Set by the server when the connection is saved, by who saves it: 'public-only' keeps its calls off addresses inside a private network. Never taken from a client. */
+  addressPolicy: text('address_policy').$type<'public-only'>(),
 
   // ─── DISCOVERY ────────────────────────────────────────────────────────────
   /** Cached tools/list response. Refreshed by sync endpoint. */

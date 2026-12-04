@@ -8,7 +8,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { fetchOnSameServer } = vi.hoisted(() => ({ fetchOnSameServer: vi.fn() }));
-vi.mock('@/shared/http/same-server-fetch', () => ({ fetchOnSameServer }));
+vi.mock('@/shared/http/same-server-fetch', () => ({ fetchOnSameServer, withAddressPolicy: (_policy: unknown, run: () => Promise<unknown>) => run() }));
 vi.mock('@/features/secrets/secrets.service', () => ({
   resolveSecret: vi.fn(async (name: string) => (name === 'mcp_token' ? 'tok-123' : null)),
 }));

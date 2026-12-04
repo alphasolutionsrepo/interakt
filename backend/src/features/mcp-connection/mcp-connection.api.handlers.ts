@@ -11,7 +11,11 @@ import {
   updateAttachmentSchema,
 } from './mcp-connection.validation';
 
+import { AccessDeniedError } from '@/features/access/access-policy';
+import { checkAccess, SIGNED_IN } from '@/features/access/route-guard';
 import { assertMayWriteSecretConfig } from '@/features/access/secret-references';
+import { addressPolicyFor, assertAddressWithinPolicy } from '@/features/data-source/address-policy';
+import type { AddressPolicy } from '@/shared/http/guarded-agent';
 import { apiResponse } from '@/shared/api/response';
 import { createLogger } from '@/shared/logger/logger';
 import { getCurrentUserId } from '@/shared/utils/auth-utils';
@@ -44,6 +48,16 @@ export async function handleList(request: NextRequest) {
   }
 }
 
+/**
+ * The address policy the server gives a connection saved now by the signed-in person (a role limited to public
+ * addresses gets 'public-only'; one the connection already has is kept unless a person who manages secrets saves it)
+ */
+async function addressPolicyAsSaved(config: unknown, stored?: { addressPolicy?: unknown } | null): Promise<AddressPolicy | undefined> {
+  const { access, response } = await checkAccess(SIGNED_IN);
+  if (response) throw new AccessDeniedError('Sign in to change MCP connections.');
+  return addressPolicyFor(access, config, stored);
+}
+
 // ============================================================================
 // CREATE
 // ============================================================================
@@ -58,7 +72,9 @@ export async function handleCreate(request: NextRequest) {
     if (!validation.success) return apiResponse.validationError(validation.error);
 
     await assertMayWriteSecretConfig('mcp-connection', validation.data);
-    const created = await service.create(validation.data, userId);
+    const policy = await addressPolicyAsSaved(validation.data);
+    await assertAddressWithinPolicy(validation.data.serverUrl, policy);
+    const created = await service.create(validation.data, userId, policy);
 
     // Best-effort initial discovery — failure does not block creation
     try {
@@ -105,8 +121,13 @@ export async function handleUpdate(request: NextRequest, context: { params: Prom
     if (!validation.success) return apiResponse.validationError(validation.error);
 
     // The stored config too: changing only the URL of a connection that sends a secret redirects it
-    await assertMayWriteSecretConfig('mcp-connection', await service.getById(id), validation.data);
-    const updated = await service.update(id, validation.data, userId);
+    const stored = await service.getById(id);
+    await assertMayWriteSecretConfig('mcp-connection', stored, validation.data);
+    // The address policy is set again only when the address or what is sent to it changes; any other edit leaves the connection as it is
+    const changesConnection = validation.data.serverUrl !== undefined || validation.data.authConfig !== undefined;
+    const policy = stored && changesConnection ? await addressPolicyAsSaved({ ...validation.data, authConfig: validation.data.authConfig ?? stored.authConfig }, stored) : undefined;
+    if (stored && changesConnection) await assertAddressWithinPolicy(validation.data.serverUrl ?? stored.serverUrl, policy);
+    const updated = await service.update(id, validation.data, userId, changesConnection ? policy ?? null : undefined);
     return apiResponse.success(updated);
   } catch (error) {
     const err = error as Error;

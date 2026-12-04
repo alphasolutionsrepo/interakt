@@ -11,6 +11,7 @@ import type {
   UpdateAttachmentDTO,
 } from './mcp-connection.validation';
 import type { McpConnection, DiscoveredToolCatalog, McpAuthConfig } from '@/db/schema/mcp-connections.schema';
+import type { AddressPolicy } from '@/shared/http/guarded-agent';
 
 const logger = createLogger('mcp-connection-service');
 
@@ -18,7 +19,7 @@ const logger = createLogger('mcp-connection-service');
 // CRUD
 // ============================================================================
 
-export async function create(input: CreateMcpConnectionDTO, userId: string) {
+export async function create(input: CreateMcpConnectionDTO, userId: string, addressPolicy?: AddressPolicy) {
   if (!(await repository.isSlugAvailable(input.slug))) {
     throw new Error(`MCP connection with slug "${input.slug}" already exists`);
   }
@@ -30,6 +31,7 @@ export async function create(input: CreateMcpConnectionDTO, userId: string) {
     serverUrl: input.serverUrl,
     transport: input.transport,
     authConfig: (input.authConfig ?? { type: 'none' }) as McpAuthConfig,
+    addressPolicy: addressPolicy ?? null,
     createdBy: userId,
   });
 
@@ -49,7 +51,8 @@ export async function list(query: ListMcpConnectionsQuery) {
   return repository.list(query);
 }
 
-export async function update(id: string, input: UpdateMcpConnectionDTO, userId: string) {
+/** `addressPolicy`: left out, the connection keeps the one it has; given (also as null, for none), it is stored */
+export async function update(id: string, input: UpdateMcpConnectionDTO, userId: string, addressPolicy?: AddressPolicy | null) {
   const existing = await repository.getById(id);
   if (!existing) throw new Error(`MCP connection with ID "${id}" not found`);
 
@@ -60,6 +63,7 @@ export async function update(id: string, input: UpdateMcpConnectionDTO, userId: 
   if (input.transport !== undefined) updates.transport = input.transport;
   if (input.authConfig !== undefined) updates.authConfig = input.authConfig as McpAuthConfig;
   if (input.isActive !== undefined) updates.isActive = input.isActive;
+  if (addressPolicy !== undefined) updates.addressPolicy = addressPolicy;
 
   return repository.update(id, updates);
 }
@@ -104,6 +108,7 @@ export async function syncConnection(id: string, options: { persist?: boolean } 
       serverUrl: conn.serverUrl,
       transport: conn.transport as 'streamable-http' | 'sse',
       authConfig: conn.authConfig,
+      addressPolicy: conn.addressPolicy,
     });
     result = {
       status: 'healthy',
