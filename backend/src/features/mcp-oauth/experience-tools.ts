@@ -21,6 +21,7 @@ import 'server-only';
 
 import { tagDemo } from './demo-tag';
 import { publicBaseUrl } from './oauth-config';
+import { isPaired } from './pairing';
 import { requireAll, requireArea, requireChangeable, requireExperience, requireIndex } from './tool-guards';
 import { readTool, setupTool, ToolRefusal, type ReadTool, type SetupTool } from './tool-types';
 
@@ -126,7 +127,7 @@ async function readSources(access: UserAccess, indexIds: string[], externalIds: 
     try {
       await assertMayUseSecretsAs(access, 'data-source', source);
     } catch (error) {
-      if (error instanceof AccessDeniedError) throw new ToolRefusal(`"${source.name}" searches with a stored key your role may not use. ${error.message}`);
+      if (error instanceof AccessDeniedError) throw new ToolRefusal(`"${source.name}" searches with a stored key your role may not use through an AI app. ${error.message} On the Search experiences page in Interakt, your role can still add this data source to a search experience.`);
       throw error;
     }
     sources.externals.push({ id, name: source.name });
@@ -258,17 +259,22 @@ async function summarize(experience: SearchExperienceWithIndexes, query: string,
   return { text: cut(text.trim(), SUMMARY_TEXT_CHARS), noAnswer, ...(tokens !== undefined && { tokens }) };
 }
 
+const NEEDS_WRITE_ACCESS = 'Trying an experience shows what its documents say, so it needs write access for this connection. Call request_write_access, then try again.';
+
 const tryExperienceTool = readTool({
   name: 'try_experience',
   title: 'Try search experience',
   areas: ['search', 'playground'],
   description:
-    'Searches an experience for a phrase, as the Test page does, and returns the number of results and the top 5 (title and link). Nothing is changed, and the search is not counted as real traffic. '
+    'Searches an experience for a phrase, as the Test page does, and returns the number of results and the top 5 (title and link). Nothing is changed, and the search is not counted as real traffic. It shows what the documents say, so it needs write access for this connection (see request_write_access). '
     + 'Set summary to true to also write the AI summary: that spends AI tokens (at most 10 summaries a minute), so do it only when the person wants to see it. '
     + 'If the results look wrong (no title, no link), check the fields with check_index or the notes from create_search_experience.',
   inputSchema: trySchema,
-  async run({ experienceId, query, summary: wantSummary }, { access }) {
+  async run({ experienceId, query, summary: wantSummary }, { access, grantId }) {
     requireAll(access, 'playground:use');
+    // What a try returns is the documents' own words (titles, links, a summary written from them), and a summary spends tokens:
+    // like check_index's sample document, that goes only to a connection its person granted write access
+    if (!(await isPaired(grantId))) throw new ToolRefusal(NEEDS_WRITE_ACCESS);
     await requireArea('search');
     await requireArea('playground');
     if (wantSummary) await requireArea('ai-summaries');

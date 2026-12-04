@@ -48,7 +48,8 @@ vi.mock('@/features/search/providers', async (original) => {
   const engine = { name: 'elasticsearch', search, getDocument: vi.fn(), autocomplete: vi.fn() };
   return { ...(await providersWithMemoryEngine(original)), providerRegistry: { list: () => [engine], get: () => engine }, initializeSearchProviders: vi.fn() };
 });
-vi.mock('./pairing', () => ({ isPaired: async () => true, currentCode: async () => ({ code: '000000', secondsLeft: 60 }), codeInstructions: () => 'Enter the code.' }));
+const pairing = vi.hoisted(() => ({ paired: true }));
+vi.mock('./pairing', () => ({ isPaired: async () => pairing.paired, currentCode: async () => ({ code: '000000', secondsLeft: 60 }), codeInstructions: () => 'Enter the code.' }));
 // Reading the AI apps switch failing on demand, for the test that a failure leaves the link as it was
 const switchRead = vi.hoisted(() => ({ failsFor: undefined as string | undefined }));
 vi.mock('@/features/feature-switches/feature-switches.service', async (original) => {
@@ -215,7 +216,7 @@ describe('create_search_experience', () => {
     const before = (await experienceRows()).length;
     // A role that may change experiences but not use that key: refused, plainly, and nothing made
     for (const who of [editor, role(['search-experiences:edit', 'playground:use', 'secrets:use'])]) {
-      await expect(call('create_search_experience', { name: nextName(), externalSourceIds: [keyed.id] }, who)).rejects.toThrow(/searches with a stored key your role may not use/);
+      await expect(call('create_search_experience', { name: nextName(), externalSourceIds: [keyed.id] }, who)).rejects.toThrow(/searches with a stored key your role may not use through an AI app\..* On the Search experiences page in Interakt, your role can still add this data source to a search experience\./);
     }
     expect((await experienceRows()).length).toBe(before);
     // A role that manages secrets (an Admin) may
@@ -284,6 +285,23 @@ async function makeExperience(extra: Record<string, unknown> = {}): Promise<stri
 }
 
 describe('try_experience', () => {
+  it('is refused on a connection without write access, before any search or summary, and works once it has it', async () => {
+    const experienceId = await makeExperience({ aiSummary: true });
+    pairing.paired = false;
+    sources.length = 0;
+    try {
+      await expect(call('try_experience', { experienceId, query: 'jacket' })).rejects.toThrow('Trying an experience shows what its documents say, so it needs write access for this connection. Call request_write_access, then try again.');
+      await expect(call('try_experience', { experienceId, query: 'jacket', summary: true })).rejects.toThrow(/needs write access for this connection/);
+      // An id that does not exist reads the same, so a read-only connection learns nothing about which experiences there are
+      await expect(call('try_experience', { experienceId: '00000000-0000-4000-8000-000000000999', query: 'jacket' })).rejects.toThrow(/needs write access for this connection/);
+      expect(sources).toEqual([]);
+      expect(model.calls).toBe(0);
+    } finally {
+      pairing.paired = true;
+    }
+    expect((await call('try_experience', { experienceId, query: 'jacket' })).data.total).toBe(2);
+  });
+
   it('returns the count and the top titles and links from a managed index', async () => {
     const experienceId = await makeExperience();
     const out = await call('try_experience', { experienceId, query: 'jacket' });
