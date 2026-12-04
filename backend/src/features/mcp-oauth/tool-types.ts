@@ -2,8 +2,9 @@
 
 /**
  * What a tool of the admin MCP endpoint is: the shapes setup-tools.ts lists them in and
- * admin-mcp-tools.ts registers them from, and ToolRefusal, the one error a tool throws on
- * purpose. Types only (and that class), so a tool file and the lists need not import each other.
+ * admin-mcp-tools.ts registers them from, ToolRefusal, the one error a tool throws on purpose,
+ * and setupTool/readTool, which type a tool's `run` from its input schema. Kept apart from the
+ * tool files, so a tool file and the lists need not import each other.
  */
 
 import 'server-only';
@@ -12,6 +13,8 @@ import type { ZodType } from 'zod';
 
 import type { AiAppActivityTarget } from '@/db/schema/ai-app-activity.schema';
 import type { UserAccess } from '@/features/access/user-access';
+import type { Area } from '@/features/feature-switches/areas';
+import type { z } from '@/shared/validation/zod';
 
 /**
  * A refusal the AI app and the person may be told as it is: its message is plain words about
@@ -44,6 +47,8 @@ type ToolBase = {
   title: string;
   description: string;
   inputSchema?: ZodType;
+  /** The feature areas an Admin can switch off that this tool needs (it refuses itself when one is off). None: the tool does not depend on an area. */
+  areas?: Area[];
 };
 
 /** A tool that changes something: runs only on a paired connection, and is written to the change record */
@@ -56,3 +61,12 @@ export type SetupTool = ToolBase & {
 export type ReadTool = ToolBase & {
   run: (args: Record<string, unknown>, ctx: ToolContext) => Promise<{ data: Record<string, unknown> }>;
 };
+
+/** A tool whose input is parsed here too, so `run` is typed and a direct call is checked as the SDK checks it */
+export function setupTool<S extends z.ZodObject>(spec: Omit<SetupTool, 'run' | 'inputSchema'> & { inputSchema: S; run: (input: z.infer<S>, ctx: ToolContext) => Promise<SetupToolResult> }): SetupTool {
+  return { ...spec, run: (args: Record<string, unknown>, ctx: ToolContext) => spec.run(spec.inputSchema.parse(args), ctx) };
+}
+
+export function readTool<S extends z.ZodObject>(spec: Omit<ReadTool, 'run' | 'inputSchema'> & { inputSchema: S; run: (input: z.infer<S>, ctx: ToolContext) => Promise<{ data: Record<string, unknown> }> }): ReadTool {
+  return { ...spec, run: (args: Record<string, unknown>, ctx: ToolContext) => spec.run(spec.inputSchema.parse(args), ctx) };
+}

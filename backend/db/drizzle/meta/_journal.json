@@ -351,6 +351,13 @@
       "when": 1796235910482,
       "tag": "0049_demo_items",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1796249612792,
+      "tag": "0050_demo_builder_role",
+      "breakpoints": true
     }
   ]
 }

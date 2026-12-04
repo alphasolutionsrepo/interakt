@@ -65,6 +65,7 @@ export const PERMISSION_GROUPS = [
       { id: 'settings:manage', label: 'Change settings and system defaults, clear caches' },
       { id: 'jobs:run', label: 'Run, cancel and schedule background jobs' },
       { id: 'secrets:manage', label: 'Manage secrets and ingestion keys' },
+      { id: 'secrets:use', label: 'Use keys marked for demos in data sources, with any address they enter (the key is never shown in Interakt)' },
       { id: 'users:manage', label: 'Manage users and give them roles within your own' },
       { id: 'setup:run', label: 'Run the demo and docs setup' },
     ],
@@ -100,8 +101,21 @@ export const ADMIN_ROLE_ID = '00000000-0000-4000-8000-000000000001';
 
 /** Defaults the migration gives the Editor and Viewer roles; kept here so tests can check them. */
 export const EDITOR_DEFAULT_PERMISSIONS: readonly Permission[] = ALL_PERMISSIONS.filter(
-  (p) => !['ai-providers:manage', 'jobs:run', 'secrets:manage', 'users:manage', 'setup:run'].includes(p),
+  (p) => !['ai-providers:manage', 'jobs:run', 'secrets:manage', 'secrets:use', 'users:manage', 'setup:run'].includes(p),
 );
+
+/** The Demo builder role's fixed id (seeded by migration 0050) */
+export const DEMO_BUILDER_ROLE_ID = '00000000-0000-4000-8000-000000000004';
+
+/** What migration 0050 gives the Demo builder role; kept here so a test can check it. Viewing follows from IMPLIED_PERMISSIONS. */
+export const DEMO_BUILDER_DEFAULT_PERMISSIONS: readonly Permission[] = [
+  'search-indexes:edit',
+  'documents:edit',
+  'data-sources:edit',
+  'search-experiences:edit',
+  'playground:use',
+  'secrets:use',
+];
 
 export const VIEWER_DEFAULT_PERMISSIONS: readonly Permission[] = [
   'search-experiences:view',

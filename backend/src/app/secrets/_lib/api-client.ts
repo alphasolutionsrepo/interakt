@@ -9,6 +9,7 @@ export interface SecretMetadata {
   id: string;
   name: string;
   description: string | null;
+  usableForDemos: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -17,11 +18,18 @@ export interface CreateSecretPayload {
   name: string;
   value: string;
   description?: string;
+  usableForDemos?: boolean;
 }
 
 export interface UpdateSecretPayload {
   value?: string;
   description?: string;
+  usableForDemos?: boolean;
+}
+
+export interface UpdatedSecret extends SecretMetadata {
+  /** Set when the key was just unmarked for demo use: the data sources that still use it */
+  dataSourcesStillUsing?: Array<{ id: string; name: string }>;
 }
 
 export const secretsApi = {
@@ -42,13 +50,13 @@ export const secretsApi = {
     return handleApiResponse<SecretMetadata>(response);
   },
 
-  update: async (id: string, data: UpdateSecretPayload): Promise<SecretMetadata> => {
+  update: async (id: string, data: UpdateSecretPayload): Promise<UpdatedSecret> => {
     const response = await fetch(`/api/secrets/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-    return handleApiResponse<SecretMetadata>(response);
+    return handleApiResponse<UpdatedSecret>(response);
   },
 
   delete: async (id: string): Promise<void> => {

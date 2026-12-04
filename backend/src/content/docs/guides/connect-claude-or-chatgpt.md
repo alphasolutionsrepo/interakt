@@ -21,7 +21,11 @@ With these tools an AI app can build an index from a data file, within your role
 - **Check index** shows how many documents an index holds, how full each field is and whether a reindex is due, and, once you have granted write access, one sample document. It only reads.
 - **Change field** changes a field's type, whether it is searched, a filter or shown, or where its value is read from. It works on any index your role may change, and needs both the permission to edit search indexes and to upload documents. Changing a type or a search setting rebuilds the whole index.
 
-The built-in help's index stays Admin-only, as in Interakt itself. Every change is written to the activity record, with counts and names but never what a document says.
+With this tool an AI app can connect a search index that lives somewhere else, within your role:
+
+- **Connect external index** connects an Elasticsearch, Azure AI Search or Sitecore Search index as a data source, marks it as a demo made by that app, checks the connection and lists the fields it found. You never give the app a key: store the key first on the **Secrets** page and tell the app its name (for example `store_search_key`), or choose no key for an engine that needs none. If the key isn't stored yet, the app says so and nothing is saved. A person who manages secrets can use any stored key; a person with the **Demo builder** role can use only keys an Admin has marked **Demo builders may use this** on the Secrets page, with any public address they enter (an address inside a private network is for a person who manages secrets, and an address a cloud service keeps for itself is never used; this is checked when the connection is made, not only when the data source is saved), so mark only keys meant for demos. If the engine can't be reached, the index isn't found at that address, or the engine refuses the key for searching, nothing is kept and the app is told why. A key that can search but not read the index's fields (a query key) is kept, with a note that no fields were found and that they can be set by hand on the data source page. It needs the permissions to edit data sources and to use the playgrounds.
+
+The built-in help's index stays Admin-only, as in Interakt itself. Every change is written to the activity record, with counts and names but never what a document says, a key's name or an address.
 
 ## Before you start
 

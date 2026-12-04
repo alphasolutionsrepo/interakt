@@ -4,7 +4,7 @@ import { createLogger } from '@/shared/logger/logger';
 import * as repository from './secrets.repository';
 import type { SecretReference } from './secrets.repository';
 import { encrypt, decrypt } from './secrets.encryption';
-import type { CreateSecretDTO, UpdateSecretDTO, SecretMetadataResponse } from './secrets.types';
+import type { CreateSecretDTO, UpdateSecretDTO, SecretMetadataResponse, UpdateSecretResponse } from './secrets.types';
 import type { DbExecutor } from '@/shared/db/executor';
 
 const logger = createLogger('secrets-service');
@@ -37,6 +37,7 @@ function toMetadataResponse(row: {
   id: string;
   name: string;
   description: string | null;
+  usableForDemos: boolean;
   createdAt: Date;
   updatedAt: Date;
 }): SecretMetadataResponse {
@@ -44,6 +45,7 @@ function toMetadataResponse(row: {
     id: row.id,
     name: row.name,
     description: row.description,
+    usableForDemos: row.usableForDemos,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -65,6 +67,7 @@ export async function createSecret(input: CreateSecretDTO, userId?: string): Pro
     name: input.name,
     encryptedValue,
     description: input.description,
+    usableForDemos: input.usableForDemos,
     createdBy: userId,
   });
 
@@ -84,11 +87,11 @@ export async function listSecrets(search?: string): Promise<SecretMetadataRespon
   return rows.map(toMetadataResponse);
 }
 
-export async function updateSecret(id: string, input: UpdateSecretDTO, userId?: string): Promise<SecretMetadataResponse | null> {
+export async function updateSecret(id: string, input: UpdateSecretDTO, userId?: string): Promise<UpdateSecretResponse | null> {
   const existing = await repository.getSecretById(id);
   if (!existing) return null;
 
-  const updateData: { encryptedValue?: string; description?: string; updatedBy?: string } = {
+  const updateData: { encryptedValue?: string; description?: string; usableForDemos?: boolean; updatedBy?: string } = {
     updatedBy: userId,
   };
 
@@ -98,11 +101,20 @@ export async function updateSecret(id: string, input: UpdateSecretDTO, userId?: 
   if (input.description !== undefined) {
     updateData.description = input.description;
   }
+  if (input.usableForDemos !== undefined) {
+    updateData.usableForDemos = input.usableForDemos;
+  }
 
   const updated = await repository.updateSecret(id, updateData);
   if (!updated) return null;
 
   logger.info('Updated secret', { secretId: id, name: existing.name, userId });
+
+  // Turning demo use off does not stop a data source that already uses the key: say which they are, so an Admin can decide
+  if (input.usableForDemos === false && existing.usableForDemos) {
+    const using = (await repository.findSecretReferences(existing.name)).filter((r) => r.type === 'data_source');
+    return { ...toMetadataResponse(updated), dataSourcesStillUsing: using.map((r) => ({ id: r.id, name: r.name })) };
+  }
 
   return toMetadataResponse(updated);
 }
@@ -131,6 +143,12 @@ export async function deleteSecret(id: string, userId?: string): Promise<boolean
 /** Whether the vault has a secret by this name. */
 export async function secretExists(name: string, executor?: DbExecutor): Promise<boolean> {
   return (await repository.getSecretByName(name, executor)) !== null;
+}
+
+/** Whether the vault has a secret by this name and whether it is marked for demo use. Never the value. */
+export async function secretDemoUse(name: string): Promise<{ exists: boolean; usableForDemos: boolean }> {
+  const secret = await repository.getSecretByName(name);
+  return { exists: secret !== null, usableForDemos: secret?.usableForDemos ?? false };
 }
 
 /**

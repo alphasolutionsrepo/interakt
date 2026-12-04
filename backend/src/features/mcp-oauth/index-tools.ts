@@ -27,7 +27,7 @@ import { documentIdRefusal } from './document-id-check';
 import { UPLOAD_LINK } from './oauth-config';
 import { isPaired } from './pairing';
 import { requireAll, requireArea, requireChangeable, requireIndex } from './tool-guards';
-import { ToolRefusal, type ReadTool, type SetupTool, type SetupToolResult, type ToolContext } from './tool-types';
+import { readTool, setupTool, ToolRefusal, type ReadTool, type SetupTool, type SetupToolResult } from './tool-types';
 import { makeUploadLink } from './upload-link';
 
 import { elasticsearchConfig } from '@/config';
@@ -59,17 +59,6 @@ import { z } from '@/shared/validation/zod';
 
 const logger = createLogger('admin-mcp-index-tools');
 
-type Input = Record<string, unknown>;
-
-/** A tool whose input is parsed here too, so `run` is typed and a direct call is checked as the SDK checks it */
-function setupTool<S extends z.ZodObject>(spec: Omit<SetupTool, 'run' | 'inputSchema'> & { inputSchema: S; run: (input: z.infer<S>, ctx: ToolContext) => Promise<SetupToolResult> }): SetupTool {
-  return { ...spec, run: (args: Input, ctx: ToolContext) => spec.run(spec.inputSchema.parse(args), ctx) };
-}
-
-function readTool<S extends z.ZodObject>(spec: Omit<ReadTool, 'run' | 'inputSchema'> & { inputSchema: S; run: (input: z.infer<S>, ctx: ToolContext) => Promise<{ data: Record<string, unknown> }> }): ReadTool {
-  return { ...spec, run: (args: Input, ctx: ToolContext) => spec.run(spec.inputSchema.parse(args), ctx) };
-}
-
 const record = z.record(z.string(), z.unknown());
 const indexId = z.string().uuid().describe('The id of the index (from the overview tool)');
 const present = (v: unknown) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0);
@@ -83,6 +72,7 @@ const MAX_FIELDS = 100;
 const suggestFieldsTool = readTool({
   name: 'suggest_fields',
   title: 'Suggest fields',
+  areas: ['managed-indexes'],
   description:
     'Suggests the fields an index should have for some sample documents, with a type, whether to search it, whether it works as a filter and whether to show it, and the reason for each choice. '
     + 'Saves nothing: look at the suggestions, change what you disagree with, then call create_index. Send 1 to 50 documents that stand for the whole file (not all of them).',
@@ -160,6 +150,7 @@ type CreateIndexInput = z.infer<typeof createIndexSchema>;
 const createIndexTool = setupTool({
   name: 'create_index',
   title: 'Create index',
+  areas: ['managed-indexes'],
   description:
     'Creates a search index with the fields you chose, each linked to the place its value is read from in your documents, so loading documents fills them. '
     + 'The index is a plain keyword index (no AI embeddings) made on the engine this Interakt uses, and is marked as a demo made by this app so it can be found and cleaned up later. '
@@ -295,6 +286,7 @@ function emptyFieldsOf(fields: SearchIndexField[], documents: Record<string, unk
 const loadDocumentsTool = setupTool({
   name: 'load_documents',
   title: 'Load documents',
+  areas: ['managed-indexes'],
   description:
     'Loads documents into an index and says how many were indexed and which fields came out empty (a field whose path is wrong stays empty in every document: fix it with change_field and load again). '
     + `Send up to ${MAX_DOCUMENTS} documents per call and stay under about 80 KB of data per call; call again for more (or, for a big file, make_upload_link). A document with the same id as one already there replaces it, if the index has an idPath. Works on any index you may change.`,
@@ -366,6 +358,7 @@ function lookableDocument(fields: Record<string, unknown>): Record<string, unkno
 const checkIndexTool = readTool({
   name: 'check_index',
   title: 'Check index',
+  areas: ['managed-indexes'],
   description:
     'Looks at an index: how many documents it holds, how full each field is in a sample of up to 200 documents (a field that is empty in all of them is not reading from the right place), whether a reindex is due, the last upload or reindex, and whether it is a demo made by an AI app. With write access it also shows one sample document.',
   inputSchema: z.object({ indexId }),
@@ -422,6 +415,7 @@ const checkIndexTool = readTool({
 const changeFieldTool = setupTool({
   name: 'change_field',
   title: 'Change field',
+  areas: ['managed-indexes'],
   destructive: true,
   description:
     'Changes one field of an index: its type, whether it is searched, whether it works as a filter, whether it is shown, or the path its value is read from. '
@@ -561,6 +555,7 @@ function rebuildFailedNote(error: unknown): string {
 const makeUploadLinkTool = setupTool({
   name: 'make_upload_link',
   title: 'Make upload link',
+  areas: ['managed-indexes'],
   description:
     'Makes a one-time link for a file too big to send in a chat (more than about 80 KB). Give the link to the person: they open it signed in to Interakt, choose the file, and its documents are loaded into this index. '
     + `The link works for ${UPLOAD_LINK.minutes} minutes, once, and only for the person you act as. It takes a .json file (a list of documents, up to ${Math.round(elasticsearchConfig.indexing.maxFileSizeBytes / 1024 / 1024)} MB). Afterwards use check_index to see how the fields filled. Works on any index you may change.`,

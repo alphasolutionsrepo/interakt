@@ -10,6 +10,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { SecretTable } from '../_components/SecretTable';
 import { SecretFormDialog } from '../_components/SecretFormDialog';
+import { StillUsedNotice } from '../_components/StillUsedNotice';
 import { useSecrets } from '../_lib/hooks/useSecrets';
 import type { SecretMetadata } from '../_lib/api-client';
 
@@ -59,6 +60,7 @@ export default function SecretsPage() {
   const [editingSecret, setEditingSecret] = useState<SecretMetadata | null>(null);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [deletingSecret, setDeletingSecret] = useState<SecretMetadata | null>(null);
+  const [stillUsed, setStillUsed] = useState<{ secretName: string; sources: Array<{ id: string; name: string }> } | null>(null);
 
   const { secrets, isLoading, isRefetching, isDeleting, isCreating, isUpdating, createSecret, updateSecret, deleteSecret, refetch } =
     useSecrets(search || undefined);
@@ -78,15 +80,17 @@ export default function SecretsPage() {
     setDeleteDialogOpen(true);
   }
 
-  async function handleFormSubmit(data: { name: string; value: string; description?: string }) {
+  async function handleFormSubmit(data: { name: string; value: string; description?: string; usableForDemos: boolean }) {
     if (editingSecret) {
-      await updateSecret({
+      const updated = await updateSecret({
         id: editingSecret.id,
         data: {
           value: data.value || undefined,
           description: data.description,
+          usableForDemos: data.usableForDemos,
         },
       });
+      setStillUsed(updated.dataSourcesStillUsing?.length ? { secretName: updated.name, sources: updated.dataSourcesStillUsing } : null);
     } else {
       await createSecret(data);
     }
@@ -172,6 +176,8 @@ export default function SecretsPage() {
           </div>
         </CardContent>
       </Card>
+
+      {stillUsed && <StillUsedNotice {...stillUsed} onDismiss={() => setStillUsed(null)} />}
 
       {/* Table */}
       <SecretTable

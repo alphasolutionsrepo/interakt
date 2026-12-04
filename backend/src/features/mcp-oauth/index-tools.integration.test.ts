@@ -17,9 +17,12 @@ import { READ_TOOLS, SETUP_TOOLS } from './setup-tools';
 import { ToolRefusal, type ToolContext } from './tool-types';
 
 import { aiAppActivity } from '@/db/schema/ai-app-activity.schema';
+import { dataSources } from '@/db/schema/data-sources.schema';
 import { demoItems } from '@/db/schema/demo-items.schema';
+import { searchExperienceExternalSources, searchExperienceIndexes, searchExperiences } from '@/db/schema/search-experience.schema';
 import { searchIndexFields } from '@/db/schema/search-index-fields.schema';
 import { searchIndex } from '@/db/schema/search-index.schema';
+import { secrets } from '@/db/schema/secrets.schema';
 import { user } from '@/db/schema/users.schema';
 import { AccessDeniedError } from '@/features/access/access-policy';
 import { ADMIN_ROLE_ID, ALL_PERMISSIONS, effectivePermissions, VIEWER_DEFAULT_PERMISSIONS, type Permission } from '@/features/access/permissions';
@@ -581,10 +584,15 @@ describe('every registered admin tool checks the role and the area before it doe
     else registerReadTool(server as never, connection(access), t as never);
     return (await handlers.get(t.name)!(args)) as Answer;
   };
-  /** Everything a tool could write: the index and field rows, the demo tags and the documents in the engine */
+  /** Everything a tool could write: the index and field rows, the data sources, the experiences, the keys, the demo tags and the documents in the engine */
   const stored = async () => JSON.stringify([
     await testDb.db.select().from(searchIndex),
     await testDb.db.select().from(searchIndexFields),
+    await testDb.db.select().from(dataSources),
+    await testDb.db.select().from(searchExperiences),
+    await testDb.db.select().from(searchExperienceIndexes),
+    await testDb.db.select().from(searchExperienceExternalSources),
+    await testDb.db.select().from(secrets),
     await testDb.db.select().from(demoItems),
     [...memoryEngines.of('elasticsearch').indexes].map(([name, i]) => [name, [...i.docs.entries()]]),
   ]);
@@ -596,11 +604,11 @@ describe('every registered admin tool checks the role and the area before it doe
     expect(new Set(all.map(([, t]) => t.name)).size).toBe(all.length);
   });
 
-  it.each(all.map(([kind, t]) => [t.name, kind, t] as const))('%s is refused to a role with no permissions, and with Managed indexes off, and writes nothing', async (_name, kind, t) => {
+  it.each(all.map(([kind, t]) => [t.name, kind, t] as const))('%s is refused to a role with no permissions, and with each area it needs off, and writes nothing', async (_name, kind, t) => {
     const { id } = await makeIndex();
     await call('load_documents', { indexId: id, documents: SAMPLE });
     // One argument set that fits every tool, so the refusal can only come from a check
-    const args = { indexId: id, field: 'price', filter: true, documents: SAMPLE, sample: SAMPLE, name: 'Refused', fields: [{ name: 'a', path: 'a', type: 'keyword' }] };
+    const args = { indexId: id, field: 'price', filter: true, documents: SAMPLE, sample: SAMPLE, name: 'Refused', fields: [{ name: 'a', path: 'a', type: 'keyword' }], provider: 'elasticsearch', url: 'https://es.example.test', indexName: 'refused', authType: 'none' };
     const before = await stored();
 
     const noRole = await answerOf(kind, noPermissions, t, args);
@@ -608,12 +616,22 @@ describe('every registered admin tool checks the role and the area before it doe
     expect(noRole.content[0].text).toMatch(/^Your role does not allow this/);
     expect(await stored()).toBe(before);
 
-    await setFeatureSwitches({ 'managed-indexes': false });
-    clearFeatureSwitchCache();
-    const off = await answerOf(kind, admin, t, args);
-    expect(off.isError).toBe(true);
-    expect(off.content[0].text).toContain('Managed indexes are turned off');
-    expect(await stored()).toBe(before);
+    // A tool that names no area has no switch to turn off: only the role check applies to it
+    for (const area of t.areas ?? []) {
+      await setFeatureSwitches({ [area]: false });
+      clearFeatureSwitchCache();
+      const off = await answerOf(kind, admin, t, args);
+      expect(off.isError).toBe(true);
+      expect(off.content[0].text).toContain('are turned off');
+      expect(await stored()).toBe(before);
+      await setFeatureSwitches({ [area]: true });
+      clearFeatureSwitchCache();
+    }
+  });
+
+  it('names the area of every tool that needs one: the index tools need Managed indexes, connecting an external index none', () => {
+    expect(all.filter(([, t]) => t.areas?.includes('managed-indexes')).map(([, t]) => t.name).sort()).toEqual(['change_field', 'check_index', 'create_index', 'load_documents', 'make_upload_link', 'suggest_fields']);
+    expect(all.filter(([, t]) => !t.areas?.length).map(([, t]) => t.name)).toEqual(['connect_external_index']);
   });
 });
 

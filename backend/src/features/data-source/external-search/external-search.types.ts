@@ -51,6 +51,8 @@ export interface ExternalConnection {
   authType: 'api_key' | 'basic' | 'bearer' | 'none';
   /** Connector-specific settings from the data source config */
   providerSettings: Record<string, unknown>;
+  /** The source's address policy (see address-policy.ts) */
+  addressPolicy?: 'public-only';
 }
 
 export interface ExternalFacetRequest {

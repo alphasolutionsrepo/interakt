@@ -26,7 +26,7 @@ describe('which area a permission belongs to', () => {
   });
 
   it('leaves core permissions without an area', () => {
-    for (const p of ['data-sources:view', 'ai-providers:manage', 'settings:view', 'users:manage', 'secrets:manage', 'setup:run', 'jobs:run'] as const) {
+    for (const p of ['data-sources:view', 'ai-providers:manage', 'settings:view', 'users:manage', 'secrets:manage', 'secrets:use', 'setup:run', 'jobs:run'] as const) {
       expect(permissionAreas(p)).toEqual([]);
     }
   });
@@ -56,6 +56,7 @@ describe('which area a permission belongs to', () => {
       'settings:manage': [],
       'jobs:run': [],
       'secrets:manage': [],
+      'secrets:use': [],
       'users:manage': [],
       'setup:run': [],
     };

@@ -11,6 +11,10 @@ import {
   updateHealthSchema,
 } from './data-source.validation';
 
+import { applyAddressPolicy } from './address-policy';
+
+import { AccessDeniedError } from '@/features/access/access-policy';
+import { checkAccess, SIGNED_IN } from '@/features/access/route-guard';
 import { assertMayWriteSecretConfig } from '@/features/access/secret-references';
 import { apiResponse } from '@/shared/api/response';
 import { createLogger } from '@/shared/logger/logger';
@@ -18,6 +22,17 @@ import { getCurrentUserId } from '@/shared/utils/auth-utils';
 
 
 const logger = createLogger('data-source-handlers');
+
+/** The server sets the address policy of an external index when it is saved, by who saves it (address-policy.ts) */
+async function serverAddressPolicyOf(config: Record<string, unknown>, stored?: unknown): Promise<Record<string, unknown>> {
+  const { access, response } = await checkAccess(SIGNED_IN);
+  if (response) throw new AccessDeniedError('Sign in to change data sources.');
+  return applyAddressPolicy(config, access, stored);
+}
+
+async function withServerAddressPolicy<D extends { type: string; config: unknown }>(data: D): Promise<D> {
+  return data.type === 'search_index_external' ? { ...data, config: await serverAddressPolicyOf(data.config as Record<string, unknown>) } : data;
+}
 
 // ============================================================================
 // LIST
@@ -62,8 +77,8 @@ export async function handleCreateDataSource(request: NextRequest) {
       return apiResponse.validationError(validation.error);
     }
 
-    await assertMayWriteSecretConfig(validation.data);
-    const dataSource = await service.createDataSource(validation.data, userId);
+    await assertMayWriteSecretConfig('data-source', validation.data);
+    const dataSource = await service.createDataSource(await withServerAddressPolicy(validation.data), userId);
     logger.info('Created data source', { dataSourceId: dataSource.id, slug: dataSource.slug, userId });
     return apiResponse.success(dataSource, 201);
   } catch (error) {
@@ -120,7 +135,7 @@ export async function handleUpdateDataSource(
     }
 
     // The stored config too: changing only the host of a source that sends a secret redirects it
-    await assertMayWriteSecretConfig(await service.getDataSourceById(id), validation.data);
+    await assertMayWriteSecretConfig('data-source', await service.getDataSourceById(id), validation.data);
 
     // The update schema accepts any object as config; hold it to the type's own schema
     // so an edit can't store a config the executors can't read.
@@ -133,6 +148,7 @@ export async function handleUpdateDataSource(
         const parsed = configSchema.safeParse(input.config);
         if (!parsed.success) return apiResponse.validationError(parsed.error);
         input = { ...input, config: parsed.data as Record<string, unknown> };
+        if (existing.type === 'search_index_external') input = { ...input, config: await serverAddressPolicyOf(input.config, existing.config) };
       }
     }
 

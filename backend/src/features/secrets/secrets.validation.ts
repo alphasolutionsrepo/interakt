@@ -17,6 +17,7 @@ export const createSecretSchema = z.object({
   value: z.string()
     .min(1, 'Value is required'),
   description: z.string().max(500).nullish().transform(v => v ?? undefined),
+  usableForDemos: z.boolean().optional(),
 });
 
 export type CreateSecretDTO = z.infer<typeof createSecretSchema>;
@@ -24,8 +25,9 @@ export type CreateSecretDTO = z.infer<typeof createSecretSchema>;
 export const updateSecretSchema = z.object({
   value: z.string().min(1, 'Value is required').optional(),
   description: z.string().max(500).nullish().transform(v => v ?? undefined),
+  usableForDemos: z.boolean().optional(),
 }).refine(
-  (data) => data.value !== undefined || data.description !== undefined,
+  (data) => data.value !== undefined || data.description !== undefined || data.usableForDemos !== undefined,
   { message: 'At least one field must be provided' }
 );
 

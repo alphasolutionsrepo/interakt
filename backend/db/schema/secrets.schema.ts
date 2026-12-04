@@ -12,6 +12,7 @@
  */
 
 import {
+  boolean,
   pgTable,
   uuid,
   varchar,
@@ -35,6 +36,9 @@ export const secrets = pgTable('secrets', {
 
   /** Human-readable note about what this secret is for */
   description: text('description'),
+
+  /** Off by default. When on, a role holding secrets:use may attach this key to a data source by name (never sees the value). */
+  usableForDemos: boolean('usable_for_demos').notNull().default(false),
 
   // ═══════════════════════════════════════════════════════════════════════════
   // AUDIT
