@@ -24,6 +24,9 @@ import { publicBaseUrl } from './oauth-config';
 import { requireAll, requireArea, requireChangeable, requireExperience, requireIndex } from './tool-guards';
 import { readTool, setupTool, ToolRefusal, type ReadTool, type SetupTool } from './tool-types';
 
+import { AccessDeniedError } from '@/features/access/access-policy';
+import { assertMayUseSecretsAs } from '@/features/access/secret-references';
+import type { UserAccess } from '@/features/access/user-access';
 import { getProviderById, getResolvedDefaults } from '@/features/ai-providers/ai-providers.service';
 import { withAnalyticsSource } from '@/features/analytics/analytics-source-context';
 import { createSummaryStream } from '@/features/chat/summary-stream';
@@ -99,8 +102,13 @@ function slugFrom(name: string): string {
 
 type Sources = { indexes: Array<{ id: string; name: string }>; externals: Array<{ id: string; name: string }>; candidates: DisplayCandidate[]; fieldsOf: Array<{ name: string; fields: Set<string> }> };
 
-/** The sources named, each checked to exist, with the fields a result can show */
-async function readSources(indexIds: string[], externalIds: string[]): Promise<Sources> {
+/**
+ * The sources named, each checked to exist, with the fields a result can show. An external index
+ * that searches with a stored key is used only by a person who may use that key, by the same rule
+ * as the Data sources pages (assertMayUseSecretsAs): a role that manages secrets, or one that uses
+ * keys an Admin marked for demos.
+ */
+async function readSources(access: UserAccess, indexIds: string[], externalIds: string[]): Promise<Sources> {
   const sources: Sources = { indexes: [], externals: [], candidates: [], fieldsOf: [] };
   for (const id of new Set(indexIds)) {
     const index = await requireIndex(id);
@@ -114,6 +122,12 @@ async function readSources(indexIds: string[], externalIds: string[]): Promise<S
     const source = await getDataSourceById(id).catch(() => null);
     if (!source || source.type !== 'search_index_external') {
       throw new ToolRefusal(`"${id}" is not an external index. Use connect_external_index to connect one, or the overview tool to see the data sources you can use.`);
+    }
+    try {
+      await assertMayUseSecretsAs(access, 'data-source', source);
+    } catch (error) {
+      if (error instanceof AccessDeniedError) throw new ToolRefusal(`"${source.name}" searches with a stored key your role may not use. ${error.message}`);
+      throw error;
     }
     sources.externals.push({ id, name: source.name });
     const shown = (source.schema?.fields ?? []).filter((f) => f.isRetrievable !== false).map((f) => ({ name: f.name, role: f.role }));
@@ -157,7 +171,7 @@ const createSearchExperienceTool = setupTool({
       if (problem) throw new ToolRefusal(problem);
     }
 
-    const sources = await readSources(input.indexIds, input.externalSourceIds);
+    const sources = await readSources(access, input.indexIds, input.externalSourceIds);
     checkChosen(input.display ?? {}, sources.candidates);
     const { picks, notes } = suggestDisplay(sources.candidates, input.display);
     // An experience shows one field per role for every source, so a source without the picked field shows nothing there: say which
