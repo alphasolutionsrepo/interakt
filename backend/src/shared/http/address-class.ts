@@ -16,15 +16,15 @@ const LINK_LOCAL = new BlockList();
 LINK_LOCAL.addSubnet('169.254.0.0', 16, 'ipv4');
 LINK_LOCAL.addSubnet('fe80::', 10, 'ipv6');
 LINK_LOCAL.addAddress('fd00:ec2::254', 'ipv6');
-// Addresses cloud services keep for themselves (Azure's wire server, Alibaba, Oracle), and ones that are no host at all
+// Addresses cloud services keep for themselves (Azure's wire server, Alibaba, Oracle), and the broadcast address (no host at all)
 LINK_LOCAL.addAddress('168.63.129.16', 'ipv4');
 LINK_LOCAL.addAddress('100.100.100.200', 'ipv4');
 LINK_LOCAL.addAddress('192.0.0.192', 'ipv4');
-LINK_LOCAL.addSubnet('0.0.0.0', 8, 'ipv4');
 LINK_LOCAL.addAddress('255.255.255.255', 'ipv4');
 
 const PRIVATE = new BlockList();
-for (const [net, bits] of [['127.0.0.0', 8], ['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['100.64.0.0', 10], ['192.0.0.0', 24], ['198.18.0.0', 15]] as const) PRIVATE.addSubnet(net, bits, 'ipv4');
+// 0.0.0.0/8 too: connecting to it reaches this machine, like 127.0.0.1 (a local AI provider is often set up as http://0.0.0.0:11434)
+for (const [net, bits] of [['0.0.0.0', 8], ['127.0.0.0', 8], ['10.0.0.0', 8], ['172.16.0.0', 12], ['192.168.0.0', 16], ['100.64.0.0', 10], ['192.0.0.0', 24], ['198.18.0.0', 15]] as const) PRIVATE.addSubnet(net, bits, 'ipv4');
 PRIVATE.addAddress('::1', 'ipv6');
 PRIVATE.addAddress('::', 'ipv6');
 PRIVATE.addSubnet('fc00::', 7, 'ipv6');

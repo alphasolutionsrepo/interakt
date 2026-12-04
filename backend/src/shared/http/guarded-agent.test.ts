@@ -50,6 +50,11 @@ describe('where a request connects', () => {
     expect(dns.calls).toEqual(['shop.example.test']);
   });
 
+  it('reaches 0.0.0.0 (this machine) by default, as a local AI provider is often set up, and refuses it under public-only', async () => {
+    expect(await get(`http://0.0.0.0:${port}/`)).toBe('ok');
+    await expect(get(`http://0.0.0.0:${port}/`, 'public-only')).rejects.toThrow(/private network/);
+  });
+
   it('refuses a name that was public when first looked at (the save-time check) and is private when connected to', async () => {
     // Looked at first (what saving checks): a public address
     dns.saved['rebind.example.test'] = ['93.184.216.34'];
