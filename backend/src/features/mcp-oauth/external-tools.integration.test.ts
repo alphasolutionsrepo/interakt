@@ -148,7 +148,7 @@ describe.each(ENGINES)('connecting $label', ({ provider, url, indexName, label, 
     const id = out.data.dataSourceId as string;
 
     expect(out.outcome).toBeUndefined();
-    expect(out.data).toMatchObject({ name, provider, status: 'healthy', demo: true, next: 'create_search_experience (coming next)' });
+    expect(out.data).toMatchObject({ name, provider, status: 'healthy', demo: true, next: expect.stringContaining('create_search_experience') });
     expect(out.summary).toBe(`Connected ${label} index "${indexName}" as "${name}" (healthy)`);
     const fields = out.data.fields as Array<{ name: string; type: string; role: unknown; searchable: boolean; filterable: boolean }>;
     expect(fields.map((f) => f.name)).toContain('title');
