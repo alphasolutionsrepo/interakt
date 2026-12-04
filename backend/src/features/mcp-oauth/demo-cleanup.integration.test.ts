@@ -19,6 +19,9 @@ import type { ToolContext } from './tool-types';
 import { aiAppActivity } from '@/db/schema/ai-app-activity.schema';
 import { dataSources } from '@/db/schema/data-sources.schema';
 import { demoItems } from '@/db/schema/demo-items.schema';
+import { domainKnowledge } from '@/db/schema/domain-knowledge.schema';
+import { indexingBatches } from '@/db/schema/indexing-batches.schema';
+import { ingestionKeyIndexes, ingestionKeys } from '@/db/schema/ingestion-keys.schema';
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { searchExperienceExternalSources, searchExperienceIndexes, searchExperiences } from '@/db/schema/search-experience.schema';
 import { searchIndex } from '@/db/schema/search-index.schema';
@@ -33,7 +36,10 @@ import type { LogLine } from '@/shared/test/log-recorder';
 import { memoryEngines } from '@/shared/test/memory-search-engine';
 
 let testDb: AppTestDb;
-vi.mock('@/db/index', () => ({ get db() { return testDb.db; }, get analyticsDB() { return undefined; } }));
+// The analytics database: none by default; a test sets the searches it holds, or makes reading it fail
+const analytics = vi.hoisted(() => ({ on: false, liveSearches: 0, fails: false }));
+const analyticsDb = { select: () => ({ from: () => ({ where: () => ({ limit: async () => { if (analytics.fails) throw new Error('analytics is down'); return Array.from({ length: analytics.liveSearches }, (_, i) => ({ id: String(i) })); } }) }) }) };
+vi.mock('@/db/index', () => ({ get db() { return testDb.db; }, get analyticsDB() { return analytics.on ? analyticsDb : undefined; } }));
 // The engine behind an index is in memory: the real search provider would reach for a server on this machine
 vi.mock('@/features/search/providers', async (original) => {
   const { providersWithMemoryEngine } = await import('@/shared/test/memory-search-engine');
@@ -139,6 +145,7 @@ beforeEach(async () => {
   failing.dataSource = false;
   racing.on = false;
   racing.looks = 0;
+  Object.assign(analytics, { on: false, liveSearches: 0, fails: false });
   stubEngine();
   clearFeatureSwitchCache();
   await setFeatureSwitches({ 'managed-indexes': true, search: true, playground: true, 'ai-apps': true });
@@ -242,6 +249,124 @@ describe('the second call removes', () => {
     expect(answer.text).toMatch(/Nothing was removed/);
     expect(changed).not.toBe(before);
     expect(await stored()).toBe(changed);
+  });
+});
+
+describe('someone else\'s work in a demo index', () => {
+  const keptIndex = async (d: Demo) => {
+    const preview = await clean({ demo: d.demo });
+    const kept = preview.data.willKeep.find((k: { kind: string }) => k.kind === 'search index');
+    const done = await clean({ demo: d.demo, confirm: preview.data.confirm });
+    expect(done.isError).toBe(false);
+    // The index, its documents and its tag are all still there
+    expect(await testDb.db.select().from(searchIndex).where(eq(searchIndex.id, d.indexId))).toHaveLength(1);
+    expect(memoryEngines.of('elasticsearch').indexes.get(d.indexName)?.docs.size).toBeGreaterThan(0);
+    expect((await tagsOf(d.demo)).map((t) => t.kind)).toContain('search-index');
+    return kept?.reason as string | undefined;
+  };
+
+  it('keeps an index another person loaded documents into, though the index row still names the demo\'s person as its last editor', async () => {
+    const d = await makeDemo();
+    await build('load_documents', { indexId: d.indexId, documents: [{ title: 'Pilot data', url: 'https://shop.example.test/pilot' }] }, { ...admin, userId: OTHER });
+    expect((await testDb.db.select().from(searchIndex).where(eq(searchIndex.id, d.indexId)))[0]!.updatedBy).not.toBe(OTHER);
+    expect(await keptIndex(d)).toBe('Documents were loaded into it by someone else or with an ingestion key since this demo made it. Remove it in Interakt if it should go.');
+  });
+
+  it('keeps an index documents were loaded into with an ingestion key', async () => {
+    const d = await makeDemo();
+    await testDb.db.insert(indexingBatches).values({ searchIndexId: d.indexId, status: 'completed', totalDocuments: 5 });
+    expect(await keptIndex(d)).toMatch(/^Documents were loaded into it by someone else or with an ingestion key/);
+  });
+
+  it('keeps an index an ingestion key can write to, and removes it once the key is revoked', async () => {
+    const d = await makeDemo();
+    const [key] = await testDb.db.insert(ingestionKeys).values({ name: 'Nightly feed', keyPrefix: `ik_${++n}`, keyHash: 'h'.repeat(64), createdBy: OTHER }).returning();
+    await testDb.db.insert(ingestionKeyIndexes).values({ ingestionKeyId: key!.id, searchIndexId: d.indexId });
+    expect(await keptIndex(d)).toBe('An ingestion key can load documents into it, so something else may depend on it. Remove it in Interakt if it should go.');
+
+    await testDb.db.update(ingestionKeys).set({ revokedAt: new Date() }).where(eq(ingestionKeys.id, key!.id));
+    const preview = await clean({ demo: d.demo });
+    expect(preview.data.willRemove).toEqual([{ kind: 'search index', name: expect.any(String) }]);
+  });
+
+  it('keeps an index whose domain knowledge someone else added or changed, not one whose entries are all the demo person\'s', async () => {
+    const mine = await makeDemo();
+    await testDb.db.insert(domainKnowledge).values({ searchIndexId: mine.indexId, question: 'Returns?', answer: '30 days', createdBy: USER });
+    expect((await clean({ demo: mine.demo })).data.willRemove.map((i: { kind: string }) => i.kind)).toContain('search index');
+
+    const added = await makeDemo();
+    await testDb.db.insert(domainKnowledge).values({ searchIndexId: added.indexId, question: 'Returns?', answer: '30 days', createdBy: OTHER });
+    expect(await keptIndex(added)).toBe('Someone else added or changed its domain knowledge since this demo made it. Remove it in Interakt if it should go.');
+
+    const changed = await makeDemo();
+    await testDb.db.insert(domainKnowledge).values({ searchIndexId: changed.indexId, question: 'Returns?', answer: '30 days', createdBy: USER, updatedBy: OTHER });
+    expect(await keptIndex(changed)).toMatch(/^Someone else added or changed its domain knowledge/);
+  });
+
+  it('counts the demo person\'s own loads as the demo\'s, also when an Admin cleans up for them', async () => {
+    const [row] = await testDb.db.insert(searchIndex).values({ name: `theirs-${++n}`, displayName: 'Theirs', searchType: 'lexical' }).returning();
+    await testDb.db.insert(demoItems).values({ kind: 'search-index', itemId: row!.id, demoName: 'Their pitch', userId: OTHER, clientId: 'app-9', grantId: 'g9', appName: 'Other app' });
+    await testDb.db.insert(indexingBatches).values({ searchIndexId: row!.id, status: 'completed', totalDocuments: 1, createdBy: OTHER });
+    expect((await clean({ demo: 'Their pitch', owner: 'other@x.test' })).data.willRemove).toEqual([{ kind: 'search index', name: 'Theirs' }]);
+    // The Admin's own load into it is someone else's work in that person's demo
+    await testDb.db.insert(indexingBatches).values({ searchIndexId: row!.id, status: 'completed', totalDocuments: 1, createdBy: USER });
+    expect((await clean({ demo: 'Their pitch', owner: 'other@x.test' })).data.willKeep).toHaveLength(1);
+  });
+});
+
+describe('a search experience that is in use', () => {
+  const OF_DEMO = 'Still used by 1 search experience of this demo that is kept (see its reason). This can go once that is removed.';
+
+  it('keeps one whose AI-app link is on, with the data source and index it searches, and removes all three once the link is off', async () => {
+    const d = await makeDemo();
+    await build('share_experience', { experienceId: d.experienceId, aiAppLink: true });
+    const before = await stored();
+    const preview = await clean({ demo: d.demo });
+    expect(preview.data.willKeep).toEqual([
+      { kind: 'search experience', name: expect.any(String), reason: 'Its AI-app link is on, so AI apps may be searching it. Turn the link off (share_experience with aiAppLink false) and clean up again, or remove it in Interakt.' },
+      { kind: 'data source', name: expect.any(String), reason: OF_DEMO },
+      { kind: 'search index', name: expect.any(String), reason: OF_DEMO },
+    ]);
+    expect(preview.data).not.toHaveProperty('confirm');
+    expect(await stored()).toBe(before);
+
+    await build('share_experience', { experienceId: d.experienceId, aiAppLink: false });
+    const again = await clean({ demo: d.demo });
+    expect(again.data.willRemove).toHaveLength(3);
+    await clean({ demo: d.demo, confirm: again.data.confirm });
+    expect(await testDb.db.select().from(searchExperiences).where(eq(searchExperiences.id, d.experienceId))).toEqual([]);
+  });
+
+  it('keeps one whose link was turned on after the list was shown: the confirmation no longer matches and nothing is removed', async () => {
+    const d = await makeDemo();
+    const preview = await clean({ demo: d.demo });
+    await build('share_experience', { experienceId: d.experienceId, aiAppLink: true });
+    const before = await stored();
+    const done = await clean({ demo: d.demo, confirm: preview.data.confirm });
+    expect(done.isError).toBe(true);
+    expect(await stored()).toBe(before);
+  });
+
+  it('keeps one that has allowed origins', async () => {
+    const d = await makeDemo();
+    await testDb.db.update(searchExperiences).set({ allowedOrigins: ['https://shop.example.test'] }).where(eq(searchExperiences.id, d.experienceId));
+    const kept = (await clean({ demo: d.demo })).data.willKeep[0];
+    expect(kept).toEqual({ kind: 'search experience', name: expect.any(String), reason: 'It is set up for a website (it has allowed origins), so it may be on a live page. Remove it in Interakt if it should go.' });
+  });
+
+  it('keeps one that has had real searches, removes one that has had none, and keeps one when that cannot be checked', async () => {
+    const d = await makeDemo();
+    analytics.on = true;
+    analytics.liveSearches = 1;
+    expect((await clean({ demo: d.demo })).data.willKeep[0].reason).toBe('It has had real searches (not tests), so it may be on a live page. Remove it in Interakt if it should go.');
+
+    analytics.fails = true;
+    expect((await clean({ demo: d.demo })).data.willKeep[0].reason).toBe('Whether it has had real searches could not be checked just now, so it is kept. Try again shortly.');
+    expect(logs.some((l) => l.message === 'Checking a demo search experience for real searches failed')).toBe(true);
+
+    analytics.fails = false;
+    analytics.liveSearches = 0;
+    expect((await clean({ demo: d.demo })).data.willRemove).toHaveLength(3);
   });
 });
 
@@ -363,12 +488,64 @@ describe('whose demo', () => {
     expect(await testDb.db.select().from(searchIndex).where(eq(searchIndex.id, mine.indexId))).toHaveLength(1);
   });
 
+  it('uses the confirmation up on every refused try: a role that may not, an owner named by someone who is not an Admin, a demo that is not there', async () => {
+    const d = await makeDemo();
+    const live = async () => (await testDb.db.select().from(oauthRecords)).filter((r) => r.kind === 'DemoCleanup').length;
+    const refusals: Array<[Record<string, unknown>, UserAccess]> = [
+      [{ demo: d.demo }, role(['search-experiences:view'])],
+      [{ demo: d.demo, owner: 'other@x.test' }, editor],
+      [{ demo: 'No such demo' }, admin],
+    ];
+    for (const [args, who] of refusals) {
+      const preview = await clean({ demo: d.demo });
+      expect(await live()).toBe(1);
+      expect((await clean({ ...args, confirm: preview.data.confirm }, who)).isError).toBe(true);
+      expect(await live()).toBe(0);
+      // The same confirmation, now asked properly, no longer works
+      const after = await clean({ demo: d.demo, confirm: preview.data.confirm });
+      expect(after.isError).toBe(true);
+      expect(after.text).toMatch(/no longer valid for this list/);
+    }
+    expect(await testDb.db.select().from(searchIndex).where(eq(searchIndex.id, d.indexId))).toHaveLength(1);
+  });
+
+  it('names whose demo it was in Activity when an Admin cleans up someone else\'s, and no one for their own', async () => {
+    await theirIndex('Their launch', `their-index-${++n}`);
+    const preview = await clean({ demo: 'Their launch', owner: 'other@x.test' });
+    await clean({ demo: 'Their launch', owner: 'other@x.test', confirm: preview.data.confirm });
+    expect((await records()).map((r) => r.summary)).toContain('Cleaned up a demo of other@x.test: removed 1 (1 search index), kept 0');
+
+    const mine = await makeDemo();
+    const own = await clean({ demo: mine.demo });
+    await clean({ demo: mine.demo, confirm: own.data.confirm });
+    expect((await records()).map((r) => r.summary)).toContain('Cleaned up a demo: removed 3 (1 search experience, 1 data source, 1 search index), kept 0');
+  });
+
+  it('asks for the exact email when two people\'s emails differ only in capital letters, and takes an exact one', async () => {
+    const TWIN = '00000000-0000-4000-8000-0000000000d3';
+    await testDb.db.insert(user).values({ id: TWIN, email: 'Other@x.test', roleId: ADMIN_ROLE_ID, isActive: true });
+    try {
+      const theirs = await theirIndex('Twin demo', `their-index-${++n}`);
+      const unclear = await clean({ demo: 'Twin demo', owner: 'OTHER@x.test' });
+      expect(unclear.isError).toBe(true);
+      expect(unclear.text).toBe('More than one person has that email with different capital letters. Give the email exactly as it is shown on the Users page. Nothing was changed.');
+      expect((await clean({ demo: 'Twin demo', owner: 'other@x.test' })).data.willRemove).toEqual([{ kind: 'search index', name: expect.any(String) }]);
+      // The twin has no demo of that name
+      expect((await clean({ demo: 'Twin demo', owner: 'Other@x.test' })).text).toMatch(/No demo called "Twin demo" was found for that person/);
+      expect(await testDb.db.select().from(searchIndex).where(eq(searchIndex.id, theirs))).toHaveLength(1);
+    } finally {
+      await testDb.db.delete(user).where(eq(user.id, TWIN));
+    }
+  });
+
   it('tells an Admin with no demo of that name whose demos have it, and a role that is not an Admin only its own', async () => {
     await makeDemo('Mine one');
     await theirIndex('Theirs only', 'their-index-2');
     const admins = await clean({ demo: 'Theirs only' });
     expect(admins.isError).toBe(true);
-    expect(admins.text).toContain('belong to: other@x.test. Call again with owner set to one of them.');
+    // How many people, never who: the answer goes to the AI app
+    expect(admins.text).toBe('None of your demos is called "Theirs only". 1 other person has a demo with that name. Call again with owner set to that person\'s email. Nothing was changed.');
+    expect(admins.text).not.toContain('other@x.test');
     const none = await clean({ demo: 'Theirs only' }, editor);
     expect(none.isError).toBe(true);
     expect(none.text).toContain('Your demos: ');
