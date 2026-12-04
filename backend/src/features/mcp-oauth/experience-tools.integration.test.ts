@@ -203,7 +203,7 @@ describe('create_search_experience', () => {
     const out = await call('create_search_experience', { name: nextName(), indexIds: [indexId], display: { title: 'description' } });
     expect(out.data.display).toMatchObject({ title: 'description' });
     const before = (await experienceRows()).length;
-    await expect(call('create_search_experience', { name: nextName(), indexIds: [indexId], display: { link: 'nope' } })).rejects.toThrow(/display\.link "nope" is not a field these sources can show. The fields are: .*title.*Nothing was created\./);
+    await expect(call('create_search_experience', { name: nextName(), indexIds: [indexId], display: { link: 'nope' } })).rejects.toThrow(/display\.link "nope" is not a field these sources can show. The fields are: [^.]*title[^.]*\.$/);
     expect((await experienceRows()).length).toBe(before);
   });
 
