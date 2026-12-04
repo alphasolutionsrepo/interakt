@@ -47,7 +47,7 @@ const ASK_DEMO_NAME: Step = {
 
 const CLEAN_UP: Step = {
   tool: 'clean_up_demo',
-  do: 'When the demo is no longer needed, call it with the demo name: it lists what it would remove and what it keeps, and removes nothing until the person agrees and it is called again with the code it gave.',
+  do: 'When the demo is no longer needed, call it with the demo name: it lists what it would remove and what it keeps, and removes nothing until the person confirms and it is called again with the confirm value it gave (the person only says yes).',
 };
 
 export const RECIPES: Recipe[] = [
