@@ -441,6 +441,9 @@ describe('change_field', () => {
     const both = await call('change_field', { indexId: id, field: 'extra2', path: 'metadata.extra2', type: 'text' });
     expect(both.data.reindex).toMatchObject({ ran: true });
     expect(both.data.note).not.toContain('due for a rebuild');
+    // The same path sent again with a type change: only the type changed, so nothing is said about the path
+    const samePath = await call('change_field', { indexId: id, field: 'extra2', path: 'metadata.extra2', type: 'keyword' });
+    expect(samePath.data.note ?? '').not.toContain('The path was changed');
   });
 
   it('says the rebuild is due, with the change kept, when another rebuild is running', async () => {

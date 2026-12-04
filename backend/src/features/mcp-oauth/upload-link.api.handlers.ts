@@ -114,8 +114,10 @@ export async function handleUploadViaLink(request: NextRequest, token: string) {
     }
     const fileName = request.nextUrl.searchParams.get('name')?.slice(0, 255) || undefined;
     const valid = indexDocumentsRequestSchema.safeParse({ documents: documentsOf(parsed), sourceFileName: fileName });
-    if (!valid.success) {
-      return apiResponse.badRequest(`The file must hold a list of 1 to ${elasticsearchConfig.indexing.maxDocumentsPerUpload.toLocaleString('en-US')} documents (objects).`);
+    // The configured limit (the one the page shows and the indexer holds to), checked here while the link is still usable
+    const maxDocuments = elasticsearchConfig.indexing.maxDocumentsPerUpload;
+    if (!valid.success || valid.data.documents.length > maxDocuments) {
+      return apiResponse.badRequest(`The file must hold a list of 1 to ${maxDocuments.toLocaleString('en-US')} documents (objects).`);
     }
 
     // A link that no longer works is answered before it is used; an id the engine cannot hold is refused here too, while the link is still usable (the same check as load_documents)
