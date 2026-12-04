@@ -28,7 +28,7 @@ If you already have Postgres + a search backend (or point at managed Azure ones)
 
 ## Production
 
-The production image is built from `docker/Dockerfile` (e.g. `az acr build --file docker/Dockerfile <context=backend>`), pushed to a shared registry, and deployed per-customer on Azure Container Apps. Infrastructure-as-code lives in the separate **interakt-azure-deploy** repo; production uses managed Postgres + Azure AI Search (or Elasticsearch), not this compose stack.
+The production image is built from `docker/Dockerfile` (e.g. `az acr build --file docker/Dockerfile <context=backend>`), pushed to a shared registry, and deployed per-customer on Azure Container Apps. Infrastructure-as-code lives in a separate deployment repo; production uses managed Postgres + Azure AI Search (or Elasticsearch), not this compose stack.
 
 The image runs `next start` with Node as the container's main process and `NEXT_MANUAL_SIG_HANDLE=true`, so a stop signal (`docker stop`, a deploy) reaches the app: it saves queued analytics and stops the job queue before exiting, within 25 seconds. Keep the image's default command for the app container; database migrations run as an init container via `node scripts/db-migrate.js apply` (+ analytics) before the app starts.
 

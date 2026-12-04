@@ -21,7 +21,7 @@ entry below from "Pending" to "Applied".
 feature grid, quick start). The repository metadata that frames it on GitHub was
 still empty: no description, no topics, and the auto-generated social preview
 card. These three settings are UI/API-only and are not versioned in code, so
-they are recorded here. Requested by hja@alpha-solutions.us.
+they are recorded here. Requested by @hjaAlpha.
 
 | # | Setting | Before | After | Reason | Status |
 |---|---------|--------|-------|--------|--------|
@@ -54,8 +54,8 @@ Expected: the description above, homepage `https://interakt.app`, 18 topics,
 **Context:** The project went open source and migrated to a single trunk
 (`main`); `develop`/`dev` were retired. The protection ruleset and merge
 settings still referenced the old multi-branch model. These edits realign them.
-Requested by hja@alpha-solutions.us. A full "before" snapshot of the ruleset is
-archived at `interakt-materials/reference/ruleset-before-2026-06-14.json`.
+Requested by @hjaAlpha. The maintainers keep a full "before" snapshot of the
+ruleset.
 
 **Verified applied 2026-08-05** by running the "Verify after applying" commands
 below — all values match expected (ruleset renamed "Protect main", `main`-only
