@@ -78,18 +78,20 @@ vi.mock('@/features/ai-providers/ai-providers.repository', () => ({
   getModelByProviderAndKey: async () => ({ id: 1, isAvailable: true, dimensions: null }),
 }));
 vi.mock('@/features/ai-service', () => ({ generateEmbeddings: vi.fn() }));
-vi.mock('@/features/search-index/search-index.service', () => ({
+vi.mock('@/features/search-index/search-index.service', async (importOriginal) => ({
   getSearchIndexByName: async () => INDEX,
   createSearchIndex: vi.fn(),
   deleteSearchIndex: vi.fn(),
+  // The seeder loads through the shared upload, which records the index's last job and settles a fresh index
+  trackFreshIndex: async () => async () => {},
+  recordLastJob: vi.fn(),
+  jobError: (await importOriginal<typeof import('@/features/search-index/search-index.service')>()).jobError,
 }));
 // The products' title, the one field the indexer writes
 const fields = vi.hoisted(() => [] as unknown[]);
 vi.mock('@/features/search-index/search-index-fields.service', () => ({
   getFieldsBySearchIndexId: async () => fields,
-  createFieldsFromMappingEntries: async () => ({ created: [], errors: [] }),
-  updateFieldMappingConfig: vi.fn(),
-  updateField: vi.fn(),
+  applyFieldEntries: async () => ({ updated: 0, created: [], errors: [] }),
 }));
 vi.mock('@/features/search-index/search-index-fields.repository', () => ({ getVectorSourceFields: async () => [] }));
 // The steps after the products: the data source, its tools and the experiences

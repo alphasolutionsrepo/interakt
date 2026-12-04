@@ -28,7 +28,7 @@ const writer = vi.hoisted(() => ({
     IndexNotProvisionedError: class IndexNotProvisionedError extends Error {},
 }));
 vi.mock('./document-writer.service', () => writer);
-vi.mock('@/features/search-index/search-index.service', () => ({ recordLastJob: vi.fn(), jobError: vi.fn() }));
+vi.mock('@/features/search-index/search-index.service', () => ({ recordLastJob: vi.fn(), jobError: vi.fn(), trackFreshIndex: async () => async () => {} }));
 
 import { handleDeleteDocumentsByFilter, handleGetDocument } from './document-indexing.api.handlers';
 

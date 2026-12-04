@@ -73,6 +73,10 @@ const RULES: readonly Rule[] = [
   { pattern: under('ai-app-connections'), area: 'core' },
   { pattern: under('ai-app-activity'), area: 'core' }, // the change record of apps that are gone: it only reads
 
+  // The one-time upload link an AI app gives a person: it loads a file into an index. Its handler also
+  // answers "does not work" while AI apps: admin access is off (the permission's areas are Managed indexes only)
+  { pattern: under('ai-app-uploads'), area: 'managed-indexes' },
+
   // ── Search and AI summaries ──────────────────────────────────────────────────
   { pattern: re('search-experiences/generate-instructions'), area: 'ai-summaries' },
   { pattern: under('search-experiences'), area: 'search' },

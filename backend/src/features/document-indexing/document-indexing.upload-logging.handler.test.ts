@@ -53,6 +53,7 @@ vi.mock('@/features/ai-service', () => ({
 const recorded = vi.hoisted(() => [] as Array<Record<string, unknown>>);
 vi.mock('@/features/search-index/search-index.service', async () => ({
     recordLastJob: async (_id: string, job: Record<string, unknown>) => { recorded.push(job); },
+    trackFreshIndex: async () => async () => {},
     jobError: (await vi.importActual<typeof import('@/features/search-index/search-index.service')>('@/features/search-index/search-index.service')).jobError,
 }));
 

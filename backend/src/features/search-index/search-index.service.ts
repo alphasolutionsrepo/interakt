@@ -1306,6 +1306,35 @@ export async function recordLastJob(searchIndexId: string, job: IndexLastJob, in
 }
 
 /**
+ * For an upload that may make the search engine's index: call before it, and the function given
+ * back after it. The engine index is built from the fields as they are when the first documents
+ * arrive, so one that did not exist before and does now is up to date, and no reindex is due (the
+ * fields made after create_index or the wizard marked one due, and only a reindex cleared it). An
+ * index that already existed, or a field changed meanwhile, keeps its flag. Never throws: failing
+ * to clear the flag must not fail an upload.
+ */
+export async function trackFreshIndex(searchIndexId: string): Promise<() => Promise<void>> {
+    try {
+        const record = await repository.getSearchIndexById(searchIndexId);
+        if (!record || !record.requiresReindex) return async () => {};
+        const provider = getSearchEngineProvider(record.searchProvider as SearchProviderType);
+        if (await provider.indexExists(record.name)) return async () => {};
+        return async () => {
+            try {
+                if (!(await provider.indexExists(record.name))) return;
+                // The caches are cleared when the upload records its outcome, right after
+                await repository.markMappingSyncedAtVersion(searchIndexId, record.mappingVersion);
+            } catch (error) {
+                logger.warn('Could not clear the reindex flag of a new index', { searchIndexId, error: (error as Error).message });
+            }
+        };
+    } catch (error) {
+        logger.warn('Could not check whether an index is new', { searchIndexId, error: (error as Error).message });
+        return async () => {};
+    }
+}
+
+/**
  * How long a reindex marked running holds the index against another one. A reindex runs
  * within its request, and a large one (reading every document, embedding them again,
  * writing them back) takes minutes, not half an hour. One still marked running after

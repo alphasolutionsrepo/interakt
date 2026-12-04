@@ -47,6 +47,7 @@ const RULES: ReadonlyArray<readonly [RegExp, PageAreaRule | null]> = [
   [under('/mcp-connections'), { all: ['chat'] }],
   [under('/prompt-templates'), { all: ['chat'] }],
   [under('/search-indexes'), { all: ['managed-indexes'] }],
+  [under('/account/ai-apps/upload'), { all: ['ai-apps-admin', 'managed-indexes'] }],
   [new RegExp(`^/analytics/settings(/${ID})*$`), null],
   ...ANALYTICS_SECTION_RULES,
   [under('/analytics'), { all: ['analytics'] }],

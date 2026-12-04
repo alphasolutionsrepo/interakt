@@ -15,7 +15,7 @@
 import 'server-only';
 import { eq } from 'drizzle-orm';
 
-import type { DemoProviderOption, LoadedDemoManifest, MappingFieldEntry } from './demo-manifest';
+import type { DemoProviderOption, LoadedDemoManifest } from './demo-manifest';
 import type { SeedProgressEvent } from './demo-steps';
 
 import { db } from '@/db/index';
@@ -31,8 +31,7 @@ import {
   performHealthCheck,
   deleteDataSource,
 } from '@/features/data-source/data-source.service';
-import { indexDocuments } from '@/features/document-indexing/document-indexer.service';
-import { uploadOutcome } from '@/features/document-indexing/upload-outcome';
+import { uploadDocuments } from '@/features/document-indexing/upload-documents';
 import { getSearchEngineProvider } from '@/features/search/providers';
 import { capabilitiesOf } from '@/features/search/providers/capabilities-by-provider';
 import {
@@ -42,10 +41,7 @@ import {
   NotFoundError as SearchExperienceNotFound,
 } from '@/features/search-experience/search-experience.service';
 import {
-  getFieldsBySearchIndexId,
-  createFieldsFromMappingEntries,
-  updateFieldMappingConfig,
-  updateField,
+  applyFieldEntries,
   type MappingEntryInput,
 } from '@/features/search-index/search-index-fields.service';
 import { createSearchIndex, getSearchIndexByName, deleteSearchIndex } from '@/features/search-index/search-index.service';
@@ -421,18 +417,22 @@ async function seedIndexWithDocs(
   // default system fields (uniqueId, additionalData, customFields); update
   // those to match the manifest and create the rest.
   emit({ step: 'fields', status: 'start' });
-  await applyFieldMappings(indexRecord.id, mapping.fields, adminId);
+  const applied = await applyFieldEntries(indexRecord.id, mapping.fields as MappingEntryInput[], adminId);
+  if (applied.errors.length) logger.warn('Some fields could not be created', { errors: applied.errors });
   emit({ step: 'fields', status: 'done', detail: `${mapping.fields.length} fields` });
 
-  // Bulk-load + embed the documents. indexDocuments reads embedding config and
+  // Bulk-load + embed the documents, the same upload as the admin page's: the index's last job
+  // is recorded, and the first load (which makes the engine index from the fields as they are)
+  // clears the reindex flag that applying the fields set. The indexer reads embedding config and
   // the vector-source field(s) from the index record.
   emit({ step: 'documents', status: 'start', detail: `${documents.length} products` });
-  const startedAt = new Date().toISOString();
-  const result = await indexDocuments({
+  const { result, outcome } = await uploadDocuments({
     searchIndexId: indexRecord.id,
     documents,
     sourceFileName: cfg.documentsFile,
-    createdBy: adminId,
+    audit: { createdBy: adminId },
+    log: { actor: 'demo-seeder' },
+    callerLogs: true,
   });
   logger.info('Indexed documents', {
     total: result.totalDocuments,
@@ -443,7 +443,6 @@ async function seedIndexWithDocs(
   // A demo without its products is broken: nothing indexed, or a write that failed as a
   // whole (the search service couldn't be reached), fails the setup. The answer logs it
   // once, with the write error as its cause.
-  const outcome = uploadOutcome(result, startedAt, cfg.documentsFile);
   if (documents.length > 0 && (outcome.status === 'failed' || result.writeError !== undefined)) {
     throw new AppError(outcome.error?.message ?? outcome.summary ?? 'The demo products could not be indexed', {
       code: 'INDEXING_FAILED',
@@ -468,56 +467,6 @@ async function seedIndexWithDocs(
     documents: result.indexedDocuments,
     embeddings: result.embeddingStats?.generated ?? 0,
   };
-}
-
-/**
- * Reconcile the index's fields with the manifest's field-mapping export.
- * Existing fields (the auto-created system fields) are updated in place;
- * missing ones are created. Keyed by fieldName, so no hardcoded names.
- */
-async function applyFieldMappings(indexId: string, mappingFields: MappingFieldEntry[], adminId: string) {
-  const existing = await getFieldsBySearchIndexId(indexId);
-  const byName = new Map(existing.map((f) => [f.fieldName, f]));
-
-  const toCreate: MappingEntryInput[] = [];
-  let updated = 0;
-
-  for (const f of mappingFields) {
-    const current = byName.get(f.fieldName);
-    if (!current) {
-      toCreate.push(f as MappingEntryInput);
-      continue;
-    }
-    // Update the existing (system) field to match the manifest.
-    await updateFieldMappingConfig(current.id, buildMappingConfig(f.mapping), adminId);
-    const attrs: Parameters<typeof updateField>[1] = {
-      isSearchable: f.attributes.isSearchable,
-      isFacetable: f.attributes.isFacetable,
-      includeInResponse: f.attributes.includeInResponse,
-      boostValue: f.attributes.boostValue,
-      isVectorSource: f.attributes.isVectorSource,
-      isAutocomplete: f.attributes.isAutocomplete ?? false,
-    };
-    await updateField(current.id, attrs, adminId);
-    updated++;
-  }
-
-  const { created, errors } = await createFieldsFromMappingEntries(indexId, toCreate, adminId);
-  logger.info('Applied field mappings', { updated, created: created.length, errors: errors.length });
-  if (errors.length) logger.warn('Some fields could not be created', { errors });
-}
-
-function buildMappingConfig(mapping: MappingFieldEntry['mapping']): Parameters<typeof updateFieldMappingConfig>[1] {
-  const mc: Record<string, unknown> = {
-    mode: mapping.mode,
-    transform: mapping.transform ?? 'none',
-  };
-  if (mapping.staticValue !== undefined) mc.staticValue = mapping.staticValue;
-  if (mapping.generator) mc.generator = mapping.generator;
-  if (mapping.computed) mc.computed = mapping.computed;
-  if (mapping.collectFields && mapping.collectFields.length) mc.collectFields = mapping.collectFields;
-  if (mapping.sourceFromField) mc.sourceFromField = mapping.sourceFromField;
-  return mc as unknown as Parameters<typeof updateFieldMappingConfig>[1];
 }
 
 // ---------------------------------------------------------------------------
