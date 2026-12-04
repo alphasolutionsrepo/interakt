@@ -31,6 +31,7 @@ import { TURNED_OFF_CODE } from '@/features/feature-switches/areas';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
 import { applyFieldEntries, getFieldsBySearchIndexId, updateField } from '@/features/search-index/search-index-fields.service';
 import { createSearchIndex, getSearchIndexById } from '@/features/search-index/search-index.service';
+import { elasticsearchConfig } from '@/config';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import { memoryEngines } from '@/shared/test/memory-search-engine';
 
@@ -398,6 +399,22 @@ describe('a file that can not be read leaves the link unused', () => {
     expect(tooBig.status).toBe(400);
     expect((await json(tooBig)).message).toContain('too large');
     expect((await call('GET', token)).status).toBe(200);
+  });
+
+  it('refuses more documents than the configured limit before using the link (a limit lowered below 10,000 too)', async () => {
+    const index = await indexWithField();
+    const { token } = await linkFor(editorId, index.id);
+    const limits = elasticsearchConfig.indexing as { maxDocumentsPerUpload: number };
+    const before = limits.maxDocumentsPerUpload;
+    limits.maxDocumentsPerUpload = 1;
+    try {
+      const over = await call('POST', token, JSON.stringify(DOCS));
+      expect(over.status).toBe(400);
+      expect((await json(over)).message).toBe('The file must hold a list of 1 to 1 documents (objects).');
+    } finally { limits.maxDocumentsPerUpload = before; }
+    expect(engineDocs(index.name)).toBe(0);
+    // The link was not used up
+    expect((await call('POST', token, JSON.stringify(DOCS))).status).toBe(200);
   });
 
   it('refuses an id the index engine cannot hold (Azure AI Search), leaves the link usable, and does not touch Elasticsearch', async () => {

@@ -18,7 +18,7 @@ With these tools an AI app can build an index from a data file, within your role
 - **Create index** makes a keyword index with the fields you chose, each linked to the place its value is read from in your documents, so the fields are filled when documents are loaded. It is marked as a demo made by that app, so it can be found and cleaned up later. It needs the permission to edit search indexes.
 - **Load documents** adds documents to an index, up to 500 at a time, and says which fields came out empty. It works on any index your role may change, and needs the permission to upload documents.
 - **Make upload link** is for a file too big to send in the chat (more than about 80 KB). The app gives you a link; open it while signed in to Interakt, choose the .json file (up to 10 MB) and its documents are added to the index. The link works once, for 30 minutes, and only for you. If it does not work, ask the app for a new upload link. It works on any index your role may change, and needs the permission to upload documents.
-- **Check index** shows how many documents an index holds, how full each field is, a sample document and whether a reindex is due. It only reads.
+- **Check index** shows how many documents an index holds, how full each field is and whether a reindex is due, and, once you have granted write access, one sample document. It only reads.
 - **Change field** changes a field's type, whether it is searched, a filter or shown, or where its value is read from. It works on any index your role may change, and needs both the permission to edit search indexes and to upload documents. Changing a type or a search setting rebuilds the whole index.
 
 With this tool an AI app can connect a search index that lives somewhere else, within your role:

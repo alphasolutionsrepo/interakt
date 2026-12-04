@@ -42,7 +42,8 @@ const engine = vi.hoisted(() => ({ current: 'elasticsearch' as 'elasticsearch' |
 vi.mock('@/config/search-provider.config', async (original) =>
   Object.defineProperty({ ...((await original()) as object) }, 'selectedSearchProvider', { get: () => engine.current, enumerable: true }));
 // Access to the connection: paired, so the wrapper lets a change through (the pairing itself is in oauth-flow.integration.test.ts)
-vi.mock('./pairing', () => ({ isPaired: async () => true, currentCode: async () => ({ code: '000000', secondsLeft: 60 }), codeInstructions: () => 'Enter the code.' }));
+const pairing = vi.hoisted(() => ({ paired: true }));
+vi.mock('./pairing', () => ({ isPaired: async () => pairing.paired, currentCode: async () => ({ code: '000000', secondsLeft: 60 }), codeInstructions: () => 'Enter the code.' }));
 // A field failure on demand, for the test that the demo tag survives one
 const fieldFailure = vi.hoisted(() => ({ on: false, type: false, path: false }));
 vi.mock('@/features/search-index/search-index-fields.service', async (original) => {
@@ -209,6 +210,22 @@ describe.each(['elasticsearch', 'azure-ai-search'] as const)('suggest, create, l
     expect(sample).not.toContain('x'.repeat(201));
     // The first upload made the engine index from the fields as they are: nothing waits for a reindex
     expect(out.reindexDue).toBe(false);
+  });
+
+  it('shows no sample document to a connection without write access (counts and fill only), and says when it will', async () => {
+    const { id } = await makeIndex();
+    await call('load_documents', { indexId: id, documents: SAMPLE });
+    pairing.paired = false;
+    try {
+      const out = (await call('check_index', { indexId: id })).data as Record<string, unknown>;
+      expect(out).toMatchObject({ documentCount: SAMPLE.length, sampled: SAMPLE.length });
+      expect(out.fill).toEqual(expect.arrayContaining([expect.objectContaining({ field: 'price' })]));
+      expect(out).not.toHaveProperty('sampleDocument');
+      expect(out.sampleDocumentNote).toBe('A sample document is shown once this connection has write access (request_write_access).');
+      // No document value reaches the answer at all
+      const text = JSON.stringify(out);
+      for (const doc of SAMPLE) expect(text).not.toContain(JSON.stringify(doc.title));
+    } finally { pairing.paired = true; }
   });
 
   it('says a reindex is due after a field is added to an index that already holds documents, but not after the first upload', async () => {
@@ -421,6 +438,15 @@ describe('change_field', () => {
     // A path moved between two places a field already reads does not say it
     const moved = await call('change_field', { indexId: id, field: 'price', path: 'metadata.price' });
     expect(moved.data.note).not.toContain('due for a rebuild');
+
+    // A first path that comes with a type change: the rebuild has just run, so nothing is said to be due
+    await createField(id, { fieldName: 'extra2', fieldType: 'keyword' }, USER);
+    const both = await call('change_field', { indexId: id, field: 'extra2', path: 'metadata.extra2', type: 'text' });
+    expect(both.data.reindex).toMatchObject({ ran: true });
+    expect(both.data.note).not.toContain('due for a rebuild');
+    // The same path sent again with a type change: only the type changed, so nothing is said about the path
+    const samePath = await call('change_field', { indexId: id, field: 'extra2', path: 'metadata.extra2', type: 'keyword' });
+    expect(samePath.data.note ?? '').not.toContain('The path was changed');
   });
 
   it('says the rebuild is due, with the change kept, when another rebuild is running', async () => {
