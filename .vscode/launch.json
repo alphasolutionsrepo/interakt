@@ -6,7 +6,6 @@
       "name": "Next.js: server (break on start)",
       "type": "node",
       "request": "launch",
-      "runtimeExecutable": "/Users/himanshu-work/.nvm/versions/node/v24.3.0/bin/node",
       "runtimeArgs": [
         "--inspect-brk"
       ],

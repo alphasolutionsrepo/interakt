@@ -152,7 +152,8 @@ const KEY_CANNOT_READ_FIELDS = "The key can search but can't read the index's fi
 /** Checks the connection: what makes it a failure (nothing is kept), or the health to report, with a note when the answer needs one */
 async function checkConnection(id: string, input: ConnectInput): Promise<Verdict> {
   const provider = PROVIDER_LABELS[input.provider];
-  const refused = (status: number) => `The index refused the key (${provider} answered ${status}). Check the key saved as "${input.secretName}" and try again.`;
+  // 403 is also what a key limited to certain indexes gets for an index name that does not exist, so that answer says to check the name too
+  const refused = (status: number) => `The index refused the key (${provider} answered ${status}). Check the key saved as "${input.secretName}"${status === 403 ? ` and the index name "${input.indexName}"` : ''} and try again.`;
   const health = await performHealthCheck(id);
   // Sitecore's check is itself a search with the key: a refusal there is a refusal
   if (health.keyRefusedStatus && input.provider === 'sitecore_search') return { failure: refused(health.keyRefusedStatus) };
