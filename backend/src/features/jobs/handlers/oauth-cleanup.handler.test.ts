@@ -5,11 +5,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 
 import { oauthCleanupWorker } from './oauth-cleanup.handler';
 
+import { aiExperiences } from '@/db/schema/ai-experience.schema';
 import { dataSources } from '@/db/schema/data-sources.schema';
 import { demoItems } from '@/db/schema/demo-items.schema';
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { searchExperiences } from '@/db/schema/search-experience.schema';
 import { searchIndex } from '@/db/schema/search-index.schema';
+import { tools } from '@/db/schema/tools.schema';
 import { user } from '@/db/schema/users.schema';
 import { ADMIN_ROLE_ID } from '@/features/access/permissions';
 import { QUEUE } from '@/features/jobs/job-queues';
@@ -95,13 +97,17 @@ describe('the oauth-cleanup job', () => {
     const [source] = await testDb.db.insert(dataSources).values({ name: 'Live source', slug: 'live-source', type: 'search_index_external', config: {} as never }).returning();
     const [author] = await testDb.db.insert(user).values({ email: 'author@x.test', roleId: ADMIN_ROLE_ID, isActive: true }).returning();
     const [experience] = await testDb.db.insert(searchExperiences).values({ name: 'Live search', slug: 'live-search', createdBy: author!.id, searchConfig: {}, aiConfig: { enabled: false }, toolsConfig: {} } as never).returning();
+    const [chat] = await testDb.db.insert(aiExperiences).values({ name: 'Live chat', slug: 'live-chat', createdBy: author!.id, personaConfig: {}, guardrailConfig: {}, sessionConfig: {}, accessConfig: {}, observabilityConfig: {} } as never).returning();
+    const [liveTool] = await testDb.db.insert(tools).values({ name: 'Live tool', slug: 'live-tool', executorType: 'http', aiDescription: 'x' } as never).returning();
     const tag = (kind: string, itemId: string) => ({ kind, itemId, demoName: 'Pitch', userId: crypto.randomUUID(), clientId: 'app-1', grantId: 'g1', appName: 'Claude' });
     await testDb.db.insert(demoItems).values([
       tag('search-index', index!.id), tag('data-source', source!.id), tag('search-experience', experience!.id),
+      tag('ai-experience', chat!.id), tag('tool', liveTool!.id),
       tag('search-index', crypto.randomUUID()), tag('data-source', crypto.randomUUID()), tag('search-experience', crypto.randomUUID()),
+      tag('ai-experience', crypto.randomUUID()), tag('tool', crypto.randomUUID()),
     ]);
-    expect(await oauthCleanupWorker()).toEqual({ removed: 0, orphanDemoTags: 3 });
-    expect((await testDb.db.select().from(demoItems)).map((r) => r.itemId).sort()).toEqual([index!.id, source!.id, experience!.id].sort());
+    expect(await oauthCleanupWorker()).toEqual({ removed: 0, orphanDemoTags: 5 });
+    expect((await testDb.db.select().from(demoItems)).map((r) => r.itemId).sort()).toEqual([index!.id, source!.id, experience!.id, chat!.id, liveTool!.id].sort());
     expect(await oauthCleanupWorker()).toEqual({ removed: 0, orphanDemoTags: 0 });
   });
 

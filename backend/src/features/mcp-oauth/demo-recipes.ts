@@ -86,6 +86,24 @@ export const RECIPES: Recipe[] = [
       CLEAN_UP,
     ],
   },
+  {
+    id: 'shopping-assistant',
+    title: 'A chat assistant over your data',
+    summary: 'Put an AI chat assistant on a JSON file or on an index that lives on another server, with search tools and card results, ready to ask a question and to share.',
+    needs: ['search-indexes:edit', 'documents:edit', 'data-sources:edit', 'ai-experiences:edit', 'tools:edit', 'playground:use'],
+    areas: ['managed-indexes', 'chat', 'playground'],
+    steps: [
+      ASK_DEMO_NAME,
+      { tool: 'request_write_access', do: 'If the connection is read-only, get the code and tell the person where to enter it. Carry on once they say it is done.' },
+      { tool: 'create_index', do: 'For data in a file: suggest the fields with suggest_fields, then create the index with the confirmed fields, passing the same `demo` name.', ask: 'Paste or attach the sample JSON. Do the suggested field names and types look right?' },
+      { tool: 'load_documents', do: 'Load the documents (up to 500 per call; make_upload_link for a larger file) and check them with check_index.' },
+      { tool: 'connect_external_index', do: 'Instead of the two steps above, for an index that lives on another server: connect it, passing the same `demo` name. The key is never sent here: it is named, and stored on the Secrets page.', ask: 'Which engine is it, what is its address and what is the index called? Please save the key on the Secrets page, marked for demo use, and say when it is done.' },
+      { tool: 'create_chat_experience', do: 'Create the assistant on the index (indexIds) or the connected index (externalSourceIds), passing the same `demo` name. Its data source and tools are made for you.', ask: 'What should the assistant be called and how should it sound? Should it only talk about certain topics? Which chat model should it use (or the default)?' },
+      { tool: 'try_experience', do: 'Ask the assistant a question to show it works. Every question uses AI tokens.', ask: 'What would you like to ask it?' },
+      { tool: 'share_experience', do: 'Get the chat widget code and the page in Interakt where it is managed.' },
+      CLEAN_UP,
+    ],
+  },
 ];
 
 /** The plan as the AI app reads it: the same words for the tool's answer and the prompt */

@@ -125,15 +125,26 @@ export async function createAIExperience(input: CreateAIExperienceDTO, userId: s
     input.toolIds || [],
   );
 
-  await clearListCache();
-  // Register a chosen telemetry level so it applies from the first turn, not the next restart.
-  if (input.observabilityConfig?.telemetryDetailLevel !== undefined) {
-    setExperienceTelemetryOverride(created.id, input.observabilityConfig.telemetryDetailLevel);
-  }
-  logger.info('Created AI experience', { experienceId: created.id, slug: created.slug, userId });
+  try {
+    await clearListCache();
+    // Register a chosen telemetry level so it applies from the first turn, not the next restart.
+    if (input.observabilityConfig?.telemetryDetailLevel !== undefined) {
+      setExperienceTelemetryOverride(created.id, input.observabilityConfig.telemetryDetailLevel);
+    }
+    logger.info('Created AI experience', { experienceId: created.id, slug: created.slug, userId });
 
-  // Return with full tool data
-  return repository.getAIExperienceById(created.id);
+    // Return with full tool data
+    const saved = await repository.getAIExperienceById(created.id);
+    if (!saved) throw new Error('The AI experience was saved but could not be read back');
+    return saved;
+  } catch (error) {
+    // The caller is told the creation failed, so the row must not stay behind (it would be there, unseen, and block its address)
+    await repository.deleteAIExperience(created.id).catch((removeError) => {
+      logger.error('Removing an AI experience whose creation failed could not be done', removeError instanceof Error ? removeError : new Error(String(removeError)), { experienceId: created.id });
+    });
+    await clearListCache().catch(() => undefined);
+    throw error;
+  }
 }
 
 export async function getAIExperienceById(id: string) {

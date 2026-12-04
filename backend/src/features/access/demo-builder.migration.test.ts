@@ -12,7 +12,7 @@ import path from 'path';
 import { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { ALL_PERMISSIONS, DEMO_BUILDER_DEFAULT_PERMISSIONS, DEMO_BUILDER_ROLE_ID, EDITOR_DEFAULT_PERMISSIONS } from './permissions';
+import { ALL_PERMISSIONS, DEMO_BUILDER_0050_PERMISSIONS, DEMO_BUILDER_ROLE_ID, EDITOR_DEFAULT_PERMISSIONS } from './permissions';
 
 const MIGRATIONS = path.resolve(__dirname, '../../../db/drizzle');
 const MIGRATION = '0050_demo_builder_role';
@@ -46,11 +46,11 @@ describe('migration 0050: the Demo builder role and keys marked for demo use', (
 
   const demoBuilders = (client: PGlite) => client.query<{ id: string; description: string; permissions: string[]; is_built_in: boolean }>(`SELECT id, description, permissions, is_built_in FROM roles WHERE name = 'Demo builder'`);
 
-  it('adds the role with the fixed id and the permissions in permissions.ts, all of them real, and not built in', async () => {
+  it('adds the role with the fixed id and the permissions 0050 gave it (kept in permissions.ts), all of them real, and not built in', async () => {
     const { rows } = await demoBuilders(fresh);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ id: DEMO_BUILDER_ROLE_ID, is_built_in: false });
-    expect([...rows[0].permissions].sort()).toEqual([...DEMO_BUILDER_DEFAULT_PERMISSIONS].sort());
+    expect([...rows[0].permissions].sort()).toEqual([...DEMO_BUILDER_0050_PERMISSIONS].sort());
     for (const p of rows[0].permissions) expect(ALL_PERMISSIONS).toContain(p);
   });
 

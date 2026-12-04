@@ -17,6 +17,7 @@ import { SETUP_TOOLS } from './setup-tools';
 import type { ToolContext } from './tool-types';
 
 import { aiAppActivity } from '@/db/schema/ai-app-activity.schema';
+import { aiExperiences, aiExperienceTools } from '@/db/schema/ai-experience.schema';
 import { dataSources } from '@/db/schema/data-sources.schema';
 import { demoItems } from '@/db/schema/demo-items.schema';
 import { domainKnowledge } from '@/db/schema/domain-knowledge.schema';
@@ -66,6 +67,13 @@ vi.mock('@/features/data-source/data-source.service', async (original) => {
   const real = (await original()) as typeof import('@/features/data-source/data-source.service');
   return { ...real, deleteDataSource: (...args: Parameters<typeof real.deleteDataSource>) => (failing.dataSource ? Promise.reject(new Error('engine said no')) : real.deleteDataSource(...args)) };
 });
+
+// A default chat model, so a chat experience can be made without naming one (no model is ever asked)
+vi.mock('@/features/ai-providers/ai-providers.service', async (original) => ({
+  ...((await original()) as object),
+  getResolvedDefaults: async () => ({ chat: { providerId: 'p1', modelId: 1 }, embedding: { providerId: null, modelId: null } }),
+  getProviderById: async () => ({ isEnabled: true }),
+}));
 
 const USER = '00000000-0000-4000-8000-0000000000d1';
 const OTHER = '00000000-0000-4000-8000-0000000000d2';
@@ -125,6 +133,9 @@ const stored = async () => JSON.stringify([
   await testDb.db.select().from(searchExperiences),
   await testDb.db.select().from(searchExperienceIndexes),
   await testDb.db.select().from(searchExperienceExternalSources),
+  await testDb.db.select().from(aiExperiences),
+  await testDb.db.select().from(aiExperienceTools),
+  await testDb.db.select().from(tools),
   (await testDb.db.select().from(demoItems)).map((r) => [r.kind, r.itemId, r.demoName]),
   [...memoryEngines.of('elasticsearch').indexes].map(([name, i]) => [name, [...i.docs.entries()]]),
 ]);
@@ -148,7 +159,7 @@ beforeEach(async () => {
   Object.assign(analytics, { on: false, liveSearches: 0, fails: false });
   stubEngine();
   clearFeatureSwitchCache();
-  await setFeatureSwitches({ 'managed-indexes': true, search: true, playground: true, 'ai-apps': true });
+  await setFeatureSwitches({ 'managed-indexes': true, search: true, chat: true, playground: true, 'ai-apps': true });
   await testDb.db.delete(aiAppActivity);
   await testDb.db.delete(oauthRecords);
 });
@@ -626,6 +637,91 @@ describe('a delete that fails', () => {
     failing.experience = false;
     const again = await clean({ demo: d.demo });
     expect(again.data.willRemove).toHaveLength(3);
+  });
+});
+
+describe('a chat demo', () => {
+  /** An index with a document, and a chat experience on it (its data source and tools are made with it) */
+  async function makeChatDemo(demo = `Assistant ${++n}`) {
+    const index = await build('create_index', { name: `Jackets ${++n}`, demo, fields: FIELDS });
+    await build('load_documents', { indexId: index.data.indexId, documents: [{ title: 'Red jacket', url: 'https://shop.example.test/red' }] });
+    const chat = await build('create_chat_experience', { name: `Store assistant ${++n}`, demo, indexIds: [index.data.indexId] });
+    return { demo, indexId: index.data.indexId as string, experienceId: chat.data.experienceId as string };
+  }
+
+  it('removes the chat experience, then its tools, then the data source, then the index, with their tags', async () => {
+    const d = await makeChatDemo();
+    const made = await tagsOf(d.demo);
+    const idsOf = (kind: string) => made.filter((t) => t.kind === kind).map((t) => t.itemId);
+    const preview = await clean({ demo: d.demo });
+    const kinds = preview.data.willRemove.map((i: { kind: string }) => i.kind);
+    expect(kinds[0]).toBe('chat experience');
+    expect(kinds.slice(1, -2).every((k: string) => k === 'tool') && kinds.length > 3).toBe(true);
+    expect(kinds.slice(-2)).toEqual(['data source', 'search index']);
+    expect(preview.data.willKeep).toEqual([]);
+
+    const done = await clean({ demo: d.demo, confirm: preview.data.confirm });
+    expect(done.isError).toBe(false);
+    expect(done.data.kept).toEqual([]);
+    expect(await testDb.db.select().from(aiExperiences).where(eq(aiExperiences.id, d.experienceId))).toEqual([]);
+    const left = async (table: typeof tools | typeof dataSources, kind: string) => (await testDb.db.select({ id: table.id }).from(table)).filter((r) => idsOf(kind).includes(r.id));
+    expect(idsOf('tool').length).toBeGreaterThanOrEqual(3);
+    expect(await left(tools, 'tool')).toEqual([]);
+    expect(idsOf('data-source')).toHaveLength(1);
+    expect(await left(dataSources, 'data-source')).toEqual([]);
+    expect(await testDb.db.select().from(searchIndex).where(eq(searchIndex.id, d.indexId))).toEqual([]);
+    expect(await tagsOf(d.demo)).toEqual([]);
+    expect((await records())[0]!.summary).toMatch(/^Cleaned up a demo: removed \d+ \(1 chat experience, \d tools, 1 data source, 1 search index\), kept 0$/);
+  });
+
+  it('keeps a chat experience that has allowed origins, and with it the tools, data source and index it uses, each named as part of this demo', async () => {
+    const d = await makeChatDemo();
+    const [row] = await testDb.db.select({ accessConfig: aiExperiences.accessConfig }).from(aiExperiences).where(eq(aiExperiences.id, d.experienceId));
+    await testDb.db.update(aiExperiences).set({ accessConfig: { ...row!.accessConfig, allowedOrigins: ['https://shop.example.test'] } }).where(eq(aiExperiences.id, d.experienceId));
+    const preview = await clean({ demo: d.demo });
+    expect(preview.data).not.toHaveProperty('willRemove');
+    const reasons = Object.fromEntries(preview.data.willKeep.map((k: { kind: string; reason: string }) => [k.kind, k.reason]));
+    expect(reasons['chat experience']).toBe('It is set up for a website (it has allowed origins), so it may be on a live page. Remove it in Interakt if it should go.');
+    expect(reasons.tool).toBe('Still used by 1 chat experience of this demo that is kept (see its reason). This can go once that is removed.');
+    expect(reasons['data source']).toMatch(/^Still used by \d tools of this demo that are kept \(see their reason\)\. This can go once those are removed\.$/);
+    expect(reasons['search index']).toBe('Still used by 1 data source of this demo that is kept (see its reason). This can go once that is removed.');
+    expect(await testDb.db.select().from(aiExperiences).where(eq(aiExperiences.id, d.experienceId))).toHaveLength(1);
+  });
+
+  it('keeps a tool a chat experience outside the demo uses, and the data source and index behind it', async () => {
+    const d = await makeChatDemo();
+    // A second assistant on the same index reuses the tools, and is not part of this demo
+    const made = await tagsOf(d.demo);
+    const toolIds = made.filter((t) => t.kind === 'tool').map((t) => t.itemId);
+    const sourceId = made.find((t) => t.kind === 'data-source')!.itemId;
+    const other = await build('create_chat_experience', { name: `Other assistant ${++n}`, demo: 'Somebody else', indexIds: [d.indexId] });
+    const preview = await clean({ demo: d.demo });
+    expect(preview.data.willRemove.map((i: { kind: string }) => i.kind)).toEqual(['chat experience']);
+    const reasons = preview.data.willKeep.map((k: { kind: string; reason: string }) => [k.kind, k.reason]);
+    expect(reasons.filter(([k]: string[]) => k === 'tool').every(([, r]: string[]) => /^Still used by 1 chat experience that is not part of this demo/.test(r))).toBe(true);
+    expect(reasons.map(([k]: string[]) => k)).toEqual(expect.arrayContaining(['data source', 'search index']));
+
+    const done = await clean({ demo: d.demo, confirm: preview.data.confirm });
+    expect(done.data.removed.map((i: { kind: string }) => i.kind)).toEqual(['chat experience']);
+    expect(await testDb.db.select().from(aiExperiences).where(eq(aiExperiences.id, d.experienceId))).toEqual([]);
+    expect(await testDb.db.select().from(aiExperiences).where(eq(aiExperiences.id, other.data.experienceId))).toHaveLength(1);
+    expect(toolIds.length).toBeGreaterThanOrEqual(3);
+    expect((await testDb.db.select({ id: tools.id }).from(tools)).filter((t) => toolIds.includes(t.id))).toHaveLength(toolIds.length);
+    expect(await testDb.db.select().from(dataSources).where(eq(dataSources.id, sourceId))).toHaveLength(1);
+    expect(await testDb.db.select().from(searchIndex).where(eq(searchIndex.id, d.indexId))).toHaveLength(1);
+  });
+
+  it('keeps a chat experience and its tools from a role without the permission or while Chat is off, saying why', async () => {
+    const d = await makeChatDemo();
+    const searchOnly = role(['search-experiences:edit', 'search-indexes:edit', 'documents:edit', 'data-sources:edit', 'playground:use']);
+    const asEditor = await clean({ demo: d.demo }, searchOnly);
+    const reason = (kind: string) => asEditor.data.willKeep.find((k: { kind: string }) => k.kind === kind)?.reason;
+    expect(reason('chat experience')).toMatch(/Your role cannot delete chat experiences/);
+    expect(reason('tool')).toMatch(/Your role cannot delete tools/);
+    await setFeatureSwitches({ chat: false });
+    clearFeatureSwitchCache();
+    const off = await clean({ demo: d.demo });
+    expect(off.data.willKeep.find((k: { kind: string }) => k.kind === 'chat experience').reason).toMatch(/Chat is turned off/);
   });
 });
 

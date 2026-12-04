@@ -56,9 +56,9 @@ describe('the demo_recipes tool', () => {
   it('offers a plan to a role holding exactly what it needs, and tells a role short of one permission why not', async () => {
     for (const recipe of RECIPES) {
       expect((await answerFor(role(recipe.needs))).recipes.map((r) => r.id)).toContain(recipe.id);
-      // Every permission of every plan but one only this plan needs
+      // Every permission of every plan but one of this plan's that another plan does not need
       const everything = RECIPES.flatMap((r) => r.needs);
-      const own = recipe.needs.find((p) => RECIPES.every((r) => r === recipe || !r.needs.includes(p)))!;
+      const own = recipe.needs.find((p) => RECIPES.some((r) => r !== recipe && !r.needs.includes(p)))!;
       const short = await answerFor(role(everything.filter((p) => p !== own)));
       expect(short.recipes.map((r) => r.id)).not.toContain(recipe.id);
       expect(short.unavailable.find((u) => u.title === recipe.title)!.why).toMatch(/^Your role does not hold /);
@@ -69,7 +69,8 @@ describe('the demo_recipes tool', () => {
     featureSwitchesStub.off = new Set(['managed-indexes']);
     const answer = await answerFor(admin);
     expect(answer.recipes.map((r) => r.id)).toEqual(['search-on-external-index']);
-    expect(answer.unavailable).toEqual([{ title: 'Search over a JSON file', why: 'Managed indexes are turned off. An admin can turn them on in Settings → Features.' }]);
+    const why = 'Managed indexes are turned off. An admin can turn them on in Settings → Features.';
+    expect(answer.unavailable).toEqual([{ title: 'Search over a JSON file', why }, { title: 'A chat assistant over your data', why }]);
   });
 
   it('refuses a role that can follow none of them, like any other tool', async () => {
@@ -78,7 +79,7 @@ describe('the demo_recipes tool', () => {
   });
 
   it('is not a refusal when the role is fine and an area is off: the answer says why nothing is offered', async () => {
-    featureSwitchesStub.off = new Set(['search']);
+    featureSwitchesStub.off = new Set(['search', 'chat']);
     const answer = await answerFor(admin);
     expect(answer.recipes).toEqual([]);
     expect(answer.unavailable).toHaveLength(RECIPES.length);

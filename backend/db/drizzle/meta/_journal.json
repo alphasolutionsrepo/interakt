@@ -358,6 +358,20 @@
       "when": 1796249612792,
       "tag": "0050_demo_builder_role",
       "breakpoints": true
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1796252068080,
+      "tag": "0051_demo_builder_chat",
+      "breakpoints": true
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1796407095345,
+      "tag": "0052_mcp_connection_address_policy",
+      "breakpoints": true
     }
   ]
 }

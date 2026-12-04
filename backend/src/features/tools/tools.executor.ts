@@ -25,6 +25,8 @@ import { withSpan, ATTR } from '@/features/telemetry';
 import * as toolsService from './tools.service';
 import * as secretsService from '@/features/secrets/secrets.service';
 import { executeHttpApi } from './executors/http-api';
+
+import { withAddressPolicy } from '@/shared/http/same-server-fetch';
 import { executeWebSearch } from './executors/web-search';
 import { executeAiResponder } from './executors/ai-responder';
 import {
@@ -445,7 +447,8 @@ async function dispatchByExecutor(
       }
     }
     case 'http':
-      return executeHttpApi(resolvedConfig, input);
+      // The address policy the server set when the tool was saved (tools.api.handlers.ts) limits where its call may connect
+      return withAddressPolicy(resolvedConfig.addressPolicy === 'public-only' ? 'public-only' : undefined, () => executeHttpApi(resolvedConfig, input));
     case 'web_search':
       return executeWebSearch(resolvedConfig, input);
     case 'ai_call':

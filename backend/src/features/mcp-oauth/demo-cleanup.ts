@@ -29,10 +29,11 @@ import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 
 import { demosOf, untagDemo, type DemoKind } from './demo-tag';
 import { readCode, showCode } from './pairing';
-import { requireAny, requireArea, requireChangeable } from './tool-guards';
+import { requireAnyOf, requireArea, requireChangeable } from './tool-guards';
 import { setupTool, ToolRefusal, type SetupToolResult } from './tool-types';
 
 import { db } from '@/db/index';
+import { aiExperiences, aiExperienceTools } from '@/db/schema/ai-experience.schema';
 import { dataSources } from '@/db/schema/data-sources.schema';
 import { demoItems } from '@/db/schema/demo-items.schema';
 import { domainKnowledge } from '@/db/schema/domain-knowledge.schema';
@@ -47,12 +48,14 @@ import { AccessDeniedError } from '@/features/access/access-policy';
 import type { BuiltInKind } from '@/features/access/built-in';
 import type { Permission } from '@/features/access/permissions';
 import { can, type UserAccess } from '@/features/access/user-access';
+import { deleteAIExperience } from '@/features/ai-experience/ai-experience.service';
 import { LIVE_SOURCES } from '@/features/analytics/analytics.types';
 import { deleteDataSource } from '@/features/data-source/data-source.service';
 import type { Area } from '@/features/feature-switches/areas';
 import { deleteSearchExperience } from '@/features/search-experience/search-experience.service';
 import { findSearchIndexReferences } from '@/features/search-index/search-index.repository';
 import { deleteSearchIndex, SearchIndexInUseError } from '@/features/search-index/search-index.service';
+import { deleteTool } from '@/features/tools/tools.service';
 import { createLogger } from '@/shared/logger/logger';
 import { z } from '@/shared/validation/zod';
 
@@ -83,7 +86,7 @@ type KindSpec = {
    * with it; `demo` holds every item of this demo, so a user that is a kept item of the demo is named as that.
    */
   usedOutside?: (id: string, removing: ReadonlySet<string>, demo: ReadonlySet<string>) => Promise<string | null>;
-  remove: (id: string, userId: string) => Promise<void>;
+  remove: (id: string, userId: string) => Promise<unknown>;
 };
 
 const keyOf = (kind: string, id: string) => `${kind}:${id}`;
@@ -92,9 +95,42 @@ const sentence = (parts: string[]) => parts.join(' and ');
 
 const EXPERIENCE: Label = { one: 'search experience', many: 'search experiences' };
 const DATA_SOURCE: Label = { one: 'data source', many: 'data sources' };
+const CHAT: Label = { one: 'chat experience', many: 'chat experiences' };
 const TOOL: Label = { one: 'tool', many: 'tools' };
 
 const KINDS: Record<DemoKind, KindSpec> = {
+  'ai-experience': {
+    permission: 'ai-experiences:edit',
+    area: 'chat',
+    builtInKind: 'ai-experience',
+    label: CHAT,
+    async load(id) {
+      const [row] = await db.select({ name: aiExperiences.name, updatedBy: aiExperiences.updatedBy }).from(aiExperiences).where(eq(aiExperiences.id, id)).limit(1);
+      return row ?? null;
+    },
+    // A chat experience set up for a website may be on a live page: its embed code is handed out by share_experience
+    async notOnlyTheDemos(id) {
+      const [row] = await db.select({ accessConfig: aiExperiences.accessConfig }).from(aiExperiences).where(eq(aiExperiences.id, id)).limit(1);
+      return (row?.accessConfig?.allowedOrigins ?? []).length > 0 ? `It is set up for a website (it has allowed origins), so it may be on a live page. ${LEAVE_IT}` : null;
+    },
+    remove: deleteAIExperience,
+  },
+  tool: {
+    permission: 'tools:edit',
+    area: 'chat',
+    builtInKind: 'tool',
+    label: TOOL,
+    async load(id) {
+      const [row] = await db.select({ name: tools.name, updatedBy: tools.updatedBy }).from(tools).where(eq(tools.id, id)).limit(1);
+      return row ?? null;
+    },
+    // A tool a chat experience outside the demo uses stays (deleting it is refused while it is in use), and so does its data source
+    async usedOutside(id, removing, demo) {
+      const users = await db.select({ id: aiExperienceTools.aiExperienceId }).from(aiExperienceTools).where(eq(aiExperienceTools.toolId, id));
+      return usedBy([{ label: CHAT, keys: users.map((u) => keyOf('ai-experience', u.id)) }], removing, demo);
+    },
+    remove: deleteTool,
+  },
   'search-experience': {
     permission: 'search-experiences:edit',
     area: 'search',
@@ -155,8 +191,8 @@ const KINDS: Record<DemoKind, KindSpec> = {
   },
 };
 
-/** The order things are removed in: what uses another thing goes before it (an experience, then the data source or index it searched) */
-const REMOVAL_ORDER = ['search-experience', 'data-source', 'search-index'] as const satisfies readonly DemoKind[];
+/** The order things are removed in: what uses another thing goes before it (an experience, then its tools, then the data source and the index they use) */
+const REMOVAL_ORDER = ['ai-experience', 'search-experience', 'tool', 'data-source', 'search-index'] as const satisfies readonly DemoKind[];
 
 /**
  * "Still used by 1 search experience and 2 tools that are not part of this demo. ..." for users outside the demo,
@@ -449,7 +485,7 @@ export const cleanUpDemoTool = setupTool({
   async run(input, { access, grantId }) {
     // Taken first, whatever was typed and whatever is refused below: a refused try always uses the confirmation up, as the refusal says
     const record = input.confirm === undefined ? null : await takeConfirm(grantId);
-    requireAny(access, ...Object.values(KINDS).map((k) => k.permission));
+    requireAnyOf(access, ...Object.values(KINDS).map((k) => k.permission));
     if (input.owner !== undefined && !access.isAdmin) throw new ToolRefusal('Only an Admin can clean up someone else\'s demo.');
     const other = input.owner === undefined ? undefined : await ownerOf(input.owner);
     const owner = other?.id ?? access.userId;

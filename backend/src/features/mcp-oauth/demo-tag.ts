@@ -1,7 +1,7 @@
 // src/features/mcp-oauth/demo-tag.ts
 
 /**
- * The demo tag: what an AI app made as a demo (an index made by create_index, a data source made by connect_external_index) is written to
+ * The demo tag: what an AI app made as a demo (an index made by create_index, a data source made by connect_external_index, a chat experience and its tools made by create_chat_experience) is written to
  * demo_items with the person, the app and the connection, so a later clean-up can find exactly
  * those items and nothing else. Tagging is the tool's job and happens right after the item is
  * made; a failure to tag is logged and never undoes the item, so the change that was made
@@ -16,21 +16,25 @@ import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import { appNameOf } from './connections.service';
 
 import { db } from '@/db/index';
+import { aiExperiences } from '@/db/schema/ai-experience.schema';
 import { dataSources } from '@/db/schema/data-sources.schema';
 import { demoItems } from '@/db/schema/demo-items.schema';
 import { searchExperiences } from '@/db/schema/search-experience.schema';
 import { searchIndex } from '@/db/schema/search-index.schema';
+import { tools } from '@/db/schema/tools.schema';
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('demo-tag');
 
-export type DemoKind = 'search-index' | 'data-source' | 'search-experience';
+export type DemoKind = 'search-index' | 'data-source' | 'search-experience' | 'ai-experience' | 'tool';
 
 /** The table each kind of item lives in: a kind added to DemoKind must say where it lives, so the sweep below covers it */
 const DEMO_TABLES: Record<DemoKind, PgTable & { id: PgColumn }> = {
   'search-index': searchIndex,
   'data-source': dataSources,
   'search-experience': searchExperiences,
+  'ai-experience': aiExperiences,
+  tool: tools,
 };
 
 /** Who made the item: the connection's person, app and grant */

@@ -1,0 +1,1 @@
+ALTER TABLE "mcp_connections" ADD COLUMN "address_policy" text;

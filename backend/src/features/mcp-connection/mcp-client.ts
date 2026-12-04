@@ -17,7 +17,8 @@
 import type { McpAuthConfig, DiscoveredMcpTool, DiscoveredToolCatalog } from '@/db/schema/mcp-connections.schema';
 import { MissingSecretError } from '@/features/secrets/secret-template';
 import { resolveSecret } from '@/features/secrets/secrets.service';
-import { fetchOnSameServer } from '@/shared/http/same-server-fetch';
+import type { AddressPolicy } from '@/shared/http/guarded-agent';
+import { fetchOnSameServer, withAddressPolicy } from '@/shared/http/same-server-fetch';
 
 const PROTOCOL_VERSION = '2025-06-18';
 const CLIENT_INFO = { name: 'interakt', version: '0.1.0' };
@@ -31,6 +32,8 @@ export interface McpClientConfig {
   serverUrl: string;
   transport: 'streamable-http' | 'sse';
   authConfig?: McpAuthConfig | null;
+  /** The connection's address policy, as stored: limits where its calls may connect */
+  addressPolicy?: AddressPolicy | null;
   timeoutMs?: number;
 }
 
@@ -146,7 +149,7 @@ async function rpcCall<T>(
   const timeout = setTimeout(() => controller.abort(), config.timeoutMs ?? DEFAULT_TIMEOUT_MS);
 
   try {
-    const response = await fetchOnSameServer(config.serverUrl, {
+    const response = await withAddressPolicy(config.addressPolicy ?? undefined, () => fetchOnSameServer(config.serverUrl, {
       method: 'POST',
       headers: {
         Accept: 'application/json, text/event-stream',
@@ -156,7 +159,7 @@ async function rpcCall<T>(
       },
       body: JSON.stringify(request),
       signal: controller.signal,
-    });
+    }));
 
     if (!response.ok) {
       const text = await response.text().catch(() => '');

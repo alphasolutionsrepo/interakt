@@ -15,6 +15,7 @@ import { AccessDeniedError } from '@/features/access/access-policy';
 import { assertMayChangeAs, type BuiltInKind } from '@/features/access/built-in';
 import type { Permission } from '@/features/access/permissions';
 import { can, type UserAccess } from '@/features/access/user-access';
+import { getAIExperienceById } from '@/features/ai-experience/ai-experience.service';
 import type { Area } from '@/features/feature-switches/areas';
 import { isAreaOn } from '@/features/feature-switches/feature-switches.service';
 import { getSearchExperienceWithIndexes } from '@/features/search-experience/search-experience.service';
@@ -30,6 +31,7 @@ const AREA_NAMES: Partial<Record<Area, string>> = {
   'ai-summaries': 'AI summaries are',
   'ai-apps': 'AI apps (MCP) are',
   playground: 'The playground is',
+  chat: 'Chat is',
 };
 
 /** Throws unless the person's role holds every one of these permissions */
@@ -38,9 +40,9 @@ export function requireAll(access: UserAccess, ...permissions: Permission[]): vo
   if (missing.length > 0) throw new AccessDeniedError(`Your role does not hold ${missing.join(', ')}`);
 }
 
-/** Throws unless the role holds at least one of these permissions */
-export function requireAny(access: UserAccess, ...permissions: Permission[]): void {
-  if (!permissions.some((p) => can(access, p))) throw new AccessDeniedError(`Your role holds none of ${permissions.join(', ')}`);
+/** Throws unless the person's role holds at least one of these permissions */
+export function requireAnyOf(access: UserAccess, ...permissions: Permission[]): void {
+  if (!permissions.some((p) => can(access, p))) throw new AccessDeniedError(`Your role does not hold ${permissions.join(' or ')}`);
 }
 
 /** Throws a refusal unless an Admin has this area switched on (the admin routes of an area off answer the same) */
@@ -56,11 +58,32 @@ export async function requireIndex(indexId: string) {
   return index;
 }
 
-/** The experience, or a refusal that says it was not found (an id that names none reads the same as one the person may not see) */
-export async function requireExperience(experienceId: string): Promise<SearchExperienceWithIndexes> {
-  const experience = isUuidShape(experienceId) ? await getSearchExperienceWithIndexes(experienceId).catch(() => null) : null;
-  if (!experience) throw new ToolRefusal('That search experience was not found. Use the overview tool to see the experiences you can use.');
-  return experience;
+/** An experience of either kind, found from its id */
+export type FoundExperience =
+  | { kind: 'search'; experience: SearchExperienceWithIndexes }
+  | { kind: 'chat'; experience: NonNullable<Awaited<ReturnType<typeof getAIExperienceById>>> };
+
+const EXPERIENCE_NOT_FOUND = 'That experience was not found. Use the overview tool to see the experiences you can use.';
+
+/**
+ * The experience, search or chat, or a refusal that says it was not found (an id that names none
+ * reads the same as one the person may not see). With `needs`, an experience of a kind whose
+ * permission the person lacks reads as not found too, so the answer never says what kind an id is.
+ */
+export async function requireAnyExperience(experienceId: string, needs?: Record<'search' | 'chat', Permission>, access?: UserAccess): Promise<FoundExperience> {
+  if (isUuidShape(experienceId)) {
+    const search = await getSearchExperienceWithIndexes(experienceId).catch(() => null);
+    if (search) {
+      if (needs && access && !can(access, needs.search)) throw new ToolRefusal(EXPERIENCE_NOT_FOUND);
+      return { kind: 'search', experience: search };
+    }
+    const chat = await getAIExperienceById(experienceId).catch(() => null);
+    if (chat) {
+      if (needs && access && !can(access, needs.chat)) throw new ToolRefusal(EXPERIENCE_NOT_FOUND);
+      return { kind: 'chat', experience: chat };
+    }
+  }
+  throw new ToolRefusal(EXPERIENCE_NOT_FOUND);
 }
 
 /** Throws unless the person may change this row (an index by default): Admins any, anyone else not a built-in one */

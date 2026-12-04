@@ -20,11 +20,13 @@ import {
 } from './tools.validation';
 
 import type { DataSourceSchema } from '@/db/schema/data-sources.schema';
+import { AccessDeniedError } from '@/features/access/access-policy';
 import { assertMayChange, withBuiltInFlag } from '@/features/access/built-in';
 import { checkAccess, SIGNED_IN } from '@/features/access/route-guard';
 import { assertMayWriteSecretConfig } from '@/features/access/secret-references';
 import { can } from '@/features/access/user-access';
 import { withAnalyticsSource } from '@/features/analytics/analytics-source-context';
+import { applyAddressPolicy, assertAddressWithinPolicy } from '@/features/data-source/address-policy';
 import * as dataSourceService from '@/features/data-source/data-source.service';
 import { readJsonBody } from '@/shared/api/read-json-body';
 import { apiResponse } from '@/shared/api/response';
@@ -75,6 +77,25 @@ export async function handleGetAllActiveTools() {
   }
 }
 
+/**
+ * An HTTP tool's config as this person's save stores it: with the address policy the server sets by who
+ * saves it (a role limited to public addresses gets 'public-only'; a policy the tool already has is kept;
+ * any the client sent is dropped), and refused when its address is not allowed under that policy.
+ * A save that does not touch the config leaves the tool as it is.
+ */
+async function httpConfigAsSaved<T extends { executorType?: string | null; executorConfig?: unknown }>(data: T, stored?: { executorType?: string | null; executorConfig?: unknown } | null): Promise<T> {
+  if ((data.executorType ?? stored?.executorType) !== 'http' || data.executorConfig === undefined || data.executorConfig === null) return data;
+  const { access, response } = await checkAccess(SIGNED_IN);
+  if (response) throw new AccessDeniedError('Sign in to change tools.');
+  // Saved back exactly as stored (a rename, say): nothing about where it calls changes, so it stays as it is
+  const { addressPolicy: _sent, ...sent } = data.executorConfig as Record<string, unknown>;
+  const { addressPolicy: _kept, ...kept } = (stored?.executorConfig ?? {}) as Record<string, unknown>;
+  if (stored && JSON.stringify(sent) === JSON.stringify(kept)) return { ...data, executorConfig: stored.executorConfig };
+  const config = applyAddressPolicy(data.executorConfig as Record<string, unknown>, access, stored?.executorConfig);
+  await assertAddressWithinPolicy(typeof config.baseUrl === 'string' ? config.baseUrl : null, (config as { addressPolicy?: 'public-only' }).addressPolicy);
+  return { ...data, executorConfig: config };
+}
+
 // ============================================================================
 // CREATE
 // ============================================================================
@@ -94,7 +115,7 @@ export async function handleCreateTool(request: NextRequest) {
     // A tool on the docs data source can end up in the built-in help: only an Admin adds one
     const dataSourceId = (validation.data as { dataSourceId?: string | null }).dataSourceId;
     if (dataSourceId) await assertMayChange('data-source', dataSourceId);
-    const tool = await service.createTool(validation.data, userId);
+    const tool = await service.createTool(await httpConfigAsSaved(validation.data), userId);
     logger.info('Created tool', {
       toolId: tool.id,
       slug: tool.slug,
@@ -163,8 +184,9 @@ export async function handleUpdateTool(
     }
 
     // The stored config too: changing only the host of a tool that sends a secret redirects it
-    await assertMayWriteSecretConfig('tool', await service.getToolById(id), validation.data);
-    const updated = await service.updateTool(id, validation.data, userId);
+    const stored = await service.getToolById(id);
+    await assertMayWriteSecretConfig('tool', stored, validation.data);
+    const updated = await service.updateTool(id, await httpConfigAsSaved(validation.data, stored), userId);
     if (!updated) {
       return apiResponse.notFound('Tool not found');
     }

@@ -107,14 +107,21 @@ export const EDITOR_DEFAULT_PERMISSIONS: readonly Permission[] = ALL_PERMISSIONS
 /** The Demo builder role's fixed id (seeded by migration 0050) */
 export const DEMO_BUILDER_ROLE_ID = '00000000-0000-4000-8000-000000000004';
 
-/** What migration 0050 gives the Demo builder role; kept here so a test can check it. Viewing follows from IMPLIED_PERMISSIONS. */
-export const DEMO_BUILDER_DEFAULT_PERMISSIONS: readonly Permission[] = [
+/** What migration 0050 gave the Demo builder role; kept so the test of that migration can check it. Viewing follows from IMPLIED_PERMISSIONS. */
+export const DEMO_BUILDER_0050_PERMISSIONS: readonly Permission[] = [
   'search-indexes:edit',
   'documents:edit',
   'data-sources:edit',
   'search-experiences:edit',
   'playground:use',
   'secrets:use',
+];
+
+/** What migration 0051 gives the Demo builder role (0050's list and chat experiences with their tools); kept so a test can check it. */
+export const DEMO_BUILDER_DEFAULT_PERMISSIONS: readonly Permission[] = [
+  ...DEMO_BUILDER_0050_PERMISSIONS,
+  'ai-experiences:edit',
+  'tools:edit',
 ];
 
 export const VIEWER_DEFAULT_PERMISSIONS: readonly Permission[] = [

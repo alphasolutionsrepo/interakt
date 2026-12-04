@@ -42,6 +42,7 @@ export async function executeMcpTool(toolId: string, input: Record<string, unkno
         serverUrl: conn.serverUrl,
         transport: conn.transport as 'streamable-http' | 'sse',
         authConfig: conn.authConfig,
+        addressPolicy: conn.addressPolicy,
       },
       parsed.toolName,
       input,

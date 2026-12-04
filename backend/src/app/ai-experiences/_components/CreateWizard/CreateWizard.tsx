@@ -16,7 +16,7 @@ import {
  Cpu, Wrench } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useCallback, useRef, useState } from 'react';
-import { generateSlugFromName } from '@/shared/utils/slug';
+
 
 import type { PipelineMode } from '../../_lib/api-client';
 import { useCreateAIExperience, useAIExperienceSlugAvailability } from '../../_lib/hooks/useAIExperiences';
@@ -38,9 +38,11 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
+import { generateSystemInstructions } from '@/features/ai-experience/chat-setup';
 import { GOVERNED_POLICY } from '@/features/ai-experience/execution-policy';
 import { AccessLink } from '@/shared/access/Can';
 import { ProviderModelSelect } from '@/shared/ui/custom/ProviderModelSelect';
+import { generateSlugFromName } from '@/shared/utils/slug';
 
 
 
@@ -107,56 +109,6 @@ const TONE_INSTRUCTIONS: Record<string, string> = {
   enthusiastic: 'Be upbeat, energetic, and encouraging.',
   concise: 'Be brief and to the point. Avoid unnecessary detail.',
 };
-
-/**
- * Generate a default system instruction from experience context.
- * This is the user-editable "layer 1" — backend adds tone, tool awareness, etc. automatically.
- */
-function generateSystemInstructions(
-  experienceName: string,
-  experienceDescription: string,
-  tools: ToolInfo[],
-): string {
-  const parts: string[] = [];
-
-  // Identity
-  if (experienceName) {
-    parts.push(`You are the AI assistant for "${experienceName}".`);
-  } else {
-    parts.push('You are a helpful AI assistant.');
-  }
-
-  // Domain context from description
-  if (experienceDescription.trim()) {
-    parts.push(experienceDescription.trim());
-  }
-
-  // Tool-aware guidance
-  if (tools.length > 0) {
-    const hasSearch = tools.some((t) => t.operation === 'search');
-    const hasLookup = tools.some((t) => t.operation === 'lookup');
-    const hasInspect = tools.some((t) => t.operation === 'inspect');
-    const hasEnumerate = tools.some((t) => t.operation === 'enumerate');
-
-    const capabilities: string[] = [];
-    if (hasSearch) capabilities.push('search for relevant results');
-    if (hasLookup) capabilities.push('look up specific items');
-    if (hasInspect) capabilities.push('inspect available data fields');
-    if (hasEnumerate) capabilities.push('discover available filter values');
-
-    if (capabilities.length > 0) {
-      parts.push(`When users ask questions, use your tools to ${capabilities.join(', ')}. Always present real data from tool results — never make up information.`);
-    }
-
-    if (hasSearch && hasEnumerate) {
-      parts.push('If the user\'s request is vague, ask a clarifying question. Use the enumerate tool to discover valid filter values before applying filters.');
-    } else if (hasSearch) {
-      parts.push('If the user\'s request is vague, ask a clarifying question about what they\'re looking for before searching.');
-    }
-  }
-
-  return parts.join(' ');
-}
 
 /**
  * Build a full prompt preview — mirrors backend buildSystemPrompt logic.
