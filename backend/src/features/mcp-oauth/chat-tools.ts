@@ -329,7 +329,7 @@ const createChatExperienceTool = setupTool({
         const note = `The chat experience could not be created: ${reason}. These could not be removed: ${left.join(', ')}. Remove them in Interakt, or run clean_up_demo for this demo.`;
         return { data: { note, left }, summary: `Could not create chat experience "${input.name}"; ${left.length} ${left.length === 1 ? 'item' : 'items'} could not be removed`, target: { type: 'ai-experience', name: input.name }, outcome: 'failed' };
       }
-      if (expected) throw new ToolRefusal(`${plain((error as Error).message)}. Nothing was created.`);
+      if (expected) throw new ToolRefusal(`${plain((error as Error).message)}.`);
       throw error;
     }
   },

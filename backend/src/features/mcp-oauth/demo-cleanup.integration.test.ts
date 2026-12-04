@@ -599,13 +599,27 @@ describe('a delete that fails', () => {
     const preview = await clean({ demo: d.demo });
     failing.dataSource = true;
     const done = await clean({ demo: d.demo, confirm: preview.data.confirm });
-    expect(done.isError).toBe(false);
+    // Part of the list went and part could not: that is a failure, not a clean-up that is done
+    expect(done.isError).toBe(true);
+    expect(done.data.incomplete).toBe('1 item could not be removed; the rest of the list was. Call clean_up_demo again to show the person what is left.');
     expect(done.data.removed.map((i: { kind: string }) => i.kind)).toEqual(['search experience', 'search index']);
     expect(done.data.kept).toEqual([{ kind: 'data source', name: expect.any(String), reason: 'Could not be removed. Try again.' }]);
     expect(await testDb.db.select().from(dataSources).where(eq(dataSources.id, d.dataSourceId))).toHaveLength(1);
     expect(JSON.stringify(done)).not.toContain('engine said no');
     expect((await tagsOf(d.demo)).map((t) => t.kind)).toEqual(['data-source']);
-    expect((await records())[0]).toMatchObject({ outcome: 'done', summary: 'Cleaned up a demo: removed 2 (1 search experience, 1 search index), kept 1' });
+    expect((await records())[0]).toMatchObject({ outcome: 'failed', summary: 'Cleaned up a demo: removed 2 (1 search experience, 1 search index), could not remove 1, kept 0' });
+  });
+
+  it('reads an empty confirm or owner as left out: the first call still lists, for a role that is not an Admin too', async () => {
+    const d = await makeDemo();
+    const before = await stored();
+    for (const who of [admin, editor]) {
+      const preview = await clean({ demo: d.demo, confirm: '', owner: '  ' }, who);
+      expect(preview.isError).toBe(false);
+      expect(preview.data.willRemove).toHaveLength(3);
+      expect(preview.data.confirm).toMatch(CODE);
+    }
+    expect(await stored()).toBe(before);
   });
 
   it('keeps the data source and the index of an experience that could not be removed, and records a failure when nothing went', async () => {

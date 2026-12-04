@@ -437,7 +437,7 @@ describe('create_chat_experience', () => {
     const indexId = await makeIndex();
     const before = await stored();
     creating.failWith = new ConflictError('Tool "x" is not active');
-    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId] })).rejects.toThrow('Tool "x" is not active. Nothing was created.');
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId] })).rejects.toThrow(/^Tool "x" is not active\.$/);
     expect(await stored()).toBe(before);
   });
 
