@@ -26,6 +26,7 @@ import { tagDemo } from './demo-tag';
 import { experienceSlug, readSources } from './experience-shared';
 import { chatModelProblem } from './model-check';
 import { publicBaseUrl } from './oauth-config';
+import { isPaired } from './pairing';
 import { requireAll, requireAnyExperience, requireAnyOf, requireArea, requireChangeable } from './tool-guards';
 import { readTool, setupTool, ToolRefusal, type ReadTool, type SetupTool } from './tool-types';
 
@@ -110,7 +111,7 @@ const createSearchExperienceTool = setupTool({
       if (problem) throw new ToolRefusal(problem);
     }
 
-    const sources = await readSources(access, input.indexIds, input.externalSourceIds);
+    const sources = await readSources(access, input.indexIds, input.externalSourceIds, 'On the Search experiences page in Interakt, your role can still add this data source to a search experience.');
     checkChosen(input.display ?? {}, sources.candidates);
     const { picks, notes } = suggestDisplay(sources.candidates, input.display);
     // An experience shows one field per role for every source, so a source without the picked field shows nothing there: say which
@@ -199,18 +200,23 @@ async function summarize(experience: SearchExperienceWithIndexes, query: string,
   return { text: cut(text.trim(), SUMMARY_TEXT_CHARS), noAnswer, ...(tokens !== undefined && { tokens }) };
 }
 
+const NEEDS_WRITE_ACCESS = 'Trying an experience shows what its documents say, so it needs write access for this connection. Call request_write_access, then try again.';
+
 const tryExperienceTool = readTool({
   name: 'try_experience',
   title: 'Try search experience',
   areas: ['playground'],
   description:
-    'Tries a search experience or a chat experience (found from its id), as the Test page does. Nothing is changed, and it is not counted as real traffic. '
+    'Tries a search experience or a chat experience (found from its id), as the Test page does. Nothing is changed, and it is not counted as real traffic. It shows what the documents say, so it needs write access for this connection (see request_write_access). '
     + 'A search experience: searches for a phrase and returns the number of results and the top 5 (title and link). Set summary to true to also write the AI summary: that spends AI tokens (at most 10 summaries a minute), so do it only when the person wants to see it. '
     + 'A chat experience: asks it one question (up to 1000 characters) in a new conversation and returns its answer, the tools it used and the card layout it chose. Every chat try spends AI tokens (at most 10 a minute), and summary does not apply. '
     + 'If the results look wrong (no title, no link), check the fields with check_index or the notes from create_search_experience.',
   inputSchema: trySchema,
-  async run({ experienceId, query, summary: wantSummary }, { access }) {
+  async run({ experienceId, query, summary: wantSummary }, { access, grantId }) {
     requireAll(access, 'playground:use');
+    // What a try returns is the documents' own words (titles, links, a summary written from them), and a summary spends tokens:
+    // like check_index's sample document, that goes only to a connection its person granted write access
+    if (!(await isPaired(grantId))) throw new ToolRefusal(NEEDS_WRITE_ACCESS);
     await requireArea('playground');
     const kindFound = await requireAnyExperience(experienceId);
     if (kindFound.kind === 'chat') return tryChat(kindFound.experience, query, wantSummary, access);

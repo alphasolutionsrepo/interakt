@@ -25,7 +25,7 @@ import 'server-only';
 
 import { createHash, randomInt } from 'node:crypto';
 
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 
 import { demosOf, untagDemo, type DemoKind } from './demo-tag';
 import { readCode, showCode } from './pairing';
@@ -36,6 +36,9 @@ import { db } from '@/db/index';
 import { aiExperiences, aiExperienceTools } from '@/db/schema/ai-experience.schema';
 import { dataSources } from '@/db/schema/data-sources.schema';
 import { demoItems } from '@/db/schema/demo-items.schema';
+import { domainKnowledge } from '@/db/schema/domain-knowledge.schema';
+import { indexingBatches } from '@/db/schema/indexing-batches.schema';
+import { ingestionKeyIndexes, ingestionKeys } from '@/db/schema/ingestion-keys.schema';
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { searchExperienceExternalSources, searchExperiences } from '@/db/schema/search-experience.schema';
 import { searchIndex } from '@/db/schema/search-index.schema';
@@ -46,6 +49,7 @@ import type { BuiltInKind } from '@/features/access/built-in';
 import type { Permission } from '@/features/access/permissions';
 import { can, type UserAccess } from '@/features/access/user-access';
 import { deleteAIExperience } from '@/features/ai-experience/ai-experience.service';
+import { LIVE_SOURCES } from '@/features/analytics/analytics.types';
 import { deleteDataSource } from '@/features/data-source/data-source.service';
 import type { Area } from '@/features/feature-switches/areas';
 import { deleteSearchExperience } from '@/features/search-experience/search-experience.service';
@@ -72,8 +76,16 @@ type KindSpec = {
   label: Label;
   /** The item as it is now, or null when it is gone */
   load: (id: string) => Promise<Loaded | null>;
-  /** What outside this clean-up still uses the item, in words ("1 search experience"), or null. `removing` holds "kind:id" of what goes with it. */
-  usedOutside?: (id: string, removing: ReadonlySet<string>) => Promise<string | null>;
+  /**
+   * Why the item is more than the demo's own by now, or null: someone else's work is in it, or it is in use
+   * (the row's last editor alone does not show either). `madeBy` is the person the demo was made as.
+   */
+  notOnlyTheDemos?: (id: string, madeBy: string) => Promise<string | null>;
+  /**
+   * What still uses the item after this clean-up, in a sentence, or null. `removing` holds "kind:id" of what goes
+   * with it; `demo` holds every item of this demo, so a user that is a kept item of the demo is named as that.
+   */
+  usedOutside?: (id: string, removing: ReadonlySet<string>, demo: ReadonlySet<string>) => Promise<string | null>;
   remove: (id: string, userId: string) => Promise<unknown>;
 };
 
@@ -108,10 +120,9 @@ const KINDS: Record<DemoKind, KindSpec> = {
       return row ?? null;
     },
     // A tool a chat experience outside the demo uses stays (deleting it is refused while it is in use), and so does its data source
-    async usedOutside(id, removing) {
+    async usedOutside(id, removing, demo) {
       const users = await db.select({ id: aiExperienceTools.aiExperienceId }).from(aiExperienceTools).where(eq(aiExperienceTools.toolId, id));
-      const outside = users.filter((u) => !removing.has(keyOf('ai-experience', u.id))).length;
-      return usedBy([outside > 0 && count(outside, CHAT)]);
+      return usedBy([{ label: CHAT, keys: users.map((u) => keyOf('ai-experience', u.id)) }], removing, demo);
     },
     remove: deleteTool,
   },
@@ -124,6 +135,14 @@ const KINDS: Record<DemoKind, KindSpec> = {
       const [row] = await db.select({ name: searchExperiences.name, updatedBy: searchExperiences.updatedBy }).from(searchExperiences).where(eq(searchExperiences.id, id)).limit(1);
       return row ?? null;
     },
+    // An experience that was shared may be on a live page or in an AI app by now: its embed code is handed out by share_experience
+    async notOnlyTheDemos(id) {
+      const [row] = await db.select({ mcpAccess: searchExperiences.mcpAccess, allowedOrigins: searchExperiences.allowedOrigins }).from(searchExperiences).where(eq(searchExperiences.id, id)).limit(1);
+      if (!row) return null;
+      if (row.mcpAccess !== 'off') return 'Its AI-app link is on, so AI apps may be searching it. Turn the link off (share_experience with aiAppLink false) and clean up again, or remove it in Interakt.';
+      if ((row.allowedOrigins ?? []).length > 0) return 'It is set up for a website (it has allowed origins), so it may be on a live page. Remove it in Interakt if it should go.';
+      return hasRealSearches(id);
+    },
     remove: deleteSearchExperience,
   },
   'data-source': {
@@ -134,16 +153,15 @@ const KINDS: Record<DemoKind, KindSpec> = {
       const [row] = await db.select({ name: dataSources.name, updatedBy: dataSources.updatedBy }).from(dataSources).where(eq(dataSources.id, id)).limit(1);
       return row ?? null;
     },
-    async usedOutside(id, removing) {
+    async usedOutside(id, removing, demo) {
       const [experiences, usedByTools] = await Promise.all([
         db.select({ id: searchExperienceExternalSources.searchExperienceId }).from(searchExperienceExternalSources).where(eq(searchExperienceExternalSources.dataSourceId, id)),
         db.select({ id: tools.id }).from(tools).where(eq(tools.dataSourceId, id)),
       ]);
-      const outside = {
-        experiences: experiences.filter((e) => !removing.has(keyOf('search-experience', e.id))).length,
-        tools: usedByTools.filter((t) => !removing.has(keyOf('tool', t.id))).length,
-      };
-      return usedBy([outside.experiences > 0 && count(outside.experiences, EXPERIENCE), outside.tools > 0 && count(outside.tools, TOOL)]);
+      return usedBy([
+        { label: EXPERIENCE, keys: experiences.map((e) => keyOf('search-experience', e.id)) },
+        { label: TOOL, keys: usedByTools.map((t) => keyOf('tool', t.id)) },
+      ], removing, demo);
     },
     remove: deleteDataSource,
   },
@@ -156,11 +174,13 @@ const KINDS: Record<DemoKind, KindSpec> = {
       const [row] = await db.select({ name: searchIndex.displayName, updatedBy: searchIndex.updatedBy }).from(searchIndex).where(eq(searchIndex.id, id)).limit(1);
       return row ?? null;
     },
-    async usedOutside(id, removing) {
-      const outside = (await findSearchIndexReferences(id)).filter((r) => !removing.has(keyOf(r.type === 'search_experience' ? 'search-experience' : 'data-source', r.id)));
-      const experiences = outside.filter((r) => r.type === 'search_experience').length;
-      const sources = outside.length - experiences;
-      return usedBy([experiences > 0 && count(experiences, EXPERIENCE), sources > 0 && count(sources, DATA_SOURCE)]);
+    notOnlyTheDemos: othersWorkInIndex,
+    async usedOutside(id, removing, demo) {
+      const references = await findSearchIndexReferences(id);
+      return usedBy([
+        { label: EXPERIENCE, keys: references.filter((r) => r.type === 'search_experience').map((r) => keyOf('search-experience', r.id)) },
+        { label: DATA_SOURCE, keys: references.filter((r) => r.type !== 'search_experience').map((r) => keyOf('data-source', r.id)) },
+      ], removing, demo);
     },
     remove: deleteSearchIndex,
   },
@@ -169,10 +189,62 @@ const KINDS: Record<DemoKind, KindSpec> = {
 /** The order things are removed in: what uses another thing goes before it (an experience, then its tools, then the data source and the index they use) */
 const REMOVAL_ORDER = ['ai-experience', 'search-experience', 'tool', 'data-source', 'search-index'] as const satisfies readonly DemoKind[];
 
-/** "Still used by 1 search experience and 2 tools, which are not part of this demo. ...", or null when nothing outside uses it */
-function usedBy(parts: Array<string | false>): string | null {
-  const used = parts.filter((p): p is string => p !== false);
-  return used.length === 0 ? null : `Still used by ${sentence(used)} that ${used.length === 1 && used[0]!.startsWith('1 ') ? 'is' : 'are'} not part of this demo. Remove that first, or keep this.`;
+/**
+ * "Still used by 1 search experience and 2 tools that are not part of this demo. ..." for users outside the demo,
+ * "Still used by 1 search experience of this demo that is kept. ..." for a kept item of the demo itself, or null
+ * when everything that uses the item goes with it.
+ */
+function usedBy(users: Array<{ label: Label; keys: string[] }>, removing: ReadonlySet<string>, demo: ReadonlySet<string>): string | null {
+  const staying = users.map(({ label, keys }) => ({ label, keys: keys.filter((k) => !removing.has(k)) }));
+  const phrase = (ofDemo: boolean) => {
+    const parts = staying.map(({ label, keys }) => ({ label, n: keys.filter((k) => demo.has(k) === ofDemo).length })).filter(({ n }) => n > 0);
+    return parts.length === 0 ? null : { words: sentence(parts.map(({ label, n }) => count(n, label))), one: parts.length === 1 && parts[0]!.n === 1 };
+  };
+  const outside = phrase(false);
+  const kept = phrase(true);
+  if (!outside && !kept) return null;
+  return [
+    outside && `Still used by ${outside.words} that ${outside.one ? 'is' : 'are'} not part of this demo. Remove that first, or keep this.`,
+    kept && `Still used by ${kept.words} of this demo that ${kept.one ? 'is' : 'are'} kept (see ${kept.one ? 'its' : 'their'} reason). This can go once ${kept.one ? 'that is' : 'those are'} removed.`,
+  ].filter(Boolean).join(' ');
+}
+
+const LEAVE_IT = 'Remove it in Interakt if it should go.';
+
+/**
+ * Whose work besides the demo's is in an index: documents someone else or an ingestion key loaded, an ingestion key
+ * that can still write to it, domain knowledge someone else added or changed. The index's own last editor
+ * (refusalFor) shows none of these.
+ */
+async function othersWorkInIndex(id: string, madeBy: string): Promise<string | null> {
+  const [loads, keys, knowledge] = await Promise.all([
+    db.select({ n: sql<number>`count(*)::int` }).from(indexingBatches)
+      .where(and(eq(indexingBatches.searchIndexId, id), sql`${indexingBatches.createdBy} is distinct from ${madeBy}`)),
+    db.select({ n: sql<number>`count(*)::int` }).from(ingestionKeyIndexes).innerJoin(ingestionKeys, eq(ingestionKeys.id, ingestionKeyIndexes.ingestionKeyId))
+      .where(and(eq(ingestionKeyIndexes.searchIndexId, id), isNull(ingestionKeys.revokedAt))),
+    db.select({ n: sql<number>`count(*)::int` }).from(domainKnowledge)
+      .where(and(eq(domainKnowledge.searchIndexId, id), sql`(${domainKnowledge.createdBy} is distinct from ${madeBy} or (${domainKnowledge.updatedBy} is not null and ${domainKnowledge.updatedBy} <> ${madeBy}))`)),
+  ]);
+  if ((loads[0]?.n ?? 0) > 0) return `Documents were loaded into it by someone else or with an ingestion key since this demo made it. ${LEAVE_IT}`;
+  if ((keys[0]?.n ?? 0) > 0) return `An ingestion key can load documents into it, so something else may depend on it. ${LEAVE_IT}`;
+  if ((knowledge[0]?.n ?? 0) > 0) return `Someone else added or changed its domain knowledge since this demo made it. ${LEAVE_IT}`;
+  return null;
+}
+
+/** Whether a search experience has had searches that were not tests (a website or an AI app using it), in words, or null */
+async function hasRealSearches(id: string): Promise<string | null> {
+  try {
+    const { analyticsDB } = await import('@/db/index');
+    // No analytics database: nothing is recorded, so there is nothing to go by
+    if (!analyticsDB) return null;
+    const { searchEvents } = await import('@/db/analytics-schema');
+    const [row] = await analyticsDB.select({ id: searchEvents.id }).from(searchEvents)
+      .where(and(eq(searchEvents.experienceId, id), inArray(searchEvents.source, [...LIVE_SOURCES]))).limit(1);
+    return row ? `It has had real searches (not tests), so it may be on a live page. ${LEAVE_IT}` : null;
+  } catch (error) {
+    logger.error('Checking a demo search experience for real searches failed', error instanceof Error ? error : new Error(String(error)), { experienceId: id });
+    return 'Whether it has had real searches could not be checked just now, so it is kept. Try again shortly.';
+  }
 }
 
 // ── The plan ─────────────────────────────────────────────────────────────────
@@ -181,6 +253,8 @@ type Item = { kind: DemoKind; id: string; name: string };
 type Kept = Item & { reason: string };
 type Plan = { remove: Item[]; keep: Kept[]; stale: Array<{ kind: DemoKind; id: string }>; fingerprint: string };
 type Tag = { kind: string; itemId: string; userId: string };
+
+const demoKeys = (tags: Tag[]): ReadonlySet<string> => new Set(tags.map((t) => keyOf(t.kind, t.itemId)));
 
 const sha = (text: string) => createHash('sha256').update(text).digest('hex');
 
@@ -211,6 +285,7 @@ async function planCleanup(access: UserAccess, demo: string, owner: string, tags
   const keep: Kept[] = [];
   const stale: Plan['stale'] = [];
   const removing = new Set<string>();
+  const inDemo = demoKeys(tags);
   for (const kind of REMOVAL_ORDER) {
     const spec = KINDS[kind];
     for (const tag of tags.filter((t) => t.kind === kind)) {
@@ -220,7 +295,10 @@ async function planCleanup(access: UserAccess, demo: string, owner: string, tags
         continue;
       }
       const item = { kind, id: tag.itemId, name: loaded.name };
-      const reason = (await refusalFor(access, spec, tag.itemId, loaded, tag.userId)) ?? (await spec.usedOutside?.(tag.itemId, removing)) ?? null;
+      const reason = (await refusalFor(access, spec, tag.itemId, loaded, tag.userId))
+        ?? (await spec.notOnlyTheDemos?.(tag.itemId, tag.userId))
+        ?? (await spec.usedOutside?.(tag.itemId, removing, inDemo))
+        ?? null;
       if (reason) {
         keep.push({ ...item, reason });
       } else {
@@ -284,18 +362,22 @@ function breakdown(removed: Item[]): string {
 }
 
 /** The id of the person with this email, or a refusal */
-async function ownerIdOf(email: string): Promise<string> {
-  const [row] = await db.select({ id: user.id }).from(user).where(sql`lower(${user.email}) = ${email.trim().toLowerCase()}`).limit(1);
-  if (!row) throw new ToolRefusal('No person with that email was found. Check the address.');
-  return row.id;
+async function ownerOf(email: string): Promise<{ id: string; email: string }> {
+  const rows = await db.select({ id: user.id, email: user.email }).from(user).where(sql`lower(${user.email}) = ${email.trim().toLowerCase()}`).limit(2);
+  if (rows.length === 0) throw new ToolRefusal('No person with that email was found. Check the address.');
+  // Emails that differ only in capitals: an exact match is that person, otherwise it cannot be told who is meant
+  const exact = rows.find((r) => r.email === email.trim());
+  if (rows.length > 1 && !exact) throw new ToolRefusal('More than one person has that email with different capital letters. Give the email exactly as it is shown on the Users page.');
+  return exact ?? rows[0]!;
 }
 
 /** Why no demo was found, in words that say what to do next */
 async function noDemoMessage(access: UserAccess, demo: string, owner: string): Promise<string> {
   if (owner !== access.userId) return `No demo called "${demo}" was found for that person.`;
   if (access.isAdmin) {
-    const others = await db.selectDistinct({ email: user.email }).from(demoItems).innerJoin(user, eq(user.id, demoItems.userId)).where(eq(demoItems.demoName, demo));
-    if (others.length > 0) return `None of your demos is called "${demo}". Demos with that name belong to: ${others.map((o) => o.email).join(', ')}. Call again with owner set to one of them.`;
+    // How many, not who: the answer goes to the AI app, and other people's emails are not its to hold
+    const others = await db.selectDistinct({ userId: demoItems.userId }).from(demoItems).where(eq(demoItems.demoName, demo));
+    if (others.length > 0) return `None of your demos is called "${demo}". ${others.length === 1 ? '1 other person has' : `${others.length} other people have`} a demo with that name. Call again with owner set to that person's email.`;
   }
   const names = (await demosOf(access.userId)).map((d) => d.name);
   return `No demo called "${demo}" was found among your demos. ${names.length > 0 ? `Your demos: ${names.join(', ')}.` : 'You have not made any demos.'}`;
@@ -337,7 +419,7 @@ async function preview(demo: string, plan: Plan, grantId: string): Promise<Setup
 }
 
 /** The second call: removes the confirmed list in order, re-checking each item against what was actually removed so far */
-async function removeAll(access: UserAccess, demo: string, plan: Plan): Promise<SetupToolResult> {
+async function removeAll(access: UserAccess, demo: string, plan: Plan, inDemo: ReadonlySet<string>, ownerEmail?: string): Promise<SetupToolResult> {
   const removed: Item[] = [];
   const kept: Kept[] = [...plan.keep];
   const gone = new Set<string>();
@@ -346,7 +428,7 @@ async function removeAll(access: UserAccess, demo: string, plan: Plan): Promise<
     const spec = KINDS[item.kind];
     const keepIt = (reason: string) => kept.push({ ...item, reason });
     try {
-      const used = await spec.usedOutside?.(item.id, gone);
+      const used = await spec.usedOutside?.(item.id, gone, inDemo);
       if (used) { keepIt(used); continue; }
       await spec.remove(item.id, access.userId);
     } catch (error) {
@@ -368,7 +450,7 @@ async function removeAll(access: UserAccess, demo: string, plan: Plan): Promise<
   const failed = errored && removed.length === 0;
   return {
     data: { demo, removed: removed.map(describeItem), kept: kept.map((k) => ({ ...describeItem(k), reason: k.reason })), staleTagsRemoved },
-    summary: `Cleaned up a demo: removed ${removed.length}${breakdown(removed)}, kept ${kept.length}`,
+    summary: `Cleaned up a demo${ownerEmail ? ` of ${ownerEmail}` : ''}: removed ${removed.length}${breakdown(removed)}, kept ${kept.length}`,
     target: { type: 'demo', name: demo },
     ...(failed && { outcome: 'failed' as const }),
   };
@@ -382,13 +464,16 @@ export const cleanUpDemoTool = setupTool({
     'Removes what you made for one demo (the search experience, data source and search index made under the same demo label), in two steps. '
     + 'First call it with just the demo label: it lists what it would remove and what it keeps with the reason, changes nothing, and returns a confirm value valid for 10 minutes. '
     + 'Show the person the list and ask them to confirm; only if they agree, call it again with the same demo and that confirm value (the person never types it). If anything changed in between, nothing is removed. '
-    + 'It keeps anything the person\'s role may not delete, anything someone else changed since the demo made it, and any index or data source that something outside the demo uses. '
+    + 'It keeps anything the person\'s role may not delete, anything someone else changed or loaded documents into since the demo made it, a search experience that is in use (its AI-app link is on, it has allowed origins, or it has had real searches), and any index or data source that something else still uses. '
     + 'It cleans up only your own demos; an Admin can pass owner (a person\'s email) for that person\'s demo of that name.',
   inputSchema: cleanUpSchema,
   async run(input, { access, grantId }) {
+    // Taken first, whatever was typed and whatever is refused below: a refused try always uses the confirmation up, as the refusal says
+    const record = input.confirm === undefined ? null : await takeConfirm(grantId);
     requireAnyOf(access, ...Object.values(KINDS).map((k) => k.permission));
     if (input.owner !== undefined && !access.isAdmin) throw new ToolRefusal('Only an Admin can clean up someone else\'s demo.');
-    const owner = input.owner === undefined ? access.userId : await ownerIdOf(input.owner);
+    const other = input.owner === undefined ? undefined : await ownerOf(input.owner);
+    const owner = other?.id ?? access.userId;
     const tags = await db.select({ kind: demoItems.kind, itemId: demoItems.itemId, userId: demoItems.userId }).from(demoItems)
       .where(and(eq(demoItems.demoName, input.demo), inArray(demoItems.kind, Object.keys(KINDS)), eq(demoItems.userId, owner)));
     if (tags.length === 0) throw new ToolRefusal(await noDemoMessage(access, input.demo, owner));
@@ -396,11 +481,9 @@ export const cleanUpDemoTool = setupTool({
     if (input.confirm === undefined) return preview(input.demo, await planCleanup(access, input.demo, owner, tags), grantId);
 
     const typed = readCode(input.confirm);
-    // Taken first, whatever was typed: a refused try always uses the code up, as the refusal says
-    const record = await takeConfirm(grantId);
     if (!typed || !record) throw new ToolRefusal(NOT_VALID);
     const plan = await planCleanup(access, input.demo, owner, tags);
     if (record.codeHash !== sha(typed) || record.fingerprint !== plan.fingerprint) throw new ToolRefusal(NOT_VALID);
-    return removeAll(access, input.demo, plan);
+    return removeAll(access, input.demo, plan, demoKeys(tags), other && other.id !== access.userId ? other.email : undefined);
   },
 });

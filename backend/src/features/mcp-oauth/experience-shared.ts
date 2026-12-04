@@ -27,8 +27,9 @@ type Sources = { indexes: Array<{ id: string; name: string }>; externals: Array<
  * that searches with a stored key is used only by a person who may use that key, by the same rule
  * as the Data sources pages (assertMayUseSecretsAs): a role that manages secrets, or one that uses
  * keys an Admin marked for demos. For search experiences and chat assistants alike.
+ * `elsewhere` is added to that refusal: what the admin pages still let the role do with the source.
  */
-export async function readSources(access: UserAccess, indexIds: string[], externalIds: string[]): Promise<Sources> {
+export async function readSources(access: UserAccess, indexIds: string[], externalIds: string[], elsewhere?: string): Promise<Sources> {
   const sources: Sources = { indexes: [], externals: [], candidates: [], fieldsOf: [] };
   for (const id of new Set(indexIds)) {
     const index = await requireIndex(id);
@@ -46,7 +47,7 @@ export async function readSources(access: UserAccess, indexIds: string[], extern
     try {
       await assertMayUseSecretsAs(access, 'data-source', source);
     } catch (error) {
-      if (error instanceof AccessDeniedError) throw new ToolRefusal(`"${source.name}" searches with a stored key your role may not use. ${error.message}`);
+      if (error instanceof AccessDeniedError) throw new ToolRefusal(`"${source.name}" searches with a stored key your role may not use through an AI app. ${error.message}${elsewhere ? ` ${elsewhere}` : ''}`);
       throw error;
     }
     sources.externals.push({ id, name: source.name });
