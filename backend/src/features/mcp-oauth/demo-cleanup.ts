@@ -3,11 +3,12 @@
 /**
  * clean_up_demo: removes what an AI app made for one demo (the items tagged with the demo's
  * name, demo-tag.ts), in two steps because it deletes:
- *  1. Without a confirm code it only looks: it lists what it would remove and what it keeps (each
- *     with its reason), writes nothing but a short-lived confirm record, and gives a code.
+ *  1. Without `confirm` it only looks: it lists what it would remove and what it keeps (each
+ *     with its reason), writes nothing but a short-lived confirm record, and gives the app a
+ *     confirmation value. The person is only asked to confirm: they never see or type it.
  *  2. With that code it removes exactly that list, in an order that frees each item before the
- *     one it depends on. The code is valid 10 minutes, once, for this connection and for exactly
- *     that list: if anything changed in between, or the code is wrong, nothing is removed.
+ *     one it depends on. The value is valid 10 minutes, once, for this connection and for exactly
+ *     that list: if anything changed in between, or the value is wrong, nothing is removed.
  * The confirm record is an oauth_records row of the connection (kind DemoCleanup, its grant_id set),
  * so Disconnect and the hourly cleanup remove it like the connection's other records. A new
  * server is built for every request, so the record has to live in the database.
@@ -250,13 +251,13 @@ async function takeConfirm(grantId: string): Promise<{ codeHash: string; fingerp
   return row ? { codeHash: String(row.payload.codeHash), fingerprint: String(row.payload.fingerprint) } : null;
 }
 
-const NOT_VALID = 'That confirm code is not valid for this list (it expired, was used, or the demo changed). Nothing was removed. The code is used up and cannot be tried again: call clean_up_demo without confirm to ask for the list again and get a new code.';
+const NOT_VALID = 'That confirmation is no longer valid for this list (it expired, was already used, or the demo changed). Nothing was removed. Call clean_up_demo without confirm to show the person the list again and ask them to confirm.';
 
 // ── The tool ─────────────────────────────────────────────────────────────────
 
 const cleanUpSchema = z.object({
   demo: z.string().min(1).max(200).describe('The demo label the items were made under (the `demo` you passed when making them, or the name of the first item)'),
-  confirm: z.string().max(20).optional().describe('The confirm code from the first call. Leave out to see what would be removed'),
+  confirm: z.string().max(20).optional().describe('The confirm value the first call returned, passed back once the person has confirmed. Leave out to see what would be removed'),
   owner: z.string().max(200).optional().describe('Admin only: the email of the person whose demo of this name to clean up, instead of your own'),
 });
 
@@ -327,7 +328,7 @@ async function preview(demo: string, plan: Plan, grantId: string): Promise<Setup
       staleTags: plan.stale.length,
       confirm: code,
       expiresInMinutes: CONFIRM_MINUTES,
-      next: 'Show the person this list. If they agree, call clean_up_demo again with the same demo and this confirm code.',
+      next: 'Show the person this list and ask them to confirm. Only if they agree, call clean_up_demo again with the same demo and this confirm value. Do not ask the person to type anything, and do not call it a code.',
     },
     summary: `Looked at a demo clean-up: ${plan.remove.length} to remove`,
     target: { type: 'demo', name: demo },
@@ -379,8 +380,8 @@ export const cleanUpDemoTool = setupTool({
   destructive: true,
   description:
     'Removes what you made for one demo (the search experience, data source and search index made under the same demo label), in two steps. '
-    + 'First call it with just the demo label: it lists what it would remove and what it keeps with the reason, changes nothing, and returns a confirm code valid for 10 minutes. '
-    + 'Show the person the list; only if they agree, call it again with the same demo and that code. If anything changed in between, nothing is removed. '
+    + 'First call it with just the demo label: it lists what it would remove and what it keeps with the reason, changes nothing, and returns a confirm value valid for 10 minutes. '
+    + 'Show the person the list and ask them to confirm; only if they agree, call it again with the same demo and that confirm value (the person never types it). If anything changed in between, nothing is removed. '
     + 'It keeps anything the person\'s role may not delete, anything someone else changed since the demo made it, and any index or data source that something outside the demo uses. '
     + 'It cleans up only your own demos; an Admin can pass owner (a person\'s email) for that person\'s demo of that name.',
   inputSchema: cleanUpSchema,

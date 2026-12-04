@@ -172,6 +172,8 @@ describe('the first call only looks', () => {
     expect(answer.data.confirm).toMatch(CODE);
     expect(answer.data.expiresInMinutes).toBe(10);
     expect(answer.data.next).toMatch(/Show the person this list/);
+    // The app asks the person to confirm and passes the value itself: the person never types anything
+    expect(answer.data.next).toMatch(/ask them to confirm.*Do not ask the person to type anything/);
     expect(await stored()).toBe(before);
     expect(await records()).toEqual([]);
     // Only the confirm record, tied to the connection so Disconnect removes it with the rest
@@ -216,7 +218,9 @@ describe('the second call removes', () => {
     const first = await clean({ demo: d.demo });
     const wrong = await clean({ demo: d.demo, confirm: first.data.confirm === '000-000' ? '111-111' : '000-000' });
     expect(wrong.isError).toBe(true);
-    expect(wrong.text).toMatch(/not valid for this list.*Nothing was removed\. The code is used up.*ask for the list again/);
+    expect(wrong.text).toMatch(/no longer valid for this list.*Nothing was removed\. Call clean_up_demo without confirm to show the person the list again and ask them to confirm\./);
+    // Nothing the person reads calls the confirmation a code: they only say yes
+    expect(wrong.text).not.toMatch(/\bcode\b/i);
     expect(await stored()).toBe(before);
     // A wrong try uses the code up: the right one no longer works either
     expect((await clean({ demo: d.demo, confirm: first.data.confirm })).isError).toBe(true);
