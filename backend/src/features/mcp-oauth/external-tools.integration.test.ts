@@ -216,7 +216,7 @@ describe.each(ENGINES)('$label answering that it refuses the key', ({ provider, 
     const answer = (await handlers.get(tool.name)!({ name, provider, url, indexName, secretName: 'marked_key', ...extra })) as { isError?: boolean; content: Array<{ text: string }> };
 
     expect(answer.isError).toBe(true);
-    expect(JSON.parse(answer.content[0].text).note).toBe(`The index refused the key (${label} answered ${status}). Check the key saved as "marked_key" and try again.`);
+    expect(JSON.parse(answer.content[0].text).note).toBe(`The index refused the key (${label} answered ${status}). Check the key saved as "marked_key"${status === 403 ? ` and the index name "${indexName}"` : ''} and try again.`);
     expect((await rows()).filter((r) => r.name === name)).toEqual([]);
     expect((await testDb.db.select().from(demoItems)).length).toBe(tags);
     const records = await testDb.db.select().from(aiAppActivity);
