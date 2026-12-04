@@ -302,10 +302,13 @@ const NOT_VALID = 'That confirmation is no longer valid for this list (it expire
 
 // ── The tool ─────────────────────────────────────────────────────────────────
 
+/** An AI app often sends "" for an input it leaves out: read as left out, not as a value */
+const blankAsLeftOut = <T extends z.ZodTypeAny>(schema: T) => z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), schema);
+
 const cleanUpSchema = z.object({
   demo: z.string().min(1).max(200).describe('The demo label the items were made under (the `demo` you passed when making them, or the name of the first item)'),
-  confirm: z.string().max(20).optional().describe('The confirm value the first call returned, passed back once the person has confirmed. Leave out to see what would be removed'),
-  owner: z.string().max(200).optional().describe('Admin only: the email of the person whose demo of this name to clean up, instead of your own'),
+  confirm: blankAsLeftOut(z.string().max(20).optional()).describe('The confirm value the first call returned, passed back once the person has confirmed. Leave out to see what would be removed'),
+  owner: blankAsLeftOut(z.string().max(200).optional()).describe('Admin only: the email of the person whose demo of this name to clean up, instead of your own'),
 });
 
 const describeItem = ({ kind, name }: Item) => ({ kind: KINDS[kind].label.one, name });
@@ -392,7 +395,7 @@ async function removeAll(access: UserAccess, demo: string, plan: Plan, inDemo: R
   const removed: Item[] = [];
   const kept: Kept[] = [...plan.keep];
   const gone = new Set<string>();
-  let errored = false;
+  let couldNot = 0;
   for (const item of plan.remove) {
     const spec = KINDS[item.kind];
     const keepIt = (reason: string) => kept.push({ ...item, reason });
@@ -404,7 +407,7 @@ async function removeAll(access: UserAccess, demo: string, plan: Plan, inDemo: R
       if (error instanceof SearchIndexInUseError) {
         keepIt('Now used by something outside this demo. Remove that first, or keep this.');
       } else {
-        errored = true;
+        couldNot++;
         logger.error('Removing a demo item failed', error instanceof Error ? error : new Error(String(error)), { kind: item.kind, itemId: item.id, userId: access.userId });
         keepIt('Could not be removed. Try again.');
       }
@@ -415,11 +418,18 @@ async function removeAll(access: UserAccess, demo: string, plan: Plan, inDemo: R
     await clearTags([item]);
   }
   const staleTagsRemoved = await clearTags(plan.stale);
-  // Only a delete that really failed is a failure: items kept because something now uses them are an answer, not an error
-  const failed = errored && removed.length === 0;
+  // A delete that really failed makes the run a failure, also when other items went: it is not filed as done.
+  // Items kept because something now uses them are an answer, not an error.
+  const failed = couldNot > 0;
   return {
-    data: { demo, removed: removed.map(describeItem), kept: kept.map((k) => ({ ...describeItem(k), reason: k.reason })), staleTagsRemoved },
-    summary: `Cleaned up a demo${ownerEmail ? ` of ${ownerEmail}` : ''}: removed ${removed.length}${breakdown(removed)}, kept ${kept.length}`,
+    data: {
+      demo,
+      removed: removed.map(describeItem),
+      kept: kept.map((k) => ({ ...describeItem(k), reason: k.reason })),
+      staleTagsRemoved,
+      ...(failed && { incomplete: `${count(couldNot, { one: 'item', many: 'items' })} could not be removed${removed.length > 0 ? '; the rest of the list was' : ''}. Call clean_up_demo again to show the person what is left.` }),
+    },
+    summary: `Cleaned up a demo${ownerEmail ? ` of ${ownerEmail}` : ''}: removed ${removed.length}${breakdown(removed)}, ${failed ? `could not remove ${couldNot}, ` : ''}kept ${kept.length - couldNot}`,
     target: { type: 'demo', name: demo },
     ...(failed && { outcome: 'failed' as const }),
   };
