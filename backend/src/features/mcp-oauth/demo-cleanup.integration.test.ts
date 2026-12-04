@@ -660,6 +660,20 @@ describe('a chat demo', () => {
     expect((await records())[0]!.summary).toMatch(/^Cleaned up a demo: removed \d+ \(1 chat experience, \d tools, 1 data source, 1 search index\), kept 0$/);
   });
 
+  it('keeps a chat experience that has allowed origins, and with it the tools, data source and index it uses, each named as part of this demo', async () => {
+    const d = await makeChatDemo();
+    const [row] = await testDb.db.select({ accessConfig: aiExperiences.accessConfig }).from(aiExperiences).where(eq(aiExperiences.id, d.experienceId));
+    await testDb.db.update(aiExperiences).set({ accessConfig: { ...row!.accessConfig, allowedOrigins: ['https://shop.example.test'] } }).where(eq(aiExperiences.id, d.experienceId));
+    const preview = await clean({ demo: d.demo });
+    expect(preview.data).not.toHaveProperty('willRemove');
+    const reasons = Object.fromEntries(preview.data.willKeep.map((k: { kind: string; reason: string }) => [k.kind, k.reason]));
+    expect(reasons['chat experience']).toBe('It is set up for a website (it has allowed origins), so it may be on a live page. Remove it in Interakt if it should go.');
+    expect(reasons.tool).toBe('Still used by 1 chat experience of this demo that is kept (see its reason). This can go once that is removed.');
+    expect(reasons['data source']).toMatch(/^Still used by \d tools of this demo that are kept \(see their reason\)\. This can go once those are removed\.$/);
+    expect(reasons['search index']).toBe('Still used by 1 data source of this demo that is kept (see its reason). This can go once that is removed.');
+    expect(await testDb.db.select().from(aiExperiences).where(eq(aiExperiences.id, d.experienceId))).toHaveLength(1);
+  });
+
   it('keeps a tool a chat experience outside the demo uses, and the data source and index behind it', async () => {
     const d = await makeChatDemo();
     // A second assistant on the same index reuses the tools, and is not part of this demo

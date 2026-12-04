@@ -169,12 +169,13 @@ async function undo(made: Made, userId: string): Promise<string[]> {
     else experienceLeft = true;
   }
 
-  // The tools: those recorded, and any a failed tool-making left behind (on a data source made here, all of its tools; on one that was there, those it did not have before)
+  // The tools: those recorded, and any a failed tool-making left behind. Those are found on the data sources this call
+  // touched as tools this person made that were not there before; a tool someone else added in the meantime is theirs and stays.
   const toolsToRemove = new Map(made.tools.map((t) => [t.id, t.name]));
   const looked = [...made.sources.map((s) => [s.id, new Set<string>()] as const), ...made.before];
   for (const [dataSourceId, had] of looked) {
     for (const tool of await getToolsByDataSourceId(dataSourceId).catch(() => [])) {
-      if (!had.has(tool.id)) toolsToRemove.set(tool.id, tool.name);
+      if (!had.has(tool.id) && tool.createdBy === userId) toolsToRemove.set(tool.id, tool.name);
     }
   }
   let toolLeft = false;

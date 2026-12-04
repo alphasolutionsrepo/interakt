@@ -108,6 +108,11 @@ const KINDS: Record<DemoKind, KindSpec> = {
       const [row] = await db.select({ name: aiExperiences.name, updatedBy: aiExperiences.updatedBy }).from(aiExperiences).where(eq(aiExperiences.id, id)).limit(1);
       return row ?? null;
     },
+    // A chat experience set up for a website may be on a live page: its embed code is handed out by share_experience
+    async notOnlyTheDemos(id) {
+      const [row] = await db.select({ accessConfig: aiExperiences.accessConfig }).from(aiExperiences).where(eq(aiExperiences.id, id)).limit(1);
+      return (row?.accessConfig?.allowedOrigins ?? []).length > 0 ? `It is set up for a website (it has allowed origins), so it may be on a live page. ${LEAVE_IT}` : null;
+    },
     remove: deleteAIExperience,
   },
   tool: {

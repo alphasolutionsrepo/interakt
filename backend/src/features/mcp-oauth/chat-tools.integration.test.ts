@@ -49,7 +49,8 @@ vi.mock('@/features/search/providers', async (original) => {
   const engine = { name: 'elasticsearch', search, getDocument: vi.fn(), autocomplete: vi.fn() };
   return { ...(await providersWithMemoryEngine(original)), providerRegistry: { list: () => [engine], get: () => engine }, initializeSearchProviders: vi.fn() };
 });
-vi.mock('./pairing', () => ({ isPaired: async () => true, currentCode: async () => ({ code: '000000', secondsLeft: 60 }), codeInstructions: () => 'Enter the code.' }));
+const pairing = vi.hoisted(() => ({ paired: true }));
+vi.mock('./pairing', () => ({ isPaired: async () => pairing.paired, currentCode: async () => ({ code: '000000', secondsLeft: 60 }), codeInstructions: () => 'Enter the code.' }));
 const logs = vi.hoisted(() => [] as LogLine[]);
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
 
@@ -87,7 +88,7 @@ vi.mock('@/features/ai-experience/ai-experience.service', async (original) => {
   return { ...real, createAIExperience: async (...args: Parameters<typeof real.createAIExperience>) => { if (creating.rival) { await real.createAIExperience({ ...args[0], toolIds: [] }, creating.rival.userId); creating.rival = undefined; } if (creating.failWith) throw creating.failWith; return real.createAIExperience(...args); } };
 });
 // The tools service, with making tools failing partway on a call, and removing a tool failing, on demand
-const tooling = vi.hoisted(() => ({ calls: 0, failOnCall: 0, failDelete: false }));
+const tooling = vi.hoisted(() => ({ calls: 0, failOnCall: 0, failDelete: false, meanwhile: undefined as undefined | ((dataSourceId: string) => Promise<void>) }));
 vi.mock('@/features/tools/tools.service', async (original) => {
   const real = (await original()) as typeof import('@/features/tools/tools.service');
   return {
@@ -95,7 +96,12 @@ vi.mock('@/features/tools/tools.service', async (original) => {
     createToolsForDataSource: async (...args: Parameters<typeof real.createToolsForDataSource>) => {
       const made = await real.createToolsForDataSource(...args);
       // The tools are made, and then the call fails: what it made is not handed back
-      if (++tooling.calls === tooling.failOnCall) throw new Error('tools broke partway');
+      if (++tooling.calls === tooling.failOnCall) {
+        // What someone else does to the same data source before this call undoes its own work
+        await tooling.meanwhile?.(args[0]);
+        tooling.meanwhile = undefined;
+        throw new Error('tools broke partway');
+      }
       return made;
     },
     deleteTool: async (...args: Parameters<typeof real.deleteTool>) => (tooling.failDelete ? Promise.reject(new Error('tool delete refused')) : real.deleteTool(...args)),
@@ -483,6 +489,27 @@ describe('create_chat_experience', () => {
     expect(await testDb.db.select().from(dataSources).where(eq(dataSources.searchIndexId, indexId))).toHaveLength(1);
   });
 
+  it('leaves a tool someone else added to a reused data source while the call ran, and takes away only its own', async () => {
+    const indexId = await makeIndex();
+    await call('create_chat_experience', { name: nextName(), indexIds: [indexId] });
+    const [lookup] = await testDb.db.select().from(tools).where(eq(tools.operation, 'lookup'));
+    await testDb.db.delete(aiExperienceTools).where(eq(aiExperienceTools.toolId, lookup!.id));
+    await testDb.db.delete(tools).where(eq(tools.id, lookup!.id));
+    const before = (await testDb.db.select({ id: tools.id }).from(tools)).map((t) => t.id).sort();
+    const COLLEAGUE = '00000000-0000-4000-8000-0000000000c9';
+    let theirs = '';
+    tooling.meanwhile = async (dataSourceId) => {
+      const [row] = await testDb.db.insert(tools).values({ name: 'Colleague lookup', slug: `colleague-lookup-${++n}`, aiDescription: 'Finds things', dataSourceId, createdBy: COLLEAGUE } as never).returning();
+      theirs = row!.id;
+    };
+    tooling.calls = 0;
+    tooling.failOnCall = 1;
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId] })).rejects.toThrow('tools broke partway');
+    expect(theirs).not.toBe('');
+    // This call's own half-made tool is gone; the colleague's is still there, with everything the data source had
+    expect((await testDb.db.select({ id: tools.id }).from(tools)).map((t) => t.id).sort()).toEqual([...before, theirs].sort());
+  });
+
   it('names exactly what is left when a removal fails, and records the failure', async () => {
     const indexId = await makeIndex();
     afterSaving.fails = new Error('read back failed');
@@ -558,6 +585,19 @@ async function makeChat(extra: Record<string, unknown> = {}): Promise<string> {
 }
 
 describe('try_experience on a chat experience', () => {
+  it('is refused on a connection without write access before the assistant is asked anything, and answers once it has it', async () => {
+    const experienceId = await makeChat();
+    const before = model.calls.length;
+    pairing.paired = false;
+    try {
+      await expect(call('try_experience', { experienceId, query: 'Do you have jackets?' })).rejects.toThrow('Trying an experience shows what its documents say, so it needs write access for this connection. Call request_write_access, then try again.');
+      expect(model.calls.length).toBe(before);
+    } finally {
+      pairing.paired = true;
+    }
+    expect((await call('try_experience', { experienceId, query: 'Do you have jackets?' })).data.answer).toBeTruthy();
+  });
+
   it('asks the question, and returns the answer, the tools it used with their result counts, the tokens, and says it spent tokens', async () => {
     const experienceId = await makeChat();
     const out = await call('try_experience', { experienceId, query: 'Do you have jackets?' });
