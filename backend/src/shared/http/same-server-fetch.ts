@@ -14,7 +14,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-import { AddressNotAllowedError, agentFor, assertLiteralAllowed, type AddressPolicy } from './guarded-agent';
+import { AddressNotAllowedError, assertLiteralAllowed, dispatcherFor, type AddressPolicy } from './guarded-agent';
 
 /** The address policy of the calls made inside `run`, for a source whose address the server limits */
 const policies = new AsyncLocalStorage<AddressPolicy | undefined>();
@@ -50,7 +50,7 @@ export async function fetchOnSameServer(url: string, init: RequestInit): Promise
     assertLiteralAllowed(current, policy);
     let response: Response;
     try {
-      response = await fetch(current, { ...request, redirect: 'manual', dispatcher: agentFor(policy) } as RequestInit);
+      response = await fetch(current, { ...request, redirect: 'manual', dispatcher: await dispatcherFor(current, policy) } as RequestInit);
     } catch (error) {
       // fetch reports a refused address as a failed fetch; the refusal itself says more
       if ((error as { cause?: unknown })?.cause instanceof AddressNotAllowedError) throw (error as { cause: unknown }).cause;
