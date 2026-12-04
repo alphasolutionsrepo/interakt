@@ -21,6 +21,7 @@ describe('which permission opens which page', () => {
     expect(permissionsForPage('/search-experiences/abc/edit')).toEqual(['search-experiences:edit']);
     expect(permissionsForPage('/search-experiences/abc')).toEqual(['search-experiences:view']);
     expect(permissionsForPage('/search-indexes/abc/upload')).toEqual(['documents:edit']);
+    expect(permissionsForPage('/account/ai-apps/upload/abc')).toEqual(['documents:edit']);
     expect(permissionsForPage('/experiences')).toEqual(['search-experiences:view', 'ai-experiences:view']);
   });
 

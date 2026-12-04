@@ -58,6 +58,7 @@ import {
     type FieldMappingConfig,
     getFieldMappingConfig,
 } from '@/features/search-index';
+import { displayNameOf, inferFieldType } from '@/features/search-index/field-suggestions';
 import { cn } from '@/lib/utils';
 import { builtInGateFor } from '@/shared/access/ActionControls';
 import { LockedPage } from '@/shared/access/PageAccessGate';
@@ -310,37 +311,6 @@ export default function FieldMappingsPage() {
         }
     }, [fields]);
 
-    // ── Client-side type inference (mirrors server logic for preview) ──
-    function inferFieldType(value: unknown): string {
-        if (value === null || value === undefined) return 'keyword';
-        if (typeof value === 'boolean') return 'boolean';
-        if (typeof value === 'number') return 'number';
-        if (typeof value === 'string') {
-            if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) return 'datetime';
-            if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return 'date';
-            if (/^https?:\/\//.test(value)) {
-                if (/\.(jpg|jpeg|png|gif|webp|svg|bmp|ico)(\?|$)/i.test(value)) return 'image_url';
-                return 'url';
-            }
-            if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return 'email';
-            return value.length > 100 ? 'text' : 'keyword';
-        }
-        if (Array.isArray(value)) {
-            if (value.length > 0 && typeof value[0] === 'object' && value[0] !== null) return 'json';
-            return 'array';
-        }
-        if (typeof value === 'object') return 'json';
-        return 'keyword';
-    }
-
-    function generateDisplayName(fieldName: string): string {
-        const last = fieldName.includes('.') ? fieldName.split('.').pop()! : fieldName;
-        return last
-            .replace(/([a-z])([A-Z])/g, '$1 $2')
-            .replace(/[_-]+/g, ' ')
-            .replace(/\b\w/g, c => c.toUpperCase());
-    }
-
     // Handle JSON parsed — parse source fields, then show review dialog if new fields needed
     const handleJsonParsed = useCallback((json: unknown, _source: 'paste' | 'upload') => {
         setIsProcessing(true);
@@ -376,7 +346,7 @@ export default function FieldMappingsPage() {
                 inferred.push({
                     fieldName,
                     inferredType: inferFieldType(value),
-                    displayName: generateDisplayName(fieldName),
+                    displayName: displayNameOf(fieldName),
                     sampleValue: value,
                     alreadyExists: existingNames.has(fieldName),
                     depth,

@@ -151,6 +151,12 @@ export const CONNECTION_LIFETIME_TEXT_NO_REFRESH = 'It can use Interakt for an h
 /** writeAccessDays: write access lapses this long after it was granted; the next change asks for a new code (reading keeps working) */
 export const PAIRING = { codeMinutes: 10, maxWrongCodes: 5, attemptsPerMinute: 10, writeAccessDays: 30 } as const;
 
+/** How long a one-time upload link works (upload-link.ts) */
+export const UPLOAD_LINK = { minutes: 30 } as const;
+
+/** The error code of an upload that failed after its link was used up: the page then says to ask the AI app for a new link */
+export const UPLOAD_NOT_FINISHED = 'UPLOAD_NOT_FINISHED';
+
 /** How long the change record of AI apps is kept (removed by the hourly cleanup) */
 export const ACTIVITY_KEPT_DAYS = 365;
 

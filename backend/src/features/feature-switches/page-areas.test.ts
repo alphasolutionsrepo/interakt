@@ -37,6 +37,12 @@ describe('which areas a page needs', () => {
     expect(pageAreasOn('/account/ai-apps', (a) => a !== 'ai-apps-admin')).toBe(true);
   });
 
+  it('closes the upload link page with AI apps: admin access or Managed indexes off', () => {
+    expect(pageAreasOn('/account/ai-apps/upload/x', offOf('ai-apps-admin'))).toBe(false);
+    expect(pageAreasOn('/account/ai-apps/upload/x', offOf('managed-indexes'))).toBe(false);
+    expect(pageAreasOn('/account/ai-apps/upload/x', offOf('chat'))).toBe(true);
+  });
+
   it('closes index pages with Managed indexes off, but not data sources', () => {
     expect(pageAreasOn('/search-indexes', offOf('managed-indexes'))).toBe(false);
     expect(pageAreasOn('/search-indexes/x/upload', offOf('managed-indexes'))).toBe(false);

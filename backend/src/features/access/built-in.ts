@@ -17,6 +17,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { AccessDeniedError } from './access-policy';
 import { BUILT_IN_REFUSAL } from './permissions';
 import { checkAccess, SIGNED_IN, withPermission, withPermissionOrIngestionKey, type AccessRule } from './route-guard';
+import type { UserAccess } from './user-access';
 
 import { db } from '@/db/index';
 import { aiExperiences, aiExperienceTools } from '@/db/schema/ai-experience.schema';
@@ -105,6 +106,15 @@ export async function markBuiltIn(kind: BuiltInKind, ids: readonly string[]): Pr
 /** Throws unless the caller is an Admin or the row isn't built in (for changes that name the row in the body). */
 export async function assertMayChange(kind: BuiltInKind, id: string): Promise<void> {
   const { access } = await checkAccess(SIGNED_IN);
+  await assertMayChangeAs(access, kind, id);
+}
+
+/**
+ * The same rule for a caller that is known already and has no browser session (an AI app
+ * acting as a person): throws unless `access` is an Admin's or the row isn't built in. Nobody
+ * known (`undefined`) is not an Admin.
+ */
+export async function assertMayChangeAs(access: Pick<UserAccess, 'isAdmin'> | undefined, kind: BuiltInKind, id: string): Promise<void> {
   if (!access?.isAdmin && (await isBuiltIn(kind, id))) throw new AccessDeniedError(REFUSAL);
 }
 

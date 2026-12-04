@@ -136,8 +136,10 @@ import { secrets } from './secrets.schema';
 // Sign-in for AI apps (OAuth server records)
 export * from './oauth-records.schema';
 export * from './ai-app-activity.schema';
+export * from './demo-items.schema';
 import { oauthRecords } from './oauth-records.schema';
 import { aiAppActivity } from './ai-app-activity.schema';
+import { demoItems } from './demo-items.schema';
 
 // Prompt Templates
 export * from './prompt-templates.schema';
@@ -341,6 +343,7 @@ export const schema = {
   // Sign-in for AI apps
   oauthRecords,
   aiAppActivity,
+  demoItems,
 
   // Prompt Templates
   promptTemplates,

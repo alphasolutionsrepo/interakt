@@ -37,6 +37,10 @@ export function getNestedValue(
         if (typeof current !== 'object') {
             return undefined;
         }
+        // Own properties only: a path such as "__proto__" or "constructor" must not reach what every object inherits
+        if (!Object.hasOwn(current, part)) {
+            return undefined;
+        }
         current = (current as Record<string, unknown>)[part];
     }
 
