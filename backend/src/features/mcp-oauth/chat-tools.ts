@@ -231,7 +231,7 @@ const createChatExperienceTool = setupTool({
           ...(toMake.length > 0 && { dataSourcesMade: toMake.map((t) => t.name) }),
           tools: 'search, inspect, filter values and Find Record for each data source, where they are missing; tools that are already there are used as they are',
           model: input.model ?? 'the system default chat model',
-          persona: { ...(input.persona.assistantName && { name: input.persona.assistantName }), tone: input.persona.tone, instructions: input.persona.instructions ? 'yours' : 'written from the name, the description and the tools' },
+          persona: { ...(input.persona.assistantName && { name: input.persona.assistantName }), tone: input.persona.tone, instructions: input.persona.instructions ? 'yours' : 'written from the name, the description and the tools', ...(input.persona.focus?.length && { focus: input.persona.focus }) },
           topics: input.topics?.length ? input.topics : 'any question (no topic limit)',
           demo: input.demo ?? input.name,
         },

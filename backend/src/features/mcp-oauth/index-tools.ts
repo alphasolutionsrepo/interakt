@@ -87,7 +87,7 @@ const suggestFieldsTool = readTool({
     await requireArea('managed-indexes');
     const docs = Array.isArray(sample) ? sample : [sample];
     // The id rule of the engine create_index would use, so an idPath that load_documents would refuse is not proposed
-    const idRule = (engine ?? selectedSearchProvider) === 'azure-ai-search' ? { pattern: AZURE_DOCUMENT_KEY, allowed: 'letters, digits, _, - and =', engine: 'Azure AI Search' } : undefined;
+    const idRule = engineChoice(engine).engine === 'azure-ai-search' ? { pattern: AZURE_DOCUMENT_KEY, allowed: 'letters, digits, _, - and =', engine: 'Azure AI Search' } : undefined;
     const suggestions = suggestFields(docs, 2, idRule);
     const fields = suggestions.fields.slice(0, MAX_FIELDS);
     return {
@@ -198,7 +198,8 @@ const createIndexTool = setupTool({
           engine: ENGINE_NAMES[engine],
           searchType: 'keyword search (no AI embeddings)',
           ...(input.idPath && { documentId: `read from "${input.idPath}", so loading the file again replaces documents` }),
-          fields: input.fields.map(fieldAsMade),
+          // The field that reads the document id is kept as the id field itself, as the real call makes it
+          fields: input.fields.map((f) => ({ ...fieldAsMade(f), ...(f.path === input.idPath && { note: 'This is the id of each document; it is stored in the field "uniqueId"' }) })),
           demo: input.demo ?? input.name,
         },
         choices: {
@@ -228,16 +229,16 @@ const createIndexTool = setupTool({
 
 /** Links the document id and makes the fields of a new index, then says what was made */
 async function finishIndex(created: SearchIndexComplete, input: CreateIndexInput, userId: string, tagged: boolean): Promise<SetupToolResult> {
-  const entries: MappingEntryInput[] = input.fields.map((f) => ({
+  const entries: MappingEntryInput[] = input.fields.map((f) => ({ f, made: fieldAsMade(f) })).map(({ f, made }) => ({
     // A field that reads the document id is the id field itself ("uniqueId"): the id path can be read by one field only, so it takes this field's search flags and display
     fieldName: f.path === input.idPath ? 'uniqueId' : f.name,
     fieldType: f.type,
     displayName: f.displayName ?? null,
     mapping: { mode: 'source', sourceField: f.path, transform: 'none' },
     attributes: {
-      isSearchable: fieldAsMade(f).searchable,
-      isFacetable: fieldAsMade(f).filter,
-      includeInResponse: fieldAsMade(f).shown,
+      isSearchable: made.searchable,
+      isFacetable: made.filter,
+      includeInResponse: made.shown,
       boostValue: 1,
       isVectorSource: false,
     },

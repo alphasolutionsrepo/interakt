@@ -763,7 +763,7 @@ describe('the change record', () => {
 });
 
 describe('create_index with preview', () => {
-  const FIELDS = [{ name: 'title', path: 'title', type: 'text' }, { name: 'color', path: 'metadata.color', type: 'keyword', shown: false }, { name: 'price', path: 'price', type: 'number' }];
+  const FIELDS = [{ name: 'title', path: 'title', type: 'text' }, { name: 'sku', path: 'sku', type: 'keyword' }, { name: 'color', path: 'metadata.color', type: 'keyword', shown: false }, { name: 'price', path: 'price', type: 'number' }];
   const everything = async () => JSON.stringify([
     (await testDb.db.select().from(searchIndex)).map((r) => r.name),
     (await testDb.db.select().from(demoItems)).length,
@@ -791,6 +791,7 @@ describe('create_index with preview', () => {
         demo: 'Spring launch',
         fields: [
           { name: 'title', path: 'title', type: 'text', searchable: true, filter: false, shown: true },
+          { name: 'sku', path: 'sku', type: 'keyword', note: 'This is the id of each document; it is stored in the field "uniqueId"' },
           { name: 'color', path: 'metadata.color', type: 'keyword', searchable: true, filter: true, shown: false },
           { name: 'price', path: 'price', type: 'number', searchable: false, filter: true, shown: true },
         ],
@@ -807,7 +808,8 @@ describe('create_index with preview', () => {
     // What was made is what the preview said: the same defaults
     const stored = await getFieldsBySearchIndexId(made.data.indexId as string);
     for (const f of plan.willMake.fields as Array<{ name: string; searchable: boolean; filter: boolean; shown: boolean }>) {
-      const row = stored.find((r) => r.fieldName === f.name)!;
+      // The field that reads the document id is stored as the id field, as the preview's note says
+      const row = stored.find((r) => r.fieldName === (f.name === 'sku' ? 'uniqueId' : f.name))!;
       expect([f.name, row.isSearchable, row.isFacetable, row.includeInResponse]).toEqual([f.name, f.searchable, f.filter, f.shown]);
     }
   });
@@ -835,6 +837,13 @@ describe('create_index on an installation with two engines', () => {
     expect(plan.choices.engine).toBe('This Interakt has Elasticsearch and Azure AI Search; the default is Elasticsearch. Ask the person which to use and pass it as engine (elasticsearch or azure-ai-search).');
   });
 
+  it('previews the engine named, and the same input without preview makes the index there', async () => {
+    const name = nextName();
+    const plan = (await call('create_index', { name, fields: FIELDS, engine: 'azure-ai-search', preview: true })).data as { willMake: { engine: string } };
+    expect(plan.willMake.engine).toBe('Azure AI Search');
+    expect((await call('create_index', { name, fields: FIELDS, engine: 'azure-ai-search' })).data.engine).toBe('azure-ai-search');
+  });
+
   it('makes the index on the engine named, and on the default when none is', async () => {
     const onAzure = await call('create_index', { name: nextName(), fields: FIELDS, engine: 'azure-ai-search' });
     const onDefault = await call('create_index', { name: nextName(), fields: FIELDS });
@@ -860,5 +869,8 @@ describe('create_index on an installation with two engines', () => {
     const sample = [{ sku: 'a b', title: 'Red' }, { sku: 'c d', title: 'Blue' }];
     expect((await call('suggest_fields', { sample })).data.idPath).toBe('sku');
     expect((await call('suggest_fields', { sample, engine: 'azure-ai-search' })).data.idPath).toBeUndefined();
+    // An engine this installation does not have is refused here as in create_index
+    alsoEnabled.types = [];
+    await expect(call('suggest_fields', { sample, engine: 'azure-ai-search' })).rejects.toThrow(/This Interakt has no Azure AI Search to make an index on\. It has: Elasticsearch\./);
   });
 });
