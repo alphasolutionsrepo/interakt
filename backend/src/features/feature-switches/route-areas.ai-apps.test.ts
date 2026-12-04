@@ -15,7 +15,16 @@ describe('routes of sign-in for AI apps', () => {
     expect(routeArea('/api/v1/mcp/admin', 'POST')).toMatchObject({ areas: ['search', 'ai-apps'], experience: true });
   });
 
-  it.each([['GET', '/api/ai-app-connections'], ['DELETE', '/api/ai-app-connections/abc']])('%s %s is always on: it only reduces access', (method, path) => {
+  it.each([['GET', '/api/ai-app-connections'], ['DELETE', '/api/ai-app-connections/abc'], ['DELETE', '/api/ai-app-connections/abc/pair']])('%s %s is always on: it only reduces access', (method, path) => {
     expect(routeArea(path, method)?.areas).toEqual([]);
+  });
+
+  it.each([['GET', '/api/ai-app-connections/abc/activity'], ['GET', '/api/ai-app-activity']])('%s %s is always on: it only reads the change record', (method, path) => {
+    expect(routeArea(path, method)?.areas).toEqual([]);
+  });
+
+  it('POST /api/ai-app-connections/abc/pair is always on: it grants write access to a connection that already exists, and the admin address that would use it is switch-gated', () => {
+    expect(routeArea('/api/ai-app-connections/abc/pair', 'POST')?.areas).toEqual([]);
+    expect(routeArea('/api/v1/admin/mcp', 'POST')?.areas).toEqual(['ai-apps-admin']);
   });
 });

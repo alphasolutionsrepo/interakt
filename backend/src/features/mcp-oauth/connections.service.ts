@@ -15,6 +15,7 @@ import { displayAppName } from './app-name';
 import { grantDevices } from './grant-device';
 import { grantHasLiveToken, PostgresOAuthAdapter } from './oauth-adapter';
 import { ALLOWED_METADATA_CLIENTS, ALLOWED_METADATA_CLIENT_IDS } from './oauth-config';
+import { pairingStates, type ChangeState } from './pairing';
 
 import { db } from '@/db/index';
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
@@ -24,6 +25,8 @@ export type AiAppConnection = {
   /** The grant's id: what Disconnect takes */
   id: string;
   userId: string;
+  /** The app's registered id (not shown) */
+  clientId: string;
   userEmail: string | null;
   userName: string | null;
   appName: string;
@@ -34,6 +37,8 @@ export type AiAppConnection = {
   lastActiveAt: string | null;
   /** Browser and system the person allowed it in, e.g. "Chrome on macOS"; null for a connection made before this was kept */
   connectedFrom: string | null;
+  /** Whether the app has write access: read-only until the person enters the app's code (pairing.ts) */
+  changes: ChangeState;
 };
 
 type GrantPayload = { jti?: string; accountId?: string; clientId?: string; iat?: number; openid?: { scope?: string }; resources?: Record<string, string> };
@@ -53,6 +58,12 @@ async function clientNames(clientIds: string[]): Promise<Map<string, string>> {
   const rows = await db.select({ id: oauthRecords.id, payload: oauthRecords.payload }).from(oauthRecords).where(and(eq(oauthRecords.kind, 'Client'), inArray(oauthRecords.id, clientIds)));
   for (const row of rows) if (typeof row.payload.client_name === 'string') names.set(row.id, row.payload.client_name);
   return names;
+}
+
+/** The name an app is shown by (the same rule as the list): the allow-list's name, or the one it registered with, as a claim when unverified */
+export async function appNameOf(clientId: string): Promise<string> {
+  const [names, verified] = await Promise.all([clientNames([clientId]), verifiedClients([clientId])]);
+  return ALLOWED_METADATA_CLIENTS[clientId] ?? displayAppName(names.get(clientId), verified.has(clientId));
 }
 
 /**
@@ -79,7 +90,7 @@ export async function listConnections(filter: { userId?: string } = {}): Promise
 
   const payloads = grants.map((g) => g.payload as GrantPayload);
   const clients = [...new Set(payloads.map((p) => p.clientId).filter((c): c is string => !!c))];
-  const [names, verified, people, active, devices] = await Promise.all([
+  const [names, verified, people, active, devices, pairing] = await Promise.all([
     clientNames(clients),
     verifiedClients(clients),
     db.select({ id: user.id, email: user.email, firstName: user.firstName, lastName: user.lastName })
@@ -89,6 +100,7 @@ export async function listConnections(filter: { userId?: string } = {}): Promise
       .where(and(inArray(oauthRecords.kind, ['AccessToken', 'RefreshToken']), inArray(oauthRecords.grantId, grants.map((g) => g.id))))
       .groupBy(oauthRecords.grantId),
     grantDevices(grants.map((g) => g.id)),
+    pairingStates(grants.map((g) => g.id)),
   ]);
   const peopleById = new Map(people.map((p) => [p.id, p]));
   const lastById = new Map(active.map((a) => [a.grantId, a.last]));
@@ -101,6 +113,7 @@ export async function listConnections(filter: { userId?: string } = {}): Promise
     return [{
       id: grant.id,
       userId: p.accountId,
+      clientId: p.clientId,
       userEmail: owner.email,
       userName: [owner.firstName, owner.lastName].filter(Boolean).join(' ') || null,
       // An app Interakt knows is named by the allow-list; one that registered itself by the name it gave
@@ -110,6 +123,7 @@ export async function listConnections(filter: { userId?: string } = {}): Promise
       connectedAt: iso(p.iat) ?? grant.createdAt.toISOString(),
       lastActiveAt: lastById.get(grant.id)?.toISOString() ?? null,
       connectedFrom: devices.get(grant.id) ?? null,
+      changes: pairing.get(grant.id) ?? { state: 'read-only', since: null, until: null },
     }];
   });
 }

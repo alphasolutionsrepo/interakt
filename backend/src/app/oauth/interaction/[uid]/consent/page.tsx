@@ -107,9 +107,12 @@ export default async function ConsentPage({ params, searchParams }: Props) {
             <div className="space-y-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
               <p className="flex gap-2"><ShieldAlert className="mt-0.5 size-4 shrink-0" /><span><strong>Not verified.</strong> This app registered itself and Interakt can&apos;t confirm who made it.</span></p>
               {view.destination && <p>Signs in to: <strong className="break-all">{view.destination}</strong></p>}
-              <p>Only continue if you started this from your own AI app just now.</p>
             </div>
           )}
+          <div className="space-y-1 rounded-xl border border-border/60 bg-muted/40 p-3 text-sm">
+            <p><strong>{`Only continue if you started this from your own ${view.verified ? view.appName : 'AI app'} just now.`}</strong>{' If someone sent you this link, choose Cancel.'}</p>
+            <p><strong>Read-only at first.</strong>{` ${view.appName} can view your Interakt setup but can't change anything. To grant write access, you'll enter a 6-digit code that ${view.appName} shows you.`}</p>
+          </div>
           <div>
             <p className="mb-2 text-sm font-medium">This app will be able to</p>
             <ul className="list-disc space-y-1 pl-5 text-sm text-muted-foreground">

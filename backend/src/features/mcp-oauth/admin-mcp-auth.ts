@@ -23,7 +23,7 @@ const logger = createLogger('admin-mcp');
 
 const invalid = (message: string) => new OAuthError(OAuthErrorCode.InvalidToken, message);
 
-export type AdminAuthInfo = AuthInfo & { extra: { userId: string; access: UserAccess } };
+export type AdminAuthInfo = AuthInfo & { extra: { userId: string; access: UserAccess; grantId: string } };
 
 /** Opaque token → who and what, or throws invalid_token */
 export async function verifyAccessToken(token: string): Promise<AdminAuthInfo> {
@@ -45,7 +45,8 @@ async function readToken(token: string): Promise<AdminAuthInfo> {
   const audience = Array.isArray(stored.aud) ? stored.aud[0] : stored.aud;
   // The grant must still be there: a disconnect removes it, and a token that a refresh made while
   // that went on must not outlive it
-  const grant = stored.grantId ? await provider.Grant.find(stored.grantId) : undefined;
+  if (!stored.grantId) throw invalid('This token belongs to no connection');
+  const grant = await provider.Grant.find(stored.grantId);
   if (!grant) throw invalid('This app was disconnected');
   // The person's own state, read now
   const access = await resolveAccess(stored.accountId);
@@ -57,7 +58,7 @@ async function readToken(token: string): Promise<AdminAuthInfo> {
     expiresAt: stored.exp,
     // The address the token is bound to; requireBearerAuth (expectedResource) refuses any other
     resource: audience ? new URL(audience) : undefined,
-    extra: { userId: stored.accountId, access },
+    extra: { userId: stored.accountId, access, grantId: stored.grantId },
   };
 }
 

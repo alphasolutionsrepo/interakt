@@ -147,8 +147,15 @@ export const CONNECTION_LIFETIME_TEXT = 'It stays connected until you disconnect
 /** Said instead for an app registered without the refresh_token grant: it gets an hour at a time and must sign in again */
 export const CONNECTION_LIFETIME_TEXT_NO_REFRESH = 'It can use Interakt for an hour at a time, and has to ask you again after that.';
 
+/** How long a pairing code works, and how many wrong ones void it (pairing.ts) */
+/** writeAccessDays: write access lapses this long after it was granted; the next change asks for a new code (reading keeps working) */
+export const PAIRING = { codeMinutes: 10, maxWrongCodes: 5, attemptsPerMinute: 10, writeAccessDays: 30 } as const;
+
+/** How long the change record of AI apps is kept (removed by the hourly cleanup) */
+export const ACTIVITY_KEPT_DAYS = 365;
+
 /** What each scope means, in words for the person asked to allow it */
 export const SCOPE_TEXT: Readonly<Record<string, string>> = {
   [ADMIN_SCOPE]: 'Use Interakt\'s admin tools as you, within your role',
-  [OFFLINE_SCOPE]: 'Stay signed in until you disconnect it, stop using it for 30 days, or a year has passed',
+  [OFFLINE_SCOPE]: 'Stay signed in, so you are not asked again each hour',
 };
