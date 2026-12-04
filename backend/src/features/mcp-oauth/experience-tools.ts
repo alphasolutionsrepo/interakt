@@ -144,7 +144,7 @@ function checkChosen(chosen: DisplayPicks, candidates: DisplayCandidate[]): void
   const unknown = Object.entries(chosen).filter(([, name]) => !names.has(name!)).map(([role, name]) => `display.${role} "${name}"`);
   if (unknown.length === 0) return;
   const shown = [...names].slice(0, MAX_FIELD_NAMES_TOLD).join(', ');
-  throw new ToolRefusal(`${unknown.join(', ')} ${unknown.length === 1 ? 'is' : 'are'} not a field these sources can show. The fields are: ${shown || 'none'}${names.size > MAX_FIELD_NAMES_TOLD ? ', …' : ''}. Nothing was created.`);
+  throw new ToolRefusal(`${unknown.join(', ')} ${unknown.length === 1 ? 'is' : 'are'} not a field these sources can show. The fields are: ${shown || 'none'}${names.size > MAX_FIELD_NAMES_TOLD ? ', …' : ''}.`);
 }
 
 const createSearchExperienceTool = setupTool({
@@ -196,7 +196,7 @@ const createSearchExperienceTool = setupTool({
       }), access.userId);
     } catch (error) {
       // The service's own validation errors are written as plain sentences; anything else is told as a failure
-      if (error instanceof ValidationError) throw new ToolRefusal(`${error.message}. Nothing was created.`);
+      if (error instanceof ValidationError) throw new ToolRefusal(`${error.message}.`);
       throw error;
     }
     const tagged = await tagDemo('search-experience', created.id, { userId: access.userId, clientId, grantId }, input.demo ?? input.name);
