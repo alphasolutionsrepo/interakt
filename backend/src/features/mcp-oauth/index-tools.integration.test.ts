@@ -435,6 +435,12 @@ describe('change_field', () => {
     // A path moved between two places a field already reads does not say it
     const moved = await call('change_field', { indexId: id, field: 'price', path: 'metadata.price' });
     expect(moved.data.note).not.toContain('due for a rebuild');
+
+    // A first path that comes with a type change: the rebuild has just run, so nothing is said to be due
+    await createField(id, { fieldName: 'extra2', fieldType: 'keyword' }, USER);
+    const both = await call('change_field', { indexId: id, field: 'extra2', path: 'metadata.extra2', type: 'text' });
+    expect(both.data.reindex).toMatchObject({ ran: true });
+    expect(both.data.note).not.toContain('due for a rebuild');
   });
 
   it('says the rebuild is due, with the change kept, when another rebuild is running', async () => {

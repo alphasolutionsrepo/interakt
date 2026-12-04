@@ -533,7 +533,7 @@ const changeFieldTool = setupTool({
       : reindex === 'due'
         ? 'The field was changed. Another rebuild of this index is running, so reindex again when it finishes to apply this change.'
         : path !== undefined
-          ? `The path was changed. Call load_documents again so documents are read from it.${becomesMapped ? ' This field was not read from anywhere before, so the index is also marked as due for a rebuild: an admin can reindex it from the index page.' : ''}`
+          ? `The path was changed. Call load_documents again so documents are read from it.${becomesMapped && !rebuild ? ' This field was not read from anywhere before, so the index is also marked as due for a rebuild: an admin can reindex it from the index page.' : ''}`
           : undefined].filter(Boolean).join(' ') || undefined;
 
     return {
