@@ -25,6 +25,7 @@ import 'server-only';
 import { demoInfo, tagDemo, untagDemo } from './demo-tag';
 import { documentIdRefusal } from './document-id-check';
 import { UPLOAD_LINK } from './oauth-config';
+import { isPaired } from './pairing';
 import { requireAll, requireArea, requireChangeable, requireIndex } from './tool-guards';
 import { ToolRefusal, type ReadTool, type SetupTool, type SetupToolResult, type ToolContext } from './tool-types';
 import { makeUploadLink } from './upload-link';
@@ -366,12 +367,14 @@ const checkIndexTool = readTool({
   name: 'check_index',
   title: 'Check index',
   description:
-    'Looks at an index: how many documents it holds, how full each field is in a sample of up to 200 documents (a field that is empty in all of them is not reading from the right place), one sample document, whether a reindex is due, the last upload or reindex, and whether it is a demo made by an AI app.',
+    'Looks at an index: how many documents it holds, how full each field is in a sample of up to 200 documents (a field that is empty in all of them is not reading from the right place), whether a reindex is due, the last upload or reindex, and whether it is a demo made by an AI app. With write access it also shows one sample document.',
   inputSchema: z.object({ indexId }),
-  async run({ indexId: id }, { access }) {
+  async run({ indexId: id }, { access, grantId }) {
     requireAll(access, 'search-indexes:view');
     await requireArea('managed-indexes');
     const index = await requireIndex(id);
+    // A document's own words go only to a connection its person granted write access: a read-only one sees the setup, not the contents
+    const showsDocuments = await isPaired(grantId);
 
     const [stats, fields, tags] = await Promise.all([getIndexStats(id), getFieldsBySearchIndexId(id), demoInfo('search-index', [id])]);
     const provider = getSearchEngineProvider(index.searchProvider);
@@ -398,7 +401,13 @@ const checkIndexTool = readTool({
         documentCount: stats.documentCount,
         ...(sample.length === 0
           ? { note: listed.success ? 'There are no documents in this index yet. Use load_documents.' : 'The documents could not be read just now. Try again shortly.' }
-          : { sampled: sample.length, fill, sampleDocument: lookableDocument(sample[0].fields) }),
+          : {
+            sampled: sample.length,
+            fill,
+            ...(showsDocuments
+              ? { sampleDocument: lookableDocument(sample[0].fields) }
+              : { sampleDocumentNote: 'A sample document is shown once this connection has write access (request_write_access).' }),
+          }),
         reindexDue: index.requiresReindex,
         lastJob: index.lastJob ? { kind: index.lastJob.kind, status: index.lastJob.status, finishedAt: index.lastJob.finishedAt, summary: index.lastJob.summary } : null,
         isDemo: tag !== undefined,
