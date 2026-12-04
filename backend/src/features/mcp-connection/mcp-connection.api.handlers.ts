@@ -123,8 +123,12 @@ export async function handleUpdate(request: NextRequest, context: { params: Prom
     // The stored config too: changing only the URL of a connection that sends a secret redirects it
     const stored = await service.getById(id);
     await assertMayWriteSecretConfig('mcp-connection', stored, validation.data);
-    // The address policy is set again only when the address or what is sent to it changes; any other edit leaves the connection as it is
-    const changesConnection = validation.data.serverUrl !== undefined || validation.data.authConfig !== undefined;
+    // The address policy is set again only when the address or what is sent to it really changes; any other edit
+    // (also one that sends the same address back, as the edit form does) leaves the connection as it is
+    const changesConnection = stored != null && (
+      (validation.data.serverUrl !== undefined && validation.data.serverUrl !== stored.serverUrl)
+      || (validation.data.authConfig !== undefined && JSON.stringify(validation.data.authConfig) !== JSON.stringify(stored.authConfig ?? { type: 'none' }))
+    );
     const policy = stored && changesConnection ? await addressPolicyAsSaved({ ...validation.data, authConfig: validation.data.authConfig ?? stored.authConfig }, stored) : undefined;
     if (stored && changesConnection) await assertAddressWithinPolicy(validation.data.serverUrl ?? stored.serverUrl, policy);
     const updated = await service.update(id, validation.data, userId, changesConnection ? policy ?? null : undefined);

@@ -15,6 +15,8 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { executeTool } from './tools.executor';
 
 import * as connectionRoute from '@/app/api/mcp-connections/[id]/route';
+import * as syncRoute from '@/app/api/mcp-connections/[id]/sync/route';
+import * as testRoute from '@/app/api/mcp-connections/[id]/test/route';
 import * as connectionsRoute from '@/app/api/mcp-connections/route';
 import * as toolRoute from '@/app/api/tools/[id]/route';
 import * as toolsRoute from '@/app/api/tools/route';
@@ -226,7 +228,9 @@ describe('saving an MCP connection', () => {
     const id = made.body.data!.id as string;
     as(demoBuilder());
     expect((await updateConnection(id, { name: 'Renamed', isActive: false })).status).toBe(200);
-    expect(await storedConnection(id)).toMatchObject({ serverUrl: `${PRIVATE}/mcp`, addressPolicy: null, isActive: false });
+    // The edit form sends the address and the sign-in setting back unchanged
+    expect((await updateConnection(id, { name: 'Renamed again', serverUrl: `${PRIVATE}/mcp`, authConfig: { type: 'none' } })).status).toBe(200);
+    expect(await storedConnection(id)).toMatchObject({ name: 'Renamed again', serverUrl: `${PRIVATE}/mcp`, addressPolicy: null, isActive: false });
 
     const moved = await updateConnection(id, { serverUrl: `${PRIVATE}/other` });
     expect(moved.status).toBe(403);
@@ -247,6 +251,31 @@ describe('saving an MCP connection', () => {
     as(admin);
     expect((await updateConnection(id, { serverUrl: `${PRIVATE}/mcp` })).status).toBe(200);
     expect((await storedConnection(id)).addressPolicy).toBeNull();
+  });
+});
+
+describe('checking an MCP connection (sync and test)', () => {
+  it('does not call an address inside a private network for a connection with the public-only policy, on sync or on test, and reports the reason', async () => {
+    const slug = tag();
+    const [row] = await testDb.db.insert(mcpConnections).values({ name: slug, slug, serverUrl: `${PRIVATE}/mcp`, authConfig: { type: 'none' }, addressPolicy: 'public-only' }).returning();
+    for (const route of [syncRoute, testRoute]) {
+      const res = await Promise.resolve(route.POST(new NextRequest(`http://localhost/api/mcp-connections/${row!.id}/x`, { method: 'POST' }), { params: Promise.resolve({ id: row!.id }) })).then(json);
+      expect(JSON.stringify(res.body)).toMatch(/private network/);
+      expect(sent).toEqual([]);
+    }
+    expect((await storedConnection(row!.id)).status).toBe('error');
+  });
+});
+
+describe('saving a tool that becomes an HTTP tool, and a connection whose sign-in changes', () => {
+  it('applies the rule when a role limited to public addresses changes only how a connection signs in', async () => {
+    const made = await createConnection(`${PRIVATE}/mcp`);
+    const id = made.body.data!.id as string;
+    await testDb.db.update(mcpConnections).set({ authConfig: { type: 'header', secretRef: 'k', headerName: 'x-key' } }).where(eq(mcpConnections.id, id));
+    as(demoBuilder());
+    // Dropping the key is a change to what is sent: refused for this role either as a key change or as a private address
+    expect((await updateConnection(id, { authConfig: { type: 'none' } })).status).toBe(403);
+    expect((await storedConnection(id)).authConfig).toMatchObject({ type: 'header' });
   });
 });
 
