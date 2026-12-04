@@ -419,6 +419,15 @@ describe('try_experience when things go wrong', () => {
     expect(tried.data.top.length).toBeGreaterThan(0);
   });
 
+  it('keeps the note about incomplete results when a summary also spent tokens', async () => {
+    const out = await call('create_search_experience', { name: nextName(), indexIds: [await makeIndex()], externalSourceIds: [await makeExternal()], aiSummary: true });
+    engineState.down = true;
+    model.pieces = ['We have jackets.'];
+    const tried = await call('try_experience', { experienceId: out.data.experienceId, query: 'jacket', summary: true });
+    expect(tried.data.summary).toBeTruthy();
+    expect(tried.data).toMatchObject({ partial: true, note: 'One of the sources did not answer, so these results are incomplete. The summary spent AI tokens.' });
+  });
+
   it('says no summary came back, and no tokens were spent, when the model sends nothing', async () => {
     const experienceId = await makeExperience({ aiSummary: true });
     model.pieces = [];
