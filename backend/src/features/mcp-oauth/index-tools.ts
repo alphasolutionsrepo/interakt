@@ -25,6 +25,7 @@ import 'server-only';
 import { demoInfo, tagDemo, untagDemo } from './demo-tag';
 import { documentIdRefusal } from './document-id-check';
 import { UPLOAD_LINK } from './oauth-config';
+import { isPaired } from './pairing';
 import { requireAll, requireArea, requireChangeable, requireIndex } from './tool-guards';
 import { readTool, setupTool, ToolRefusal, type ReadTool, type SetupTool, type SetupToolResult } from './tool-types';
 import { makeUploadLink } from './upload-link';
@@ -359,12 +360,14 @@ const checkIndexTool = readTool({
   title: 'Check index',
   areas: ['managed-indexes'],
   description:
-    'Looks at an index: how many documents it holds, how full each field is in a sample of up to 200 documents (a field that is empty in all of them is not reading from the right place), one sample document, whether a reindex is due, the last upload or reindex, and whether it is a demo made by an AI app.',
+    'Looks at an index: how many documents it holds, how full each field is in a sample of up to 200 documents (a field that is empty in all of them is not reading from the right place), whether a reindex is due, the last upload or reindex, and whether it is a demo made by an AI app. With write access it also shows one sample document.',
   inputSchema: z.object({ indexId }),
-  async run({ indexId: id }, { access }) {
+  async run({ indexId: id }, { access, grantId }) {
     requireAll(access, 'search-indexes:view');
     await requireArea('managed-indexes');
     const index = await requireIndex(id);
+    // A document's own words go only to a connection its person granted write access: a read-only one sees the setup, not the contents
+    const showsDocuments = await isPaired(grantId);
 
     const [stats, fields, tags] = await Promise.all([getIndexStats(id), getFieldsBySearchIndexId(id), demoInfo('search-index', [id])]);
     const provider = getSearchEngineProvider(index.searchProvider);
@@ -391,7 +394,13 @@ const checkIndexTool = readTool({
         documentCount: stats.documentCount,
         ...(sample.length === 0
           ? { note: listed.success ? 'There are no documents in this index yet. Use load_documents.' : 'The documents could not be read just now. Try again shortly.' }
-          : { sampled: sample.length, fill, sampleDocument: lookableDocument(sample[0].fields) }),
+          : {
+            sampled: sample.length,
+            fill,
+            ...(showsDocuments
+              ? { sampleDocument: lookableDocument(sample[0].fields) }
+              : { sampleDocumentNote: 'A sample document is shown once this connection has write access (request_write_access).' }),
+          }),
         reindexDue: index.requiresReindex,
         lastJob: index.lastJob ? { kind: index.lastJob.kind, status: index.lastJob.status, finishedAt: index.lastJob.finishedAt, summary: index.lastJob.summary } : null,
         isDemo: tag !== undefined,
@@ -495,6 +504,7 @@ const changeFieldTool = setupTool({
     const becomesMapped = changed.includes('path') && (!field.isMapped || !field.isIndexed);
     let reindex: Record<string, unknown> | 'due' = { ran: false };
     let failed = false;
+    let rebuildError: unknown;
     if (rebuild) {
       try {
         const done = await triggerReindex(id, access.userId);
@@ -504,6 +514,7 @@ const changeFieldTool = setupTool({
           reindex = 'due';
         } else {
           failed = true;
+          rebuildError = error;
           reindex = { ran: false, failed: true };
           logger.error('Rebuilding an index after a field change failed', error instanceof Error ? error : new Error(String(error)), { indexId: id, userId: access.userId });
         }
@@ -512,11 +523,11 @@ const changeFieldTool = setupTool({
 
     const unsearchable = cannotSearch ? searchNotPossible(fieldName, newType) : undefined;
     const note = [unsearchable, failed
-      ? 'The field was changed but the index could not be rebuilt, so the search engine still has the old settings. An admin can reindex it from the index page.'
+      ? rebuildFailedNote(rebuildError)
       : reindex === 'due'
         ? 'The field was changed. Another rebuild of this index is running, so reindex again when it finishes to apply this change.'
-        : path !== undefined
-          ? `The path was changed. Call load_documents again so documents are read from it.${becomesMapped ? ' This field was not read from anywhere before, so the index is also marked as due for a rebuild: an admin can reindex it from the index page.' : ''}`
+        : changed.includes('path')
+          ? `The path was changed. Call load_documents again so documents are read from it.${becomesMapped && !rebuild ? ' This field was not read from anywhere before, so the index is also marked as due for a rebuild: an admin can reindex it from the index page.' : ''}`
           : undefined].filter(Boolean).join(' ') || undefined;
 
     return {
@@ -527,6 +538,17 @@ const changeFieldTool = setupTool({
     };
   },
 });
+
+/**
+ * What the AI app is told when the rebuild after a field change failed. A rebuild can fail before
+ * or after the engine index was deleted, so it never claims the old settings or documents are still
+ * there: an explained failure (AppError) passes on its own words, which say what is left and what to do.
+ */
+function rebuildFailedNote(error: unknown): string {
+  const head = 'The field was changed but the index could not be rebuilt.';
+  if (error instanceof AppError) return [head, error.message, error.hint].filter(Boolean).join(' ');
+  return `${head} Check it with check_index; an admin can reindex it from the index page.`;
+}
 
 // ── make_upload_link ─────────────────────────────────────────────────────────
 

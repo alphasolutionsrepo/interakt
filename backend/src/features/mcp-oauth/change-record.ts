@@ -10,12 +10,13 @@
 
 import 'server-only';
 
-import { and, desc, eq, gt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, notInArray, or, sql } from 'drizzle-orm';
 
 import { appNameOf } from './connections.service';
 
 import { db } from '@/db/index';
 import { aiAppActivity, type AiAppActivityTarget } from '@/db/schema/ai-app-activity.schema';
+import { user } from '@/db/schema/users.schema';
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('ai-app-activity');
@@ -33,6 +34,9 @@ export type ChangeEntry = {
 };
 
 export type ChangeRecord = { id: string; at: string; tool: string; outcome: ChangeOutcome; summary: string; target: AiAppActivityTarget | null };
+
+/** A record of an app that is no longer connected: which app (its name at the time) and whose */
+export type PastChangeRecord = ChangeRecord & { appName: string; userId: string; userName: string | null; userEmail: string | null };
 
 /** The most a summary may hold, so a tool can never put a document into the record */
 const MAX_SUMMARY = 300;
@@ -64,4 +68,33 @@ export async function recordChange(entry: ChangeEntry): Promise<void> {
 export async function recentChanges(grantId: string, limit = 20): Promise<ChangeRecord[]> {
   const rows = await db.select().from(aiAppActivity).where(eq(aiAppActivity.grantId, grantId)).orderBy(desc(aiAppActivity.createdAt)).limit(limit);
   return rows.map((r) => ({ id: r.id, at: r.createdAt.toISOString(), tool: r.tool, outcome: r.outcome as ChangeOutcome, summary: r.summary, target: r.target }));
+}
+
+/**
+ * The latest records, newest first, of these people's apps that are no longer listed as connected
+ * (disconnected, or no longer working): the rows outlive the connection, and the list's cards only
+ * show the records of the ones still there. `connected` is the ids of the connections that are.
+ */
+export async function pastChanges(userIds: string[], connected: string[], limit = 50): Promise<PastChangeRecord[]> {
+  if (userIds.length === 0) return [];
+  const rows = await db
+    .select({ row: aiAppActivity, email: user.email, firstName: user.firstName, lastName: user.lastName })
+    .from(aiAppActivity)
+    .leftJoin(user, eq(user.id, aiAppActivity.userId))
+    .where(and(
+      inArray(aiAppActivity.userId, userIds),
+      connected.length > 0 ? or(isNull(aiAppActivity.grantId), notInArray(aiAppActivity.grantId, connected)) : undefined,
+    ))
+    .orderBy(desc(aiAppActivity.createdAt))
+    .limit(limit);
+  return rows.map(({ row: r, email, firstName, lastName }) => ({
+    id: r.id, at: r.createdAt.toISOString(), tool: r.tool, outcome: r.outcome as ChangeOutcome, summary: r.summary, target: r.target,
+    appName: r.appName, userId: r.userId, userName: [firstName, lastName].filter(Boolean).join(' ') || null, userEmail: email ?? null,
+  }));
+}
+
+/** The people who have records (for the list of everyone's: who to check the caller may manage) */
+export async function peopleWithChanges(): Promise<string[]> {
+  const rows = await db.selectDistinct({ userId: aiAppActivity.userId }).from(aiAppActivity);
+  return rows.map((r) => r.userId);
 }

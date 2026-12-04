@@ -18,7 +18,7 @@ With these tools an AI app can build an index from a data file, within your role
 - **Create index** makes a keyword index with the fields you chose, each linked to the place its value is read from in your documents, so the fields are filled when documents are loaded. It is marked as a demo made by that app, so it can be found and cleaned up later. It needs the permission to edit search indexes.
 - **Load documents** adds documents to an index, up to 500 at a time, and says which fields came out empty. It works on any index your role may change, and needs the permission to upload documents.
 - **Make upload link** is for a file too big to send in the chat (more than about 80 KB). The app gives you a link; open it while signed in to Interakt, choose the .json file (up to 10 MB) and its documents are added to the index. The link works once, for 30 minutes, and only for you. If it does not work, ask the app for a new upload link. It works on any index your role may change, and needs the permission to upload documents.
-- **Check index** shows how many documents an index holds, how full each field is, a sample document and whether a reindex is due. It only reads.
+- **Check index** shows how many documents an index holds, how full each field is and whether a reindex is due, and, once you have granted write access, one sample document. It only reads.
 - **Change field** changes a field's type, whether it is searched, a filter or shown, or where its value is read from. It works on any index your role may change, and needs both the permission to edit search indexes and to upload documents. Changing a type or a search setting rebuilds the whole index.
 
 With this tool an AI app can connect a search index that lives somewhere else, within your role:
@@ -70,12 +70,14 @@ Apps sign in as public clients with PKCE: Interakt never issues or stores a clie
 Every connection starts out read-only: the app can view your Interakt setup but can't change anything. This protects you from a link someone else sends you: if a colleague started a connection in their own AI app and sent you the sign-in link, clicking **Allow** would connect their app as you. So a connection that wants to change something needs a 6-digit code that only the AI app that holds it can show, and that you enter in Interakt:
 
 1. In the AI app, ask it to request write access (it calls the **Request write access** tool), or ask it to do something that changes Interakt, such as creating an index from a data file. It shows a code such as `482-913` and says where to enter it. The code expires in 10 minutes.
-2. In Interakt, open **Connected AI apps** (My account). The connection says **Read-only · code pending**. Enter the code under **Code from** the app and choose **Grant write access**.
-3. The connection now says **Write access**, with when it was granted. A wrong code is refused; after 5 wrong codes the code is void and the app has to show a new one.
+2. In Interakt, open **Connected AI apps** (My account). The connection says **Read-only · code pending**. Enter the code under **Code from** the app and choose **Grant write access**. Only enter a code shown in your own AI app: if someone sent you a code, don't enter it.
+3. The connection now says **Write access**, with when it was granted and when it ends. A wrong code is refused; after 5 wrong codes the code is void and the app has to show a new one.
+
+Write access lasts 30 days. After that the connection is read-only again: it keeps reading, and the next change asks for a new code.
 
 Only the person the connection acts as can do this, not a user manager and not an Admin. To take it back, choose **Revoke write access**; the next change needs a new code. Disconnecting, changing the password and deactivating the person also remove it.
 
-Every change an app makes as you, and every one it is refused, is written to the activity record: choose **Activity** on a connection to see the latest 20 (user managers see them on the Users page too). The record keeps short plain descriptions, never keys or document contents, for a year.
+Every change an app makes as you, and every one it is refused, is written to the activity record: choose **Activity** on a connection to see the latest 20 (user managers see them on the Users page too). What an app did stays listed after you disconnect it, under **Activity of disconnected apps** on the same page; user managers see that of the people they manage on the Users page. The record keeps short plain descriptions, never keys or document contents, for a year.
 
 ## See and disconnect connected apps
 

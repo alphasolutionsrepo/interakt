@@ -15,7 +15,7 @@ import { handleIndexDocuments } from './document-indexing.api.handlers';
 import { user } from '@/db/schema/users.schema';
 import { ADMIN_ROLE_ID } from '@/features/access/permissions';
 import { applyFieldEntries } from '@/features/search-index/search-index-fields.service';
-import { createSearchIndex, getSearchIndexById } from '@/features/search-index/search-index.service';
+import { createSearchIndex, getSearchIndexById, trackFreshIndex } from '@/features/search-index/search-index.service';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import { memoryEngines } from '@/shared/test/memory-search-engine';
 
@@ -62,6 +62,28 @@ describe('the admin upload route and the reindex flag of a new index', () => {
     await applyFieldEntries(index.id, [entry('color')], USER);
     expect((await post(index.id, [{ title: 'Blue jacket', color: 'blue' }])).status).toBe(200);
     expect((await getSearchIndexById(index.id))?.requiresReindex).toBe(true);
+  });
+
+  it('keeps the flag when a field changes while the first upload runs (the version guard), and clears it when none does', async () => {
+    const engine = memoryEngines.of('elasticsearch');
+    const fresh = async (name: string) => {
+      const index = await createSearchIndex({ name, displayName: name, searchType: 'lexical', searchProvider: 'elasticsearch', providerSettings: {} } as never, USER);
+      await applyFieldEntries(index.id, [entry('title')], USER);
+      return index;
+    };
+    // A field is added after the upload looked at the index and before it settles: the engine index was built from the old fields
+    const changed = await fresh('fresh-raced');
+    const settleChanged = await trackFreshIndex(changed.id);
+    await applyFieldEntries(changed.id, [entry('color')], USER);
+    await engine.provider.createIndex('fresh-raced', {} as never);
+    await settleChanged();
+    expect((await getSearchIndexById(changed.id))?.requiresReindex).toBe(true);
+    // The control: the same steps with no field change in between clear it
+    const steady = await fresh('fresh-steady');
+    const settleSteady = await trackFreshIndex(steady.id);
+    await engine.provider.createIndex('fresh-steady', {} as never);
+    await settleSteady();
+    expect((await getSearchIndexById(steady.id))?.requiresReindex).toBe(false);
   });
 
   it('keeps the flag when checking whether the index is new fails, and the upload still goes through', async () => {

@@ -71,6 +71,7 @@ const RULES: readonly Rule[] = [
   // signed in and may only touch their own, or those they manage), and apps left connected when the
   // switch goes off would otherwise come back, unremovable, when it is switched on again
   { pattern: under('ai-app-connections'), area: 'core' },
+  { pattern: under('ai-app-activity'), area: 'core' }, // the change record of apps that are gone: it only reads
 
   // The one-time upload link an AI app gives a person: it loads a file into an index. Its handler also
   // answers "does not work" while AI apps: admin access is off (the permission's areas are Managed indexes only)

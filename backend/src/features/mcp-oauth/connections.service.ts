@@ -123,7 +123,7 @@ export async function listConnections(filter: { userId?: string } = {}): Promise
       connectedAt: iso(p.iat) ?? grant.createdAt.toISOString(),
       lastActiveAt: lastById.get(grant.id)?.toISOString() ?? null,
       connectedFrom: devices.get(grant.id) ?? null,
-      changes: pairing.get(grant.id) ?? { state: 'read-only', since: null },
+      changes: pairing.get(grant.id) ?? { state: 'read-only', since: null, until: null },
     }];
   });
 }

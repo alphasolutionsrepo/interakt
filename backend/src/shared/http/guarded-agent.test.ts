@@ -8,7 +8,7 @@
  */
 
 import http from 'node:http';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -32,13 +32,25 @@ import { fetchOnSameServer, withAddressPolicy } from './same-server-fetch';
 let server: http.Server;
 let port: number;
 let served = 0;
+const seen: string[] = [];
 beforeAll(async () => {
   server = http.createServer((_req, res) => { served += 1; res.end('ok'); });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   port = (server.address() as AddressInfo).port;
+  // Also stands in for a proxy: it tunnels every CONNECT (to whatever host was asked) to this server, as a real proxy would to that host
+  server.on('connect', (req, client, head) => {
+    seen.push(req.url ?? '');
+    const upstream = net.connect(port, '127.0.0.1', () => {
+      client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      upstream.write(head);
+      upstream.pipe(client);
+      client.pipe(upstream);
+    });
+    upstream.on('error', () => client.destroy());
+  });
 });
 afterAll(() => { server.close(); });
-beforeEach(() => { served = 0; dns.calls = []; dns.answers = {}; dns.saved = {}; });
+beforeEach(() => { served = 0; seen.length = 0; dns.calls = []; dns.answers = {}; dns.saved = {}; });
 
 const get = (url: string, policy?: 'public-only') => withAddressPolicy(policy, () => fetchOnSameServer(url, { method: 'GET' }).then((r) => r.text()));
 
@@ -48,6 +60,11 @@ describe('where a request connects', () => {
     expect(await get(`http://shop.example.test:${port}/`)).toBe('ok');
     expect(await get(`http://127.0.0.1:${port}/`)).toBe('ok');
     expect(dns.calls).toEqual(['shop.example.test']);
+  });
+
+  it('reaches 0.0.0.0 (this machine) by default, as a local AI provider is often set up, and refuses it under public-only', async () => {
+    expect(await get(`http://0.0.0.0:${port}/`)).toBe('ok');
+    await expect(get(`http://0.0.0.0:${port}/`, 'public-only')).rejects.toThrow(/private network/);
   });
 
   it('refuses a name that was public when first looked at (the save-time check) and is private when connected to', async () => {
@@ -86,5 +103,40 @@ describe('where a request connects', () => {
   it('refuses a private address written as a number under public-only, and a redirect lands on the same checks', async () => {
     await expect(get(`http://127.0.0.1:${port}/`, 'public-only')).rejects.toThrow(/private network/);
     expect(served).toBe(0);
+  });
+});
+
+describe('behind a proxy set in the environment (NODE_USE_ENV_PROXY), as plain fetch honours it', () => {
+  const saved = { use: process.env.NODE_USE_ENV_PROXY, proxy: process.env.HTTP_PROXY };
+  beforeEach(() => { process.env.NODE_USE_ENV_PROXY = '1'; process.env.HTTP_PROXY = `http://127.0.0.1:${port}`; });
+  afterAll(() => {
+    if (saved.use === undefined) delete process.env.NODE_USE_ENV_PROXY; else process.env.NODE_USE_ENV_PROXY = saved.use;
+    if (saved.proxy === undefined) delete process.env.HTTP_PROXY; else process.env.HTTP_PROXY = saved.proxy;
+  });
+
+  it('sends the request through the proxy, once its host passed the address check', async () => {
+    dns.answers['shop.example.test'] = [['93.184.216.34']];
+    expect(await get('http://shop.example.test/items')).toBe('ok');
+    expect(seen).toEqual(['shop.example.test:80']);
+    expect(dns.calls).toEqual(['shop.example.test']);
+  });
+
+  it('leaves a name this machine can not resolve to the proxy (as plain fetch would), except under public-only', async () => {
+    // No answer here for proxy-only.example.test: only the proxy knows it
+    expect(await get('http://proxy-only.example.test/x')).toBe('ok');
+    expect(seen).toEqual(['proxy-only.example.test:80']);
+    await expect(get('http://proxy-only.example.test/x', 'public-only')).rejects.toThrow();
+    expect(seen).toHaveLength(1);
+  });
+
+  it('refuses a cloud-service address before anything reaches the proxy, and a private one under public-only', async () => {
+    dns.answers['meta.example.test'] = [['169.254.169.254']];
+    await expect(get('http://meta.example.test/latest')).rejects.toBeInstanceOf(AddressNotAllowedError);
+    await expect(get('http://169.254.169.254/latest')).rejects.toBeInstanceOf(AddressNotAllowedError);
+    dns.answers['inside.example.test'] = [['10.0.0.7']];
+    await expect(get('http://inside.example.test/', 'public-only')).rejects.toThrow(/private network/);
+    expect(served).toBe(0);
+    // Without the policy a private name goes through the proxy, as before
+    expect(await get('http://inside.example.test/')).toBe('ok');
   });
 });

@@ -12,4 +12,5 @@ CREATE TABLE "ai_app_activity" (
 );
 --> statement-breakpoint
 CREATE INDEX "ai_app_activity_grant_created_idx" ON "ai_app_activity" USING btree ("grant_id","created_at");--> statement-breakpoint
-CREATE INDEX "ai_app_activity_created_at_idx" ON "ai_app_activity" USING btree ("created_at");
+CREATE INDEX "ai_app_activity_created_at_idx" ON "ai_app_activity" USING btree ("created_at");--> statement-breakpoint
+CREATE INDEX "ai_app_activity_user_created_idx" ON "ai_app_activity" USING btree ("user_id","created_at");
