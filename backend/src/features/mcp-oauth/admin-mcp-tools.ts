@@ -89,9 +89,10 @@ export function registerSetupTool(server: McpServer, connection: McpConnection, 
         if (result.record !== false) await note(result.outcome ?? 'done', result.summary, result.target);
         return { content: [{ type: 'text' as const, text: JSON.stringify(result.data) }], structuredContent: result.data, ...(result.outcome === 'failed' && { isError: true as const }) };
       } catch (error) {
-        const answer = answerFor(error, 'change');
-        if (expected(error)) logger.info('Admin MCP: a change was not made', { ...who, outcome: answer.outcome });
-        else logger.error('Admin MCP: a change failed', error instanceof Error ? error : new Error(String(error)), who);
+        // A preview changes nothing, so it is answered and logged as a look, not as a change
+        const answer = answerFor(error, preview ? 'read' : 'change');
+        if (expected(error)) logger.info(preview ? 'Admin MCP: a preview was not shown' : 'Admin MCP: a change was not made', { ...who, outcome: answer.outcome });
+        else logger.error(preview ? 'Admin MCP: a preview failed' : 'Admin MCP: a change failed', error instanceof Error ? error : new Error(String(error)), who);
         if (preview) return text(answer.message, true);
         await note(answer.outcome, answer.outcome === 'refused'
           ? (error instanceof AccessDeniedError ? `Refused: your role can't ${tool.title.toLowerCase()}` : `Refused: ${tool.title.toLowerCase()}`)

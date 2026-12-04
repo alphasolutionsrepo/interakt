@@ -106,3 +106,16 @@ describe('a step that makes something', () => {
     }
   });
 });
+
+describe('the demo_recipes answer', () => {
+  it('carries the same "preview first" line on each step that makes something as the prompt does', async () => {
+    const admin: UserAccess = { userId: 'u1', roleId: ADMIN_ROLE_ID, roleName: 'Admin', isAdmin: true, permissions: new Set(ALL_PERMISSIONS) };
+    const out = await demoRecipesTool.run({}, { access: admin, clientId: 'app-1', grantId: 'g1' }) as { data: { recipes: Array<{ steps: Array<{ tool: string; first?: string }> }> } };
+    expect(out.data.recipes.length).toBeGreaterThan(0);
+    for (const recipe of out.data.recipes) {
+      for (const step of recipe.steps) {
+        expect(step.first).toBe(TOOLS_WITH_PREVIEW.includes(step.tool) ? 'First call it with preview: true, show the person what it would make and what they can change, and wait for their yes.' : undefined);
+      }
+    }
+  });
+});

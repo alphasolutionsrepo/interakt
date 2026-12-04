@@ -640,6 +640,24 @@ describe('create_search_experience with preview', () => {
     await expect(call('create_search_experience', { name: nextName(), preview: true })).rejects.toThrow(/Say what to search/);
   });
 
+  it('shows a preview on a connection without write access, and still refuses to make it there', async () => {
+    const indexId = await makeIndex();
+    let handler!: (a: Record<string, unknown>) => Promise<unknown>;
+    registerSetupTool({ registerTool: (_n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handler = h; } } as never, { access: admin, clientId: 'app-1', grantId: 'g1' }, all.find((t) => t.name === 'create_search_experience') as never);
+    const before = (await testDb.db.select().from(searchExperiences)).length;
+    const name = nextName();
+    pairing.paired = false;
+    try {
+      const plan = (await handler({ name, indexIds: [indexId], preview: true })) as { isError?: boolean; content: Array<{ text: string }> };
+      expect(plan.isError).toBeUndefined();
+      expect(JSON.parse(plan.content[0]!.text)).toMatchObject({ preview: true, willMake: { searchExperience: { name } } });
+      expect(((await handler({ name, indexIds: [indexId] })) as { isError?: boolean }).isError).toBe(true);
+    } finally {
+      pairing.paired = true;
+    }
+    expect((await testDb.db.select().from(searchExperiences)).length).toBe(before);
+  });
+
   it('writes no Activity for a preview', async () => {
     const indexId = await makeIndex();
     await testDb.db.delete(aiAppActivity);

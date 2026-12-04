@@ -160,7 +160,7 @@ export const demoRecipesTool = readTool({
     if (available.length === 0 && unavailable.every((u) => u.byRole)) throw new AccessDeniedError('Your role cannot follow any demo recipe');
     return {
       data: {
-        recipes: available.map((r) => ({ id: r.id, title: r.title, summary: r.summary, steps: r.steps.map((s, i) => ({ n: i + 1, tool: s.tool, do: s.do, ...(s.ask && { ask: s.ask }) })) })),
+        recipes: available.map((r) => ({ id: r.id, title: r.title, summary: r.summary, steps: r.steps.map((s, i) => ({ n: i + 1, tool: s.tool, do: s.do, ...(TOOLS_WITH_PREVIEW.includes(s.tool) && { first: PLAN_FIRST.trim() }), ...(s.ask && { ask: s.ask }) })) })),
         unavailable: unavailable.map(({ title, why }) => ({ title, why })),
       },
     };
