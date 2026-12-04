@@ -28,6 +28,8 @@ export const aiAppActivity = pgTable('ai_app_activity', {
   target: jsonb('target').$type<AiAppActivityTarget>(),
 }, (table) => ({
   grantIdx: index('ai_app_activity_grant_created_idx').on(table.grantId, table.createdAt),
+  /** A person's records across their apps, those that are gone included */
+  userIdx: index('ai_app_activity_user_created_idx').on(table.userId, table.createdAt),
   createdIdx: index('ai_app_activity_created_at_idx').on(table.createdAt),
 }));
 

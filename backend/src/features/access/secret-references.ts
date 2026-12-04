@@ -72,11 +72,7 @@ export async function assertMayUseSecretsAs(access: UserAccess, kind: SecretUseK
       if (!(await secretDemoUse(name)).usableForDemos) throw new AccessDeniedError(DEMO_KEY_REFUSAL(name));
     }
     // A marked key is sent to the address the data source names: for this role that is never one inside a private network
-    for (const config of configs) {
-      const url = addressOf(config);
-      const refusal = url ? await addressRefusal(url, false) : null;
-      if (refusal) throw new AccessDeniedError(refusal);
-    }
+    await assertPublicAddresses(configs);
     return;
   }
   throw new AccessDeniedError('This uses a secret from the vault. Only a role that can manage secrets can set it up or change it.');
@@ -100,10 +96,32 @@ function addressOf(config: unknown): string | null {
   return typeof url === 'string' ? url : null;
 }
 
-/** assertMayUseSecretsAs for the signed-in person of the current request (the API handlers) */
+/**
+ * A role that may use keys an Admin marked for demos but not manage keys (the Demo builder): its
+ * external indexes never reach an address inside a private network, with a key or without, on
+ * the admin pages as through the AI-app tool. Other roles that can change data sources are trusted
+ * with them as before (an internal cluster with no key is a normal setup for an Editor).
+ */
+export const limitedToPublicAddresses = (access: UserAccess): boolean => can(access, 'secrets:use') && !can(access, 'secrets:manage');
+
+/** Refuses (403) when any config's connection address is inside a private network or kept by a cloud service */
+async function assertPublicAddresses(configs: unknown[]): Promise<void> {
+  for (const config of configs) {
+    const url = addressOf(config);
+    const refusal = url ? await addressRefusal(url, false) : null;
+    if (refusal) throw new AccessDeniedError(refusal);
+  }
+}
+
+/** assertMayUseSecretsAs for the signed-in person of the current request (the API handlers); for a data source with no key, the address rule of a role limited to public addresses */
 export async function assertMayWriteSecretConfig(kind: SecretUseKind, ...configs: unknown[]): Promise<void> {
-  if (!configs.some((c) => usesSecrets(c))) return;
+  const keyed = configs.some((c) => usesSecrets(c));
+  if (!keyed && kind !== 'data-source') return;
   const { access, response } = await checkAccess(SIGNED_IN);
-  if (response) throw new AccessDeniedError('This uses a secret from the vault. Only a role that can manage secrets can set it up or change it.');
-  await assertMayUseSecretsAs(access, kind, ...configs);
+  if (response) {
+    if (!keyed) return; // the route itself answers a caller who is not signed in
+    throw new AccessDeniedError('This uses a secret from the vault. Only a role that can manage secrets can set it up or change it.');
+  }
+  if (keyed) return assertMayUseSecretsAs(access, kind, ...configs);
+  if (limitedToPublicAddresses(access) && onlyExternalIndexes(configs)) await assertPublicAddresses(configs);
 }
