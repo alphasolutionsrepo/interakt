@@ -874,3 +874,52 @@ describe('create_index on an installation with two engines', () => {
     await expect(call('suggest_fields', { sample, engine: 'azure-ai-search' })).rejects.toThrow(/This Interakt has no Azure AI Search to make an index on\. It has: Elasticsearch\./);
   });
 });
+
+describe('a preview on a connection without write access', () => {
+  const FIELDS = [{ name: 'title', path: 'title', type: 'text' }];
+  const handlers = new Map<string, (a: Record<string, unknown>) => Promise<unknown>>();
+  const through = async (name: string, args: Record<string, unknown>, access: UserAccess = admin) => {
+    handlers.clear();
+    registerSetupTool({ registerTool: (n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handlers.set(n, h); } } as never, { access, clientId: 'app-1', grantId: 'g1' }, tool(name) as never);
+    return (await handlers.get(name)!(args)) as { isError?: boolean; content: Array<{ text: string }> };
+  };
+  beforeEach(async () => { pairing.paired = false; await testDb.db.delete(aiAppActivity); });
+  afterEach(() => { pairing.paired = true; });
+
+  it('shows the plan, makes nothing and writes no Activity; the real call is still refused until write access is granted', async () => {
+    const name = nextName();
+    const before = (await testDb.db.select().from(searchIndex)).length;
+    const plan = await through('create_index', { name, fields: FIELDS, preview: true });
+    expect(plan.isError).toBeUndefined();
+    expect(JSON.parse(plan.content[0]!.text)).toMatchObject({ preview: true, willMake: { index: { name } } });
+    expect(await testDb.db.select().from(aiAppActivity)).toEqual([]);
+
+    const real = await through('create_index', { name, fields: FIELDS });
+    expect(real.isError).toBe(true);
+    expect((await testDb.db.select().from(searchIndex)).length).toBe(before);
+    expect((await testDb.db.select().from(aiAppActivity)).map((r) => r.outcome)).toEqual(['refused']);
+  });
+
+  it('writes no Activity for a preview that is refused (a taken name, a role that may not)', async () => {
+    pairing.paired = true;
+    const taken = await makeIndex();
+    pairing.paired = false;
+    await testDb.db.delete(aiAppActivity);
+    const byName = await through('create_index', { name: taken.name, fields: FIELDS, preview: true });
+    const byRole = await through('create_index', { name: nextName(), fields: FIELDS, preview: true }, viewer);
+    expect([byName.isError, byRole.isError]).toEqual([true, true]);
+    expect(byName.content[0]!.text).toMatch(/already exists/);
+    expect(await testDb.db.select().from(aiAppActivity)).toEqual([]);
+  });
+
+  it('means nothing on a tool that takes no preview: that call is a change, refused without write access, and nothing is done', async () => {
+    pairing.paired = true;
+    const { id, made } = await makeIndex();
+    pairing.paired = false;
+    await testDb.db.delete(aiAppActivity);
+    const loaded = await through('load_documents', { indexId: id, documents: [{ title: 'Sneaked in' }], preview: true });
+    expect(loaded.isError).toBe(true);
+    expect(memoryEngines.of('elasticsearch').indexes.get(made.data.indexName as string)?.docs.size ?? 0).toBe(0);
+    expect((await testDb.db.select().from(aiAppActivity)).map((r) => [r.tool, r.outcome])).toEqual([['load_documents', 'refused']]);
+  });
+});
