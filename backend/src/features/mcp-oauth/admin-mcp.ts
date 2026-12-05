@@ -30,8 +30,21 @@ const logger = createLogger('admin-mcp');
 
 const answer = (data: Record<string, unknown>) => ({ content: [{ type: 'text' as const, text: JSON.stringify(data) }], structuredContent: data });
 
+/**
+ * What every AI app is told when it connects: plan with the person before making anything. A tool's
+ * own description says what that tool does; this says how to work across them.
+ */
+export const ADMIN_MCP_INSTRUCTIONS = [
+  'You work in Interakt for the person who signed in, within their role.',
+  'Before you make anything (create_index, connect_external_index, create_search_experience, create_chat_experience), show the person a short plan and wait for their yes. Do not make things on your own choices.',
+  'The plan says: what you will make and its name; where the data comes from; the search engine (create_index lists the engines this Interakt has, and which is the default); the fields and what each is used for; whether an AI summary or a chat model is used (these spend AI tokens); and what will be shared.',
+  'To get that plan from Interakt itself, call create_index, create_search_experience or create_chat_experience with preview: true. A preview makes nothing and needs no write access.',
+  'For a whole demo, call demo_recipes and follow the recipe: it says what to ask the person at each step.',
+  'Give every item of one demo the same demo name, so clean_up_demo can remove them together.',
+].join(' ');
+
 export async function createAdminMcpServer(access: UserAccess, clientId: string, grantId: string): Promise<McpServer> {
-  const server = new McpServer({ name: 'interakt-admin', version: '1.0.0' });
+  const server = new McpServer({ name: 'interakt-admin', version: '1.0.0' }, { instructions: ADMIN_MCP_INSTRUCTIONS });
   server.registerTool(
     'overview',
     {

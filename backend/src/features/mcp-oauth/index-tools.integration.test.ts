@@ -39,8 +39,13 @@ import { memoryEngines } from '@/shared/test/memory-search-engine';
 
 let testDb: AppTestDb;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; }, get analyticsDB() { return undefined; } }));
-vi.mock('@/features/search/providers', async (original) => (await import('@/shared/test/memory-search-engine')).providersWithMemoryEngine(original));
 const engine = vi.hoisted(() => ({ current: 'elasticsearch' as 'elasticsearch' | 'azure-ai-search' }));
+// The engines this installation has besides its default: none unless a test says so
+const alsoEnabled = vi.hoisted(() => ({ types: [] as string[] }));
+vi.mock('@/features/search/providers', async (original) => ({
+  ...(await (await import('@/shared/test/memory-search-engine')).providersWithMemoryEngine(original)),
+  getEnabledProviderTypes: () => [engine.current, ...alsoEnabled.types],
+}));
 vi.mock('@/config/search-provider.config', async (original) =>
   Object.defineProperty({ ...((await original()) as object) }, 'selectedSearchProvider', { get: () => engine.current, enumerable: true }));
 // Access to the connection: paired, so the wrapper lets a change through (the pairing itself is in oauth-flow.integration.test.ts)
@@ -96,6 +101,7 @@ beforeAll(async () => {
 afterAll(async () => { await testDb.close(); });
 beforeEach(async () => {
   engine.current = 'elasticsearch';
+  alsoEnabled.types = [];
   fieldFailure.on = false;
   fieldFailure.type = false;
   fieldFailure.path = false;
@@ -753,5 +759,167 @@ describe('the change record', () => {
     const rows = await testDb.db.select().from(aiAppActivity);
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ outcome: 'refused', summary: 'Refused: create index' });
+  });
+});
+
+describe('create_index with preview', () => {
+  const FIELDS = [{ name: 'title', path: 'title', type: 'text' }, { name: 'sku', path: 'sku', type: 'keyword' }, { name: 'color', path: 'metadata.color', type: 'keyword', shown: false }, { name: 'price', path: 'price', type: 'number' }];
+  const everything = async () => JSON.stringify([
+    (await testDb.db.select().from(searchIndex)).map((r) => r.name),
+    (await testDb.db.select().from(demoItems)).length,
+    [...memoryEngines.of('elasticsearch').indexes.keys()],
+  ]);
+
+  it('makes nothing, says what would be made with every default filled in, and writes no Activity; the same call without preview then makes it', async () => {
+    const name = nextName();
+    const before = await everything();
+    await testDb.db.delete(aiAppActivity);
+    const handlers = new Map<string, (a: Record<string, unknown>) => Promise<unknown>>();
+    registerSetupTool({ registerTool: (n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handlers.set(n, h); } } as never, { access: admin, clientId: 'app-1', grantId: 'g1' }, tool('create_index') as never);
+    const answer = (await handlers.get('create_index')!({ name, demo: 'Spring launch', idPath: 'sku', fields: FIELDS, preview: true })) as { isError?: boolean; content: Array<{ text: string }> };
+    const plan = JSON.parse(answer.content[0].text);
+
+    expect(answer.isError).toBeUndefined();
+    expect(plan).toMatchObject({
+      preview: true,
+      nothingWasMade: 'This is a preview: nothing was made or changed.',
+      willMake: {
+        index: { name },
+        engine: 'Elasticsearch',
+        searchType: 'keyword search (no AI embeddings)',
+        documentId: 'read from "sku", so loading the file again replaces documents',
+        demo: 'Spring launch',
+        fields: [
+          { name: 'title', path: 'title', type: 'text', searchable: true, filter: false, shown: true },
+          { name: 'sku', path: 'sku', type: 'keyword', note: 'This is the id of each document; it is stored in the field "uniqueId"' },
+          { name: 'color', path: 'metadata.color', type: 'keyword', searchable: true, filter: true, shown: false },
+          { name: 'price', path: 'price', type: 'number', searchable: false, filter: true, shown: true },
+        ],
+      },
+    });
+    expect(plan.choices.engine).toBe('This Interakt has one engine, Elasticsearch. To search an index that lives on another server, use connect_external_index.');
+    expect(plan.next).toMatch(/ask if it is right\. Only when they agree, call the same tool again/);
+    expect(plan).not.toHaveProperty('indexId');
+    expect(await everything()).toBe(before);
+    expect(await testDb.db.select().from(aiAppActivity)).toEqual([]);
+
+    const made = await call('create_index', { name, demo: 'Spring launch', idPath: 'sku', fields: FIELDS });
+    expect(made.data.indexId).toBeTruthy();
+    // What was made is what the preview said: the same defaults
+    const stored = await getFieldsBySearchIndexId(made.data.indexId as string);
+    for (const f of plan.willMake.fields as Array<{ name: string; searchable: boolean; filter: boolean; shown: boolean }>) {
+      // The field that reads the document id is stored as the id field, as the preview's note says
+      const row = stored.find((r) => r.fieldName === (f.name === 'sku' ? 'uniqueId' : f.name))!;
+      expect([f.name, row.isSearchable, row.isFacetable, row.includeInResponse]).toEqual([f.name, f.searchable, f.filter, f.shown]);
+    }
+  });
+
+  it('still refuses in a preview what the real call refuses: a taken name, a role that may not', async () => {
+    const taken = await makeIndex();
+    await expect(call('create_index', { name: taken.name, fields: FIELDS, preview: true })).rejects.toThrow(/already exists/);
+    await expect(call('create_index', { name: nextName(), fields: FIELDS, preview: true }, viewer)).rejects.toThrow();
+  });
+
+  it('says there is no document id when none is given, and how to add one', async () => {
+    const plan = (await call('create_index', { name: nextName(), fields: FIELDS, preview: true })).data as Record<string, { documentId?: string }>;
+    expect(plan.willMake).not.toHaveProperty('documentId');
+    expect(plan.choices!.documentId).toMatch(/^No idPath: each load adds new documents/);
+  });
+});
+
+describe('create_index on an installation with two engines', () => {
+  const FIELDS = [{ name: 'title', path: 'title', type: 'text' }];
+  beforeEach(() => { alsoEnabled.types = ['azure-ai-search']; });
+
+  it('names both engines and the default in a preview, and asks which to use', async () => {
+    const plan = (await call('create_index', { name: nextName(), fields: FIELDS, preview: true })).data as { willMake: { engine: string }; choices: { engine: string } };
+    expect(plan.willMake.engine).toBe('Elasticsearch');
+    expect(plan.choices.engine).toBe('This Interakt has Elasticsearch and Azure AI Search; the default is Elasticsearch. Ask the person which to use and pass it as engine (elasticsearch or azure-ai-search).');
+  });
+
+  it('previews the engine named, and the same input without preview makes the index there', async () => {
+    const name = nextName();
+    const plan = (await call('create_index', { name, fields: FIELDS, engine: 'azure-ai-search', preview: true })).data as { willMake: { engine: string } };
+    expect(plan.willMake.engine).toBe('Azure AI Search');
+    expect((await call('create_index', { name, fields: FIELDS, engine: 'azure-ai-search' })).data.engine).toBe('azure-ai-search');
+  });
+
+  it('makes the index on the engine named, and on the default when none is', async () => {
+    const onAzure = await call('create_index', { name: nextName(), fields: FIELDS, engine: 'azure-ai-search' });
+    const onDefault = await call('create_index', { name: nextName(), fields: FIELDS });
+    const engineOf = async (id: string) => (await testDb.db.select().from(searchIndex).where(eq(searchIndex.id, id)))[0]!.searchProvider;
+    expect(onAzure.data.engine).toBe('azure-ai-search');
+    expect(await engineOf(onAzure.data.indexId as string)).toBe('azure-ai-search');
+    expect(await engineOf(onDefault.data.indexId as string)).toBe('elasticsearch');
+    // Documents go to the engine the index was made on
+    await call('load_documents', { indexId: onAzure.data.indexId, documents: [{ title: 'Red jacket' }] });
+    expect(memoryEngines.of('azure-ai-search').indexes.get(onAzure.data.indexName as string)?.docs.size).toBe(1);
+    expect(memoryEngines.of('elasticsearch').indexes.has(onAzure.data.indexName as string)).toBe(false);
+  });
+
+  it('refuses an engine this installation does not have, naming the ones it has, and makes nothing', async () => {
+    alsoEnabled.types = [];
+    const before = (await testDb.db.select().from(searchIndex)).length;
+    await expect(call('create_index', { name: nextName(), fields: FIELDS, engine: 'azure-ai-search' }))
+      .rejects.toThrow('This Interakt has no Azure AI Search to make an index on. It has: Elasticsearch. To search an index that already exists on another server, use connect_external_index.');
+    expect((await testDb.db.select().from(searchIndex)).length).toBe(before);
+  });
+
+  it('suggests an id for the engine named: one Azure AI Search cannot hold as a key is not proposed for it', async () => {
+    const sample = [{ sku: 'a b', title: 'Red' }, { sku: 'c d', title: 'Blue' }];
+    expect((await call('suggest_fields', { sample })).data.idPath).toBe('sku');
+    expect((await call('suggest_fields', { sample, engine: 'azure-ai-search' })).data.idPath).toBeUndefined();
+    // An engine this installation does not have is refused here as in create_index
+    alsoEnabled.types = [];
+    await expect(call('suggest_fields', { sample, engine: 'azure-ai-search' })).rejects.toThrow(/This Interakt has no Azure AI Search to make an index on\. It has: Elasticsearch\./);
+  });
+});
+
+describe('a preview on a connection without write access', () => {
+  const FIELDS = [{ name: 'title', path: 'title', type: 'text' }];
+  const handlers = new Map<string, (a: Record<string, unknown>) => Promise<unknown>>();
+  const through = async (name: string, args: Record<string, unknown>, access: UserAccess = admin) => {
+    handlers.clear();
+    registerSetupTool({ registerTool: (n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handlers.set(n, h); } } as never, { access, clientId: 'app-1', grantId: 'g1' }, tool(name) as never);
+    return (await handlers.get(name)!(args)) as { isError?: boolean; content: Array<{ text: string }> };
+  };
+  beforeEach(async () => { pairing.paired = false; await testDb.db.delete(aiAppActivity); });
+  afterEach(() => { pairing.paired = true; });
+
+  it('shows the plan, makes nothing and writes no Activity; the real call is still refused until write access is granted', async () => {
+    const name = nextName();
+    const before = (await testDb.db.select().from(searchIndex)).length;
+    const plan = await through('create_index', { name, fields: FIELDS, preview: true });
+    expect(plan.isError).toBeUndefined();
+    expect(JSON.parse(plan.content[0]!.text)).toMatchObject({ preview: true, willMake: { index: { name } } });
+    expect(await testDb.db.select().from(aiAppActivity)).toEqual([]);
+
+    const real = await through('create_index', { name, fields: FIELDS });
+    expect(real.isError).toBe(true);
+    expect((await testDb.db.select().from(searchIndex)).length).toBe(before);
+    expect((await testDb.db.select().from(aiAppActivity)).map((r) => r.outcome)).toEqual(['refused']);
+  });
+
+  it('writes no Activity for a preview that is refused (a taken name, a role that may not)', async () => {
+    pairing.paired = true;
+    const taken = await makeIndex();
+    pairing.paired = false;
+    await testDb.db.delete(aiAppActivity);
+    const byName = await through('create_index', { name: taken.name, fields: FIELDS, preview: true });
+    const byRole = await through('create_index', { name: nextName(), fields: FIELDS, preview: true }, viewer);
+    expect([byName.isError, byRole.isError]).toEqual([true, true]);
+    expect(byName.content[0]!.text).toMatch(/already exists/);
+    expect(await testDb.db.select().from(aiAppActivity)).toEqual([]);
+  });
+
+  it('means nothing on a tool that takes no preview: that call is a change, refused without write access, and nothing is done', async () => {
+    pairing.paired = true;
+    const { id, made } = await makeIndex();
+    pairing.paired = false;
+    await testDb.db.delete(aiAppActivity);
+    const loaded = await through('load_documents', { indexId: id, documents: [{ title: 'Sneaked in' }], preview: true });
+    expect(loaded.isError).toBe(true);
+    expect(memoryEngines.of('elasticsearch').indexes.get(made.data.indexName as string)?.docs.size ?? 0).toBe(0);
+    expect((await testDb.db.select().from(aiAppActivity)).map((r) => [r.tool, r.outcome])).toEqual([['load_documents', 'refused']]);
   });
 });

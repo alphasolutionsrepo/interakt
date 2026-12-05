@@ -771,3 +771,40 @@ describe('share_experience on a chat experience', () => {
     expect(JSON.stringify([rows, logs])).not.toContain(accessToken);
   });
 });
+
+describe('create_chat_experience with preview', () => {
+  it('makes nothing (no data source, tool, experience or tag), and says what it would make and what can be changed', async () => {
+    const indexId = await makeIndex();
+    const before = await stored();
+    const name = nextName();
+    await testDb.db.delete(aiAppActivity);
+    let handler!: (a: Record<string, unknown>) => Promise<unknown>;
+    registerSetupTool({ registerTool: (_n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handler = h; } } as never, { access: admin, clientId: 'app-1', grantId: 'g1' }, all.find((t) => t.name === 'create_chat_experience') as never);
+    const answer = (await handler({ name, indexIds: [indexId], topics: ['jackets'], persona: { tone: 'friendly', assistantName: 'Robin', focus: ['jackets', 'sizing'] }, preview: true })) as { isError?: boolean; content: Array<{ text: string }> };
+    expect(answer.isError).toBeUndefined();
+    expect(await testDb.db.select().from(aiAppActivity)).toEqual([]);
+    const plan = JSON.parse(answer.content[0]!.text);
+
+    expect(plan).toMatchObject({
+      preview: true,
+      nothingWasMade: 'This is a preview: nothing was made or changed.',
+      willMake: {
+        chatExperience: { name },
+        answersFrom: [{ kind: 'index' }],
+        model: 'the system default chat model',
+        persona: { name: 'Robin', tone: 'friendly', instructions: 'written from the name, the description and the tools', focus: ['jackets', 'sizing'] },
+        topics: ['jackets'],
+      },
+    });
+    expect(plan.willMake.dataSourcesMade).toHaveLength(1);
+    expect(plan.choices.model).toMatch(/^Pass model \(and provider\) to answer with another chat model/);
+    expect(plan).not.toHaveProperty('experienceId');
+    expect(await stored()).toBe(before);
+  });
+
+  it('refuses in a preview what the real call refuses', async () => {
+    await expect(call('create_chat_experience', { name: nextName(), preview: true })).rejects.toThrow(/Say what the assistant answers from/);
+    const indexId = await makeIndex();
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId], preview: true }, role(['ai-experiences:view']))).rejects.toThrow();
+  });
+});

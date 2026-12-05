@@ -14,7 +14,7 @@ import type { ZodType } from 'zod';
 import type { AiAppActivityTarget } from '@/db/schema/ai-app-activity.schema';
 import type { UserAccess } from '@/features/access/user-access';
 import type { Area } from '@/features/feature-switches/areas';
-import type { z } from '@/shared/validation/zod';
+import { z } from '@/shared/validation/zod';
 
 /**
  * A refusal the AI app and the person may be told as it is: its message is plain words about
@@ -63,6 +63,23 @@ export type SetupTool = ToolBase & {
 export type ReadTool = ToolBase & {
   run: (args: Record<string, unknown>, ctx: ToolContext) => Promise<{ data: Record<string, unknown> }>;
 };
+
+/** The `preview` input of a tool that makes something: the same words on each, so an AI app learns it once */
+export const previewInput = z.boolean().default(false).describe('true: make nothing. Returns what would be made, the choices made for you and the ones you can change, to show the person before they say yes. Call again without preview once they agree');
+
+/** What a preview answers: the plan, and that nothing was made. No change record is written for it. */
+export function previewResult(what: string, plan: Record<string, unknown>): SetupToolResult {
+  return {
+    data: {
+      preview: true,
+      nothingWasMade: 'This is a preview: nothing was made or changed.',
+      ...plan,
+      next: 'Show this to the person in plain words, with the choices they can change, and ask if it is right. Only when they agree, call the same tool again with the same input and without preview.',
+    },
+    summary: `Looked at what ${what} would make`,
+    record: false,
+  };
+}
 
 /** A tool whose input is parsed here too, so `run` is typed and a direct call is checked as the SDK checks it */
 export function setupTool<S extends z.ZodObject>(spec: Omit<SetupTool, 'run' | 'inputSchema'> & { inputSchema: S; run: (input: z.infer<S>, ctx: ToolContext) => Promise<SetupToolResult> }): SetupTool {
