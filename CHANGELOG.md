@@ -58,6 +58,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Search experiences with AI summaries on are now limited to 5,000 summaries a day unless their `requestsPerDay` says otherwise (it was accepted before but not applied). Before upgrading, check the limit on busy experiences: past it, their summaries stop until midnight UTC while search keeps working.
 - When a database query fails, log lines and error details keep the query but no longer include the values it was sent, only how many there were.
 - Azure AI Search: a new index starts on English, so its prose fields use `en.microsoft` instead of `standard.lucene`. A field's own Azure analyzer name is now sent to Azure and applies from the index's next reindex.
 - Create, import and a language change answer 400 for a language outside the engine's list, naming the language and the engine. Custom stop words are for Elasticsearch indexes: the admin shows them as not available on Azure AI Search, the API answers 400 when one is added there, and an import onto Azure leaves them out with a warning.

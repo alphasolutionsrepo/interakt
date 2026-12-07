@@ -151,6 +151,20 @@ describe('a daily counter', () => {
     expect(await counter.today('a')).toBe(2);
   });
 
+  it('never lowers a total it knows when a read from the store comes back lower', async () => {
+    const shared = memoryStore();
+    const clock = { now: NOON };
+    const counter = make(shared.store, clock);
+    for (let i = 0; i < 3; i++) await counter.take('s', 3);
+    await counter.sync();
+    expect(await counter.today('s')).toBe(3);
+    // A read that is behind (a lagging replica, a restored table): the cap still holds
+    shared.totals.set('2026-12-07|s', 1);
+    await counter.sync();
+    expect(await counter.today('s')).toBe(3);
+    expect((await counter.take('s', 3)).allowed).toBe(false);
+  });
+
   it('keeps counting what is being sent, so a sync in flight never lets more through', async () => {
     const shared = memoryStore();
     const counter = make(shared.store, { now: NOON });
