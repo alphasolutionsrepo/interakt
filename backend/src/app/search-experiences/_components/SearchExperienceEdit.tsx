@@ -1056,7 +1056,7 @@ export function SearchExperienceEdit({ id, basePath = '/search-experiences', lis
     if (!formData) return;
 
     // A limit that is not a whole number in its range: its field says why
-    if (RATE_LIMIT_FIELDS.some((f) => rateLimitError(f.key, formData.rateLimits[f.key]))) {
+    if (RATE_LIMIT_FIELDS.some((f) => rateLimitError(f.key, formData.rateLimits[f.key], initialFormData?.rateLimits[f.key]))) {
       toast.error('Fix the limits on the Security tab first');
       return;
     }
@@ -1703,6 +1703,7 @@ export function SearchExperienceEdit({ id, basePath = '/search-experiences', lis
         <TabsContent value="security" className="space-y-6">
           <RateLimitsFields
             form={formData.rateLimits}
+            saved={initialFormData?.rateLimits}
             onChange={(key, value) => updateField('rateLimits', { ...formData.rateLimits, [key]: value })}
           />
           <Card className="border-border/60 shadow-sm rounded-2xl">

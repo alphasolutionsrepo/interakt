@@ -36,6 +36,13 @@ describe('the limits form', () => {
     expect(rateLimitError('searchPerMinute', '1001')).toBe('Enter a whole number from 1 to 1,000, or leave it empty for the default.');
   });
 
+  it('lets a limit saved before this range save again unchanged, and checks it once it is changed', () => {
+    const stored = rateLimitsToForm({ searchPerMinute: 60, requestsPerDay: 2_000_000 });
+    expect(rateLimitError('requestsPerDay', stored.requestsPerDay, stored.requestsPerDay)).toBeNull();
+    expect(rateLimitError('requestsPerDay', '3000000', stored.requestsPerDay)).toBe('Enter a whole number from 1 to 1,000,000, or leave it empty for the default.');
+    expect(rateLimitsFromForm(stored, { searchPerMinute: 60, requestsPerDay: 2_000_000 })).toEqual({ searchPerMinute: 60, requestsPerDay: 2_000_000 });
+  });
+
   it('names each default: 5,000 summaries a day, and summaries a minute no higher than searches a minute', () => {
     const def = (key: string, form = empty) => RATE_LIMIT_FIELDS.find((f) => f.key === key)!.defaultText(form);
     expect(def('requestsPerDay')).toBe('5,000');

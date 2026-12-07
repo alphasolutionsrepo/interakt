@@ -11,7 +11,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 
 /** The limits of a search experience on its edit page: empty means the default, which each field shows */
-export function RateLimitsFields({ form, onChange }: { form: RateLimitsForm; onChange: (key: RateLimitField, value: string) => void }) {
+export function RateLimitsFields({ form, saved, onChange }: { form: RateLimitsForm; /** The limits as the page loaded them: these always save */ saved?: RateLimitsForm; onChange: (key: RateLimitField, value: string) => void }) {
   return (
     <Card className="border-border/60 shadow-sm rounded-2xl">
       <CardHeader className="pb-3">
@@ -25,7 +25,7 @@ export function RateLimitsFields({ form, onChange }: { form: RateLimitsForm; onC
       </CardHeader>
       <CardContent className="space-y-5">
         {RATE_LIMIT_FIELDS.map((field) => {
-          const error = rateLimitError(field.key, form[field.key]);
+          const error = rateLimitError(field.key, form[field.key], saved?.[field.key]);
           const id = `rate-limit-${field.key}`;
           return (
             <div key={field.key} className="space-y-1.5">

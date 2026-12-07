@@ -60,4 +60,12 @@ describe('the limit fields on the edit page', () => {
     expect(html).toContain('aria-invalid="true"');
     expect(textOf(html)).toContain('It starts again at midnight UTC; searches keep working past it.');
   });
+
+  it('flag no limit that is as it was saved, even one above the range, and flag it once it is changed', () => {
+    const saved = { searchPerMinute: '', summaryPerMinute: '', requestsPerDay: '2000000' };
+    const asSaved = renderToStaticMarkup(createElement(RateLimitsFields, { form: saved, saved, onChange: () => {} }));
+    expect(asSaved).not.toContain('aria-invalid="true"');
+    const changed = renderToStaticMarkup(createElement(RateLimitsFields, { form: { ...saved, requestsPerDay: '3000000' }, saved, onChange: () => {} }));
+    expect(changed).toContain('aria-invalid="true"');
+  });
 });

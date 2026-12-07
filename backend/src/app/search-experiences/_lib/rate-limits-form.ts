@@ -53,10 +53,15 @@ export function rateLimitsToForm(stored: StoredRateLimits | null | undefined): R
   };
 }
 
-/** What is wrong with a field, or null: a whole number in its range, or empty */
-export function rateLimitError(key: RateLimitField, value: string): string | null {
+/**
+ * What is wrong with a field, or null: a whole number in its range, or empty. The value already
+ * saved (saved: the field as the page loaded it) always passes, so a limit stored before this
+ * form's range, such as 2,000,000 a day, doesn't stop the page from saving.
+ */
+export function rateLimitError(key: RateLimitField, value: string, saved?: string): string | null {
   const trimmed = value.trim();
   if (trimmed === '') return null;
+  if (saved !== undefined && trimmed === saved.trim()) return null;
   const field = RATE_LIMIT_FIELDS.find((f) => f.key === key)!;
   const n = Number(trimmed);
   if (!Number.isInteger(n) || n < field.min || n > field.max) return `Enter a whole number from ${field.min} to ${field.max.toLocaleString('en-US')}, or leave it empty for the default.`;
