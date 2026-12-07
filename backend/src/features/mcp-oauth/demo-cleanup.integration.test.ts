@@ -31,6 +31,7 @@ import { user } from '@/db/schema/users.schema';
 import { ADMIN_ROLE_ID, ALL_PERMISSIONS, effectivePermissions, type Permission } from '@/features/access/permissions';
 import type { UserAccess } from '@/features/access/user-access';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
+import { formatPreviewEnd } from '@/features/preview-page/preview-link';
 import { rateLimiter } from '@/shared/api/rate-limit';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import type { LogLine } from '@/shared/test/log-recorder';
@@ -365,6 +366,17 @@ describe('a search experience that is in use', () => {
     expect(kept).toEqual({ kind: 'search experience', name: expect.any(String), reason: 'It is set up for a website (it has allowed origins), so it may be on a live page. Remove it in Interakt if it should go.' });
   });
 
+  it('keeps one whose preview page link is live, and removes it once the link has expired', async () => {
+    const d = await makeDemo();
+    const shared = await build('share_experience', { experienceId: d.experienceId, previewLink: true });
+    const until = new Date(shared.data.previewPage.expiresAt);
+    const kept = (await clean({ demo: d.demo })).data.willKeep[0];
+    expect(kept).toEqual({ kind: 'search experience', name: expect.any(String), reason: `Its preview page link is in use until ${formatPreviewEnd(until)}, so someone may be using it. Turn the preview page off (share_experience with previewLink false) and clean up again, or remove it in Interakt.` });
+
+    await testDb.db.update(searchExperiences).set({ previewExpiresAt: new Date(Date.now() - 1000) }).where(eq(searchExperiences.id, d.experienceId));
+    expect((await clean({ demo: d.demo })).data.willRemove).toHaveLength(3);
+  });
+
   it('keeps one that has had real searches, removes one that has had none, and keeps one when that cannot be checked', async () => {
     const d = await makeDemo();
     analytics.on = true;
@@ -686,6 +698,19 @@ describe('a chat demo', () => {
     expect(reasons['data source']).toMatch(/^Still used by \d tools of this demo that are kept \(see their reason\)\. This can go once those are removed\.$/);
     expect(reasons['search index']).toBe('Still used by 1 data source of this demo that is kept (see its reason). This can go once that is removed.');
     expect(await testDb.db.select().from(aiExperiences).where(eq(aiExperiences.id, d.experienceId))).toHaveLength(1);
+  });
+
+  it('keeps a chat experience whose preview page link is live, and removes it once the link has expired', async () => {
+    const d = await makeChatDemo();
+    const shared = await build('share_experience', { experienceId: d.experienceId, previewLink: true });
+    const until = new Date(shared.data.previewPage.expiresAt);
+    const reasons = Object.fromEntries((await clean({ demo: d.demo })).data.willKeep.map((k: { kind: string; reason: string }) => [k.kind, k.reason]));
+    expect(reasons['chat experience']).toBe(`Its preview page link is in use until ${formatPreviewEnd(until)}, so someone may be using it. Turn the preview page off (share_experience with previewLink false) and clean up again, or remove it in Interakt.`);
+
+    await testDb.db.update(aiExperiences).set({ previewExpiresAt: new Date(Date.now() - 1000) }).where(eq(aiExperiences.id, d.experienceId));
+    const after = await clean({ demo: d.demo });
+    expect(after.data.willKeep).toEqual([]);
+    expect(after.data.willRemove[0].kind).toBe('chat experience');
   });
 
   it('keeps a tool a chat experience outside the demo uses, and the data source and index behind it', async () => {
