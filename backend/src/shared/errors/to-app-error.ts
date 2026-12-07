@@ -6,9 +6,9 @@
  * depend on features. Provider errors go through classifyUpstream.
  */
 
-import { DrizzleQueryError } from 'drizzle-orm';
 
 import { AppError, ConflictError, INTERNAL_MESSAGE, NotFoundError, ValidationError, codeForStatus } from './app-error';
+import { isQueryError } from './query-error';
 import { classifyUpstream, explainSearchServiceText, findAIServiceError, isAIProviderFailure } from './upstream';
 
 import { fieldErrorsFromIssues } from '@/shared/validation/validation-messages';
@@ -102,17 +102,6 @@ const DB_CONNECTION_CODES = new Set([
     'ECONNREFUSED', 'ECONNRESET', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'EHOSTUNREACH',
 ]);
 const MAX_CAUSES = 5;
-
-/**
- * A query's error as Drizzle wraps it. Checked by its shape too: a route bundled with its own
- * copy of drizzle-orm (Next.js can load a module once per route) throws a DrizzleQueryError
- * that isn't an instance of ours.
- */
-function isQueryError(err: Error): boolean {
-    if (err instanceof DrizzleQueryError) return true;
-    const e = err as Error & { query?: unknown; params?: unknown };
-    return typeof e.query === 'string' && Array.isArray(e.params) && err.message.startsWith('Failed query: ');
-}
 
 /**
  * The database couldn't be reached or took no more connections. Only a query's error

@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 
 import { auth } from '@/features/auth/auth.api.handlers';
 import { isAiAppSignInPath } from '@/features/mcp-oauth/oauth-paths';
+import { isPreviewPagePath } from '@/features/preview-page/preview-link';
 
 export default auth((req) => {
   const { nextUrl } = req;
@@ -50,6 +51,14 @@ export default auth((req) => {
   // the "AI apps: admin access" switch itself. The sign-in and consent step (/oauth/interaction/*)
   // stays a page: no session sends the browser to /login and back.
   if (isAiAppSignInPath(pathname)) {
+    return NextResponse.next();
+  }
+
+  // --- Hosted preview pages -------------------------------------------------
+  // /preview/<token> shows one experience to anyone who has the link, signed in or not. The page
+  // checks the token itself (unknown, off, expired and unavailable all read the same). Only that
+  // exact shape is open: /preview and /previewx stay behind the sign-in like every other page.
+  if (isPreviewPagePath(pathname)) {
     return NextResponse.next();
   }
 

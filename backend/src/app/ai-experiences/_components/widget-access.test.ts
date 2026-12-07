@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AIExperienceDetail } from './AIExperienceDetail';
 import { ChatWidgetCard } from './ChatWidgetCard';
 
-import { controlState } from '@/shared/test/rendered-controls';
+import { controlState, textOf } from '@/shared/test/rendered-controls';
 import { uiAccess } from '@/shared/test/ui-access-stub';
 
 vi.mock('@/shared/access/useAccess', async () => (await import('@/shared/test/ui-access-stub')).useAccessModule);
@@ -47,7 +47,16 @@ describe('the chat widget card', () => {
 
 // The detail page around the card: only whether the token and widget card show is under test
 let experience: Record<string, unknown> = {};
-vi.mock('../_lib/hooks/useAIExperiences', () => ({ useAIExperience: () => ({ experience, isLoading: false, isError: false }) }));
+const turnPreviewOn = () => {};
+const turnPreviewOff = () => {};
+vi.mock('../_lib/hooks/useAIExperiences', () => ({
+  useAIExperience: () => ({ experience, isLoading: false, isError: false, turnPreviewOn, turnPreviewOff, isChangingPreview: false }),
+}));
+// Stands in for the card (tested alone) and records what the page gives it
+const cardProps: Record<string, unknown>[] = [];
+vi.mock('@/shared/ui/custom/PreviewPageCard', () => ({
+  PreviewPageCard: (props: Record<string, unknown>) => { cardProps.push(props); return 'Preview page'; },
+}));
 vi.mock('./ChatTestPanel', () => ({ ChatTestPanel: () => null }));
 vi.mock('./PipelineStepsCard', () => ({ PipelineStepsCard: () => null }));
 
@@ -73,5 +82,31 @@ describe('the chat experience page', () => {
     const html = page();
     expect(html).toContain('Chat Widget');
     expect(html).toContain('Access Token');
+  });
+});
+
+describe('the chat experience page: the preview page', () => {
+  const page = (isBuiltIn: boolean) => {
+    experience = {
+      id: 'e', slug: 's', name: 'Help', description: null, isActive: true, isBuiltIn, tools: [], accessToken: 'tok-123',
+      pipelineMode: 'standard', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      personaConfig: {}, sessionConfig: {}, accessConfig: {}, observabilityConfig: {},
+    };
+    return textOf(renderToStaticMarkup(createElement(AIExperienceDetail, { id: 'e' })));
+  };
+
+  it('has the Preview page card for a role that cannot edit, and on the built-in help (the card itself says why it has none)', () => {
+    uiAccess.hold('ai-experiences:view');
+    expect(page(false)).toContain('Preview page');
+    uiAccess.asAdmin();
+    expect(page(true)).toContain('Preview page');
+  });
+
+  it('gives the card the chat kind, this experience and the hooks\' turn on and turn off', () => {
+    uiAccess.hold('ai-experiences:view');
+    cardProps.length = 0;
+    page(false);
+    expect(cardProps).toHaveLength(1);
+    expect(cardProps[0]).toMatchObject({ kind: 'chat', experience, turnOn: turnPreviewOn, turnOff: turnPreviewOff, isChanging: false });
   });
 });

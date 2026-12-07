@@ -52,6 +52,7 @@ import { deleteAIExperience } from '@/features/ai-experience/ai-experience.servi
 import { LIVE_SOURCES } from '@/features/analytics/analytics.types';
 import { deleteDataSource } from '@/features/data-source/data-source.service';
 import type { Area } from '@/features/feature-switches/areas';
+import { formatPreviewEnd, isPreviewExpired } from '@/features/preview-page/preview-link';
 import { deleteSearchExperience } from '@/features/search-experience/search-experience.service';
 import { findSearchIndexReferences } from '@/features/search-index/search-index.repository';
 import { deleteSearchIndex, SearchIndexInUseError } from '@/features/search-index/search-index.service';
@@ -110,8 +111,9 @@ const KINDS: Record<DemoKind, KindSpec> = {
     },
     // A chat experience set up for a website may be on a live page: its embed code is handed out by share_experience
     async notOnlyTheDemos(id) {
-      const [row] = await db.select({ accessConfig: aiExperiences.accessConfig }).from(aiExperiences).where(eq(aiExperiences.id, id)).limit(1);
-      return (row?.accessConfig?.allowedOrigins ?? []).length > 0 ? `It is set up for a website (it has allowed origins), so it may be on a live page. ${LEAVE_IT}` : null;
+      const [row] = await db.select({ accessConfig: aiExperiences.accessConfig, previewToken: aiExperiences.previewToken, previewExpiresAt: aiExperiences.previewExpiresAt }).from(aiExperiences).where(eq(aiExperiences.id, id)).limit(1);
+      if ((row?.accessConfig?.allowedOrigins ?? []).length > 0) return `It is set up for a website (it has allowed origins), so it may be on a live page. ${LEAVE_IT}`;
+      return row ? previewLinkInUse(row) : null;
     },
     remove: deleteAIExperience,
   },
@@ -142,10 +144,12 @@ const KINDS: Record<DemoKind, KindSpec> = {
     },
     // An experience that was shared may be on a live page or in an AI app by now: its embed code is handed out by share_experience
     async notOnlyTheDemos(id) {
-      const [row] = await db.select({ mcpAccess: searchExperiences.mcpAccess, allowedOrigins: searchExperiences.allowedOrigins }).from(searchExperiences).where(eq(searchExperiences.id, id)).limit(1);
+      const [row] = await db.select({ mcpAccess: searchExperiences.mcpAccess, allowedOrigins: searchExperiences.allowedOrigins, previewToken: searchExperiences.previewToken, previewExpiresAt: searchExperiences.previewExpiresAt }).from(searchExperiences).where(eq(searchExperiences.id, id)).limit(1);
       if (!row) return null;
       if (row.mcpAccess !== 'off') return 'Its AI-app link is on, so AI apps may be searching it. Turn the link off (share_experience with aiAppLink false) and clean up again, or remove it in Interakt.';
       if ((row.allowedOrigins ?? []).length > 0) return 'It is set up for a website (it has allowed origins), so it may be on a live page. Remove it in Interakt if it should go.';
+      const preview = previewLinkInUse(row);
+      if (preview) return preview;
       return hasRealSearches(id);
     },
     remove: deleteSearchExperience,
@@ -215,6 +219,12 @@ function usedBy(users: Array<{ label: Label; keys: string[] }>, removing: Readon
 }
 
 const LEAVE_IT = 'Remove it in Interakt if it should go.';
+
+/** Why an item stays while its hosted preview page link works (a link that ran out does not keep it), or null */
+function previewLinkInUse(row: { previewToken: string | null; previewExpiresAt: Date | null }): string | null {
+  if (!row.previewToken || isPreviewExpired(row.previewExpiresAt)) return null;
+  return `Its preview page link is in use until ${formatPreviewEnd(row.previewExpiresAt!)}, so someone may be using it. Turn the preview page off (share_experience with previewLink false) and clean up again, or remove it in Interakt.`;
+}
 
 /**
  * Whose work besides the demo's is in an index: documents someone else or an ingestion key loaded, an ingestion key
@@ -479,7 +489,7 @@ export const cleanUpDemoTool = setupTool({
     'Removes what you made for one demo (the search experience, data source and search index made under the same demo label), in two steps. '
     + 'First call it with just the demo label: it lists what it would remove and what it keeps with the reason, changes nothing, and returns a confirm value valid for 10 minutes. '
     + 'Show the person the list and ask them to confirm; only if they agree, call it again with the same demo and that confirm value (the person never types it). If anything changed in between, nothing is removed. '
-    + 'It keeps anything the person\'s role may not delete, anything someone else changed or loaded documents into since the demo made it, a search experience that is in use (its AI-app link is on, it has allowed origins, or it has had real searches), and any index or data source that something else still uses. '
+    + 'It keeps anything the person\'s role may not delete, anything someone else changed or loaded documents into since the demo made it, a search experience that is in use (its AI-app link is on, its preview page link is in use, it has allowed origins, or it has had real searches), and any index or data source that something else still uses. '
     + 'It cleans up only your own demos; an Admin can pass owner (a person\'s email) for that person\'s demo of that name.',
   inputSchema: cleanUpSchema,
   async run(input, { access, grantId }) {

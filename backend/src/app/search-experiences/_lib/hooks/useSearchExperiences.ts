@@ -169,6 +169,24 @@ export function useSearchExperience(id: string | undefined) {
     meta: { label: 'Regenerate access token' },
   });
 
+  const turnPreviewOnMutation = useMutation({
+    mutationFn: () => searchExperiencesApi.turnPreviewOn(id!),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: searchExperienceKeys.detail(id!) });
+      toast.success('Preview page is on');
+    },
+    meta: { label: 'Turn on preview page' },
+  });
+
+  const turnPreviewOffMutation = useMutation({
+    mutationFn: () => searchExperiencesApi.turnPreviewOff(id!),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: searchExperienceKeys.detail(id!) });
+      toast.success('Preview page is off', { description: 'The link no longer works.' });
+    },
+    meta: { label: 'Turn off preview page' },
+  });
+
   // Index management mutations
   const addIndexMutation = useMutation({
     mutationFn: (data: AddIndexDTO) => searchExperienceIndexesApi.add(id!, data),
@@ -229,6 +247,8 @@ export function useSearchExperience(id: string | undefined) {
     updateExperience: updateMutation.mutateAsync,
     deleteExperience: deleteMutation.mutateAsync,
     regenerateToken: regenerateTokenMutation.mutateAsync,
+    turnPreviewOn: turnPreviewOnMutation.mutateAsync,
+    turnPreviewOff: turnPreviewOffMutation.mutateAsync,
     addIndex: addIndexMutation.mutateAsync,
     updateIndex: updateIndexMutation.mutateAsync,
     removeIndex: removeIndexMutation.mutateAsync,
@@ -239,6 +259,7 @@ export function useSearchExperience(id: string | undefined) {
     isUpdating: updateMutation.isPending,
     isDeleting: deleteMutation.isPending,
     isRegeneratingToken: regenerateTokenMutation.isPending,
+    isChangingPreview: turnPreviewOnMutation.isPending || turnPreviewOffMutation.isPending,
     isAddingIndex: addIndexMutation.isPending,
     isUpdatingIndex: updateIndexMutation.isPending,
     isRemovingIndex: removeIndexMutation.isPending,

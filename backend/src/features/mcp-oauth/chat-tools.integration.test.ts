@@ -780,6 +780,62 @@ describe('share_experience on a chat experience', () => {
   });
 });
 
+describe('share_experience on a chat experience: the preview page link', () => {
+  const previewOf = async (experienceId: string) => (await testDb.db.select({ token: aiExperiences.previewToken, expiresAt: aiExperiences.previewExpiresAt }).from(aiExperiences).where(eq(aiExperiences.id, experienceId)))[0];
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it('turns the page on and off, makes a new link each time, and tells the link now in force', async () => {
+    const experienceId = await makeChat();
+    const { name } = (await getAIExperienceById(experienceId))!;
+    const on = await call('share_experience', { experienceId, previewLink: true });
+    const saved = await previewOf(experienceId);
+    expect(on.data.previewPage).toMatchObject({ on: true, url: `${publicBaseUrl()}/preview/${saved.token}`, expiresAt: saved.expiresAt!.toISOString() });
+    expect(saved.expiresAt!.getTime() - Date.now()).toBeGreaterThan(30 * DAY - 60_000);
+    expect(on.summary).toBe(`Shared chat experience "${name}"; preview page on`);
+
+    const again = await call('share_experience', { experienceId });
+    expect(again.data.previewPage).toMatchObject({ on: true, url: on.data.previewPage.url });
+    expect(again.summary).toBe(`Shared chat experience "${name}"`);
+
+    const renewed = (await call('share_experience', { experienceId, previewLink: true })).data.previewPage.url;
+    expect(renewed).not.toBe(on.data.previewPage.url);
+
+    const off = await call('share_experience', { experienceId, previewLink: false });
+    expect(off.data.previewPage).toEqual({ on: false });
+    expect(await previewOf(experienceId)).toEqual({ token: null, expiresAt: null });
+    expect(off.summary).toBe(`Shared chat experience "${name}"; preview page off`);
+  });
+
+  it('refuses a built-in chat experience, to an Admin too', async () => {
+    const experienceId = await makeChat();
+    await testDb.db.update(aiExperiences).set({ isBuiltIn: true }).where(eq(aiExperiences.id, experienceId));
+    await expect(call('share_experience', { experienceId, previewLink: true })).rejects.toThrow(/built-in experience, which has no preview page/);
+    expect(await previewOf(experienceId)).toEqual({ token: null, expiresAt: null });
+  });
+
+  it('is refused without ai-experiences:edit and with Chat off, and changes nothing', async () => {
+    const experienceId = await makeChat();
+    await expect(call('share_experience', { experienceId, previewLink: true }, role(['search-experiences:edit']))).rejects.toThrow(/That experience was not found/);
+    await setFeatureSwitches({ chat: false });
+    clearFeatureSwitchCache();
+    await expect(call('share_experience', { experienceId, previewLink: true })).rejects.toThrow('Chat is turned off');
+    expect(await previewOf(experienceId)).toEqual({ token: null, expiresAt: null });
+  });
+
+  it('keeps the link and the token out of the change record and the logs', async () => {
+    const experienceId = await makeChat();
+    await testDb.db.delete(aiAppActivity);
+    let handler!: (a: Record<string, unknown>) => Promise<unknown>;
+    registerSetupTool({ registerTool: (_n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handler = h; } } as never, { access: admin, clientId: 'app-1', grantId: 'g1' }, all.find((t) => t.name === 'share_experience') as never);
+    await handler({ experienceId, previewLink: true });
+    const { token } = await previewOf(experienceId);
+    const rows = await testDb.db.select().from(aiAppActivity);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].summary).toMatch(/; preview page on$/);
+    expect(JSON.stringify([rows, logs])).not.toContain(token!);
+  });
+});
+
 describe('create_chat_experience with preview', () => {
   it('makes nothing (no data source, tool, experience or tag), and says what it would make and what can be changed', async () => {
     const indexId = await makeIndex();

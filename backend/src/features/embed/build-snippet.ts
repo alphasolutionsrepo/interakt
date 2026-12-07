@@ -116,6 +116,16 @@ export function buildInitPairs(
   return pairs;
 }
 
+/**
+ * The same init() settings as an object, for a page that calls init() itself (the hosted
+ * preview page) rather than pasting the snippet. Every value is a string.
+ */
+export function buildInitConfig(
+  input: Omit<BuildSnippetInput, 'widget' | 'scriptUrl' | 'experienceName'>,
+): Record<string, string> {
+  return Object.fromEntries(buildInitPairs(input).map(([key, quoted]) => [key, JSON.parse(quoted) as string]));
+}
+
 export function buildEmbedSnippet(input: BuildSnippetInput): string {
   const { widget, scriptUrl, containerId, accessToken, experienceName } = input;
   const pairs = buildInitPairs({ containerId, accessToken, embedConfig: input.embedConfig });

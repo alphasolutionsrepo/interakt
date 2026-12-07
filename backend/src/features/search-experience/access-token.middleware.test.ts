@@ -49,6 +49,18 @@ describe('authenticateAccessToken', () => {
     expect(await authenticateAccessToken(req({ 'X-Access-Token': 'tok' }))).toMatchObject({ success: false, response: { status: 403 } });
   });
 
+  it("lets the preview page's widget calls through on an experience with allowed origins, and refuses another site", async () => {
+    const restricted = { ...experience, allowedOrigins: ['https://shop.example.test'] };
+    mocks.getSearchExperienceByAccessToken.mockResolvedValue(restricted);
+    // What the browser sends from the preview page on Interakt's own address
+    const fromPreviewPage = { 'X-Access-Token': 'tok', 'Sec-Fetch-Site': 'same-origin' };
+    expect(await authenticateAccessToken(req(fromPreviewPage))).toEqual({ success: true, experience: restricted });
+    expect(await authenticateAccessToken(req({ ...fromPreviewPage, Origin: 'http://interakt.test' }))).toEqual({ success: true, experience: restricted });
+
+    const fromOtherSite = { 'X-Access-Token': 'tok', Origin: 'https://other.example.test', 'Sec-Fetch-Site': 'cross-site' };
+    expect(await authenticateAccessToken(req(fromOtherSite))).toMatchObject({ success: false, response: { status: 403 } });
+  });
+
   it("applies the experience's allowed origins and rate limit", async () => {
     const other = await authenticateAccessToken(req({ 'X-Access-Token': 'tok', Origin: 'https://other.example' }));
     expect(other).toMatchObject({ success: false, response: { status: 403 } });

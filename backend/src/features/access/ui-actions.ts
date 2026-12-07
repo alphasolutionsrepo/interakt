@@ -115,11 +115,15 @@ export const UI_ACTIONS = {
   // Asks the AI model, like a playground run
   'search-experiences.generate-instructions': { does: 'generate instructions with AI', permission: 'playground:use', routes: ['POST /api/search-experiences/generate-instructions'] },
 
+  'search-experiences.preview': { does: 'turn the preview page on or off', permission: 'search-experiences:edit', routes: ['POST /api/search-experiences/[id]/preview', 'DELETE /api/search-experiences/[id]/preview'], builtIn: true },
+
   // Chat (AI) experiences
   'ai-experiences.create': { does: 'create chat experiences', permission: 'ai-experiences:edit', routes: ['POST /api/ai-experiences'] },
   'ai-experiences.edit': { does: 'edit chat experiences', permission: 'ai-experiences:edit', routes: ['PUT /api/ai-experiences/[id]'], builtIn: true },
   'ai-experiences.delete': { does: 'delete chat experiences', permission: 'ai-experiences:edit', routes: ['DELETE /api/ai-experiences/[id]'], builtIn: true },
   'ai-experiences.token': { does: 'regenerate access tokens', permission: 'ai-experiences:edit', routes: ['POST /api/ai-experiences/[id]/regenerate-token'], builtIn: true },
+
+  'ai-experiences.preview': { does: 'turn the preview page on or off', permission: 'ai-experiences:edit', routes: ['POST /api/ai-experiences/[id]/preview', 'DELETE /api/ai-experiences/[id]/preview'], builtIn: true },
 
   // Test chat on a chat experience: the public chat route, as a signed-in admin
   'ai-experiences.test-chat': {

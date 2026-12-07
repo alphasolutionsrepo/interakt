@@ -1,6 +1,7 @@
 // app/search-experiences/_lib/api-client.ts
 
 import { ApiError, handleApiPage, handleApiResponse } from '@/shared/api/api-error';
+import { previewPageApi } from '@/shared/api/preview-page-client';
 
 /**
  * Search Experience API Client
@@ -114,6 +115,8 @@ export const searchExperiencesApi = {
     });
     return handleApiResponse<{ accessToken: string }>(response);
   },
+
+  ...previewPageApi('search'),
 
   /**
    * Check slug availability

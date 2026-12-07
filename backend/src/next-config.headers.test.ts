@@ -93,3 +93,30 @@ describe('next.config CORS and framing for sign-in for AI apps', () => {
     expect(nextConfig.serverExternalPackages).toContain('oidc-provider');
   });
 });
+
+describe('next.config headers for the hosted preview page', () => {
+  const SOURCE = '/preview/:token';
+  const ruleFor = async () => {
+    const rules = (await nextConfig.headers!()) as HeaderRule[];
+    const rule = rules.find((r) => r.source === SOURCE);
+    expect(rule, `no header rule for ${SOURCE}`).toBeDefined();
+    return rule!;
+  };
+
+  it('refuses framing, caching and indexing, and keeps the address from links leaving the page', async () => {
+    const { headers } = await ruleFor();
+    expect(headers).toContainEqual({ key: 'X-Frame-Options', value: 'DENY' });
+    expect(headers).toContainEqual({ key: 'Content-Security-Policy', value: "frame-ancestors 'none'" });
+    expect(headers).toContainEqual({ key: 'Cache-Control', value: 'no-store' });
+    expect(headers).toContainEqual({ key: 'Referrer-Policy', value: 'no-referrer' });
+    expect(headers).toContainEqual({ key: 'X-Robots-Tag', value: 'noindex, nofollow' });
+  });
+
+  it('covers a preview page and nothing else', async () => {
+    const matches = getPathMatch((await ruleFor()).source);
+    expect(matches(`/preview/${'A'.repeat(43)}`)).not.toBe(false);
+    for (const path of ['/preview', '/preview/', '/previewx/abc', '/preview/a/b', '/dashboard', '/embed/v1/widgets.js']) {
+      expect(matches(path), path).toBe(false);
+    }
+  });
+});

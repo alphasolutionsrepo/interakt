@@ -23,6 +23,7 @@ import { tagDemo, untagDemo, type DemoKind, type DemoMaker } from './demo-tag';
 import { experienceSlug, readSources } from './experience-shared';
 import { chatModelProblem, embeddingModelProblem, resolveNamedChatModel } from './model-check';
 import { publicBaseUrl } from './oauth-config';
+import { applyPreview, checkPreviewRequest, previewSummary } from './preview-answer';
 import { requireAll, requireArea, requireChangeable } from './tool-guards';
 import { previewInput, previewResult, setupTool, ToolRefusal, type SetupTool, type SetupToolResult } from './tool-types';
 
@@ -444,11 +445,12 @@ export async function tryChat(experience: ChatExperience, rawQuestion: string, w
 // ── share a chat experience ──────────────────────────────────────────────────
 
 /** The embed snippet and the admin page of a chat experience, as the admin page and the embed route build them */
-export async function shareChat(experience: ChatExperience, aiAppLink: boolean | undefined, access: UserAccess): Promise<SetupToolResult> {
+export async function shareChat(experience: ChatExperience, aiAppLink: boolean | undefined, access: UserAccess, previewLink?: boolean): Promise<SetupToolResult> {
   requireAll(access, 'ai-experiences:edit');
   await requireArea('chat');
   if (aiAppLink !== undefined) throw new ToolRefusal('A chat experience has no AI-app address, so aiAppLink does not apply. Call again without it.');
   await requireChangeable(access, experience.id, 'ai-experience');
+  checkPreviewRequest(experience, previewLink);
   const base = publicBaseUrl();
   const snippet = buildEmbedSnippet({
     widget: 'chat',
@@ -458,13 +460,16 @@ export async function shareChat(experience: ChatExperience, aiAppLink: boolean |
     experienceName: experience.name,
     embedConfig: experience.accessConfig?.embedConfig ?? {},
   });
+  // The one change, made last
+  const previewPage = await applyPreview('chat', experience, previewLink, base, access.userId);
   return {
     data: {
       snippet,
       ...((experience.accessConfig?.allowedOrigins ?? []).length === 0 && { note: 'Any website may use this code. To restrict it, set allowed origins for the experience in Interakt.' }),
       adminPage: `${base}/ai-experiences/${experience.id}`,
+      ...(previewPage && { previewPage }),
     },
-    summary: `Shared chat experience "${experience.name}"`,
+    summary: `Shared chat experience "${experience.name}"${previewSummary(previewLink)}`,
     target: { type: 'ai-experience', id: experience.id, name: experience.name },
   };
 }

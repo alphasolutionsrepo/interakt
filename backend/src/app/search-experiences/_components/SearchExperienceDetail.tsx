@@ -37,6 +37,7 @@ import { CollapsibleCard } from '@/shared/ui/custom/CollapsibleCard';
 import { DangerZone } from '@/shared/ui/custom/DangerZone';
 import { DeleteConfirmDialog } from '@/shared/ui/custom/DeleteConfirmDialog';
 import { PageHeader } from '@/shared/ui/custom/PageHeader';
+import { PreviewPageCard } from '@/shared/ui/custom/PreviewPageCard';
 
 
 import {
@@ -145,6 +146,9 @@ export function SearchExperienceDetail({ id, basePath = '/search-experiences', l
     isUpdating,
     regenerateToken,
     isRegeneratingToken,
+    turnPreviewOn,
+    turnPreviewOff,
+    isChangingPreview,
   } = useSearchExperience(id);
 
   // Handle delete
@@ -465,6 +469,15 @@ export function SearchExperienceDetail({ id, basePath = '/search-experiences', l
             isUpdating={isUpdating}
           />
         )}
+
+        {/* Preview page: a link to a page of Interakt's own that shows this experience; shown for every experience (a built-in one says why it has none) */}
+        <PreviewPageCard
+          kind="search"
+          experience={experience}
+          turnOn={turnPreviewOn}
+          turnOff={turnPreviewOff}
+          isChanging={isChangingPreview}
+        />
       </div>
 
       {/* Danger Zone */}

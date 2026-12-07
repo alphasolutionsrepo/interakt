@@ -27,6 +27,7 @@ import { experienceSlug, readSources } from './experience-shared';
 import { chatModelProblem } from './model-check';
 import { publicBaseUrl } from './oauth-config';
 import { isPaired } from './pairing';
+import { applyPreview, checkPreviewRequest, PREVIEW_LINK_DESCRIPTION, previewSummary } from './preview-answer';
 import { requireAll, requireAnyExperience, requireAnyOf, requireArea, requireChangeable } from './tool-guards';
 import { previewInput, previewResult, readTool, setupTool, ToolRefusal, type ReadTool, type SetupTool } from './tool-types';
 
@@ -311,6 +312,7 @@ const tryExperienceTool = readTool({
 const shareSchema = z.object({
   experienceId: z.string().uuid().describe('The id of the search or chat experience'),
   aiAppLink: z.boolean().optional().describe('true: let AI apps such as Claude and ChatGPT search this experience at its own address (anyone with the address can search what it shows). false: stop that. Left out: unchanged'),
+  previewLink: z.boolean().optional().describe(PREVIEW_LINK_DESCRIPTION),
 });
 
 /** What the AI-app address is, and whether it answers now (the endpoint's own checks, plus the AI apps switch), with what to do when it does not */
@@ -336,18 +338,20 @@ const shareExperienceTool = setupTool({
   title: 'Share search experience',
   description:
     'Returns what the person needs to use a search or chat experience (found from its id): the code to paste into a web page (the search or chat widget), and the page in Interakt where they manage it. '
+    + 'With previewLink true it also makes a preview page, a link to a page of Interakt that shows the experience working (search or chat), so you can end with "here is the demo" and the link (previewPage.url); anyone with the link can use the experience for 30 days (previewPage.expiresAt), a new link replaces the old one, and false turns it off at once. Left out, the answer includes the link now in force, if any. A built-in experience has no preview page. '
     + 'With aiAppLink true on a search experience it also turns on its own AI-app (MCP) address, which anyone who has it can use to search what the experience shows; false turns it off again. A chat experience has no AI-app address, and aiAppLink is refused for it. '
     + 'The embed code holds the experience\'s public access token: give it to the person only. Works on any experience you may change.',
   inputSchema: shareSchema,
-  async run({ experienceId, aiAppLink }, { access }) {
+  async run({ experienceId, aiAppLink, previewLink }, { access }) {
     requireAnyOf(access, 'search-experiences:edit', 'ai-experiences:edit');
     // A kind the role may not edit reads as not found, so the answer does not say what kind an id is
     const found = await requireAnyExperience(experienceId, { search: 'search-experiences:edit', chat: 'ai-experiences:edit' }, access);
-    if (found.kind === 'chat') return shareChat(found.experience, aiAppLink, access);
+    if (found.kind === 'chat') return shareChat(found.experience, aiAppLink, access, previewLink);
     requireAll(access, 'search-experiences:edit');
     await requireArea('search');
     const { experience } = found;
     await requireChangeable(access, experienceId, 'search-experience');
+    checkPreviewRequest(experience, previewLink);
 
     const base = publicBaseUrl();
     const snippet = buildEmbedSnippet({
@@ -363,6 +367,14 @@ const shareExperienceTool = setupTool({
     if (aiAppLink !== undefined && (experience.mcpAccess === 'open') !== aiAppLink) {
       await updateSearchExperience(experienceId, { mcpAccess: aiAppLink ? 'open' : 'off' }, access.userId);
     }
+    // The AI-app change is already made: a failed preview change is told in the answer rather than thrown, so the app knows what changed
+    let previewChanged = true;
+    const previewPage = await applyPreview('search', experience, previewLink, base, access.userId).catch((error: unknown) => {
+      if (aiAppLink === undefined) throw error;
+      previewChanged = false;
+      logger.error('Sharing a search experience: the preview page could not be changed', error instanceof Error ? error : new Error(String(error)), { experienceId });
+      return { on: false as const, problem: `The AI-app link was ${aiAppLink ? 'turned on' : 'turned off'}, but the preview page could not be changed. Call again with previewLink to try again.` };
+    });
     return {
       data: {
         snippet,
@@ -370,8 +382,9 @@ const shareExperienceTool = setupTool({
         ...(experience.allowedOrigins.length === 0 && { note: 'Any website may use this code. To restrict it, set allowed origins for the experience in Interakt.' }),
         adminPage: `${base}/search-experiences/${experienceId}`,
         ...(aiApp && { aiApp }),
+        ...(previewPage && { previewPage }),
       },
-      summary: `Shared search experience "${experience.name}"${aiAppLink === undefined ? '' : `; AI-app link ${aiAppLink ? 'on' : 'off'}`}`,
+      summary: `Shared search experience "${experience.name}"${aiAppLink === undefined ? '' : `; AI-app link ${aiAppLink ? 'on' : 'off'}`}${previewSummary(previewLink, previewChanged)}`,
       target: { type: 'search-experience', id: experienceId, name: experience.name },
     };
   },
