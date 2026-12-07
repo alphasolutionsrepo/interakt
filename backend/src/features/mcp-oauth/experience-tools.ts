@@ -44,6 +44,7 @@ import { executeExperienceSearch, NoSourcesError } from '@/features/search-exper
 import { createSearchExperienceSchema, slugSchema, summarizeAPIRequestSchema } from '@/features/search-experience/search-experience.schemas';
 import { createSearchExperience, isSlugAvailable, updateSearchExperience, ValidationError } from '@/features/search-experience/search-experience.service';
 import type { SearchExperienceWithIndexes } from '@/features/search-experience/search-experience.types';
+import { refuseOverDailyCap } from '@/features/search-experience/summary-daily-cap';
 import { runWithTelemetryLevel } from '@/features/telemetry';
 import { rateLimiter } from '@/shared/api/rate-limit';
 import { streamEvents } from '@/shared/api/stream-events';
@@ -272,8 +273,12 @@ const tryExperienceTool = readTool({
       // The cap is charged now: the search worked and a summary is about to spend tokens
       const charge = wantSummary && hits.length > 0 ? rateLimiter.check(summaryKey(access.userId), SUMMARIES_PER_MINUTE, 60_000) : undefined;
       if (charge && !charge.allowed) throw new ToolRefusal(limitMessage(charge.retryAfter));
+      // The experience's daily cap counts these too; once it is reached the search still answers, without a summary
+      const overCap = charge ? await refuseOverDailyCap(experience) : null;
       const summarized = charge
-        ? await summarize(experience, query, hits.map(({ hit, origin }) => ({ id: hit.id, index: { id: origin.id, name: origin.name }, fields: hit.source })), results.total.value)
+        ? overCap
+          ? { failed: overCap.message }
+          : await summarize(experience, query, hits.map(({ hit, origin }) => ({ id: hit.id, index: { id: origin.id, name: origin.name }, fields: hit.source })), results.total.value)
         : undefined;
       return { total: results.total.value, partial: failedSources.length > 0, top, summarized };
     });

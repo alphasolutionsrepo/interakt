@@ -560,6 +560,8 @@ export const DEFAULT_RATE_LIMIT_CONFIG = {
   summaryPerMinute: 30,
   mcpPerMinute: 60,
   mcpPerExperiencePerMinute: 300,
+  /** AI summaries a day for the whole experience (all callers), counted per calendar day in UTC */
+  requestsPerDay: 5000,
 } as const satisfies SearchExperienceRateLimitConfig;
 
 // ============================================================================

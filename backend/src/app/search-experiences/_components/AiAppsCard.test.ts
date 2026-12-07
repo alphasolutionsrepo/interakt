@@ -26,6 +26,7 @@ vi.mock('@/shared/ui/custom/CollapsibleCard', async () => {
 
 let builtIn = false;
 vi.mock('../_lib/hooks', () => ({
+  useSummariesToday: () => ({ data: undefined, isError: false }),
   useSearchExperience: () => ({
     experience: {
       id: 'x', name: 'Docs search', slug: 'docs', description: null, isActive: true, isBuiltIn: builtIn, mcpAccess: 'open',

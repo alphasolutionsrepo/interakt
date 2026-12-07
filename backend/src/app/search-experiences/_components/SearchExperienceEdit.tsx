@@ -37,9 +37,11 @@ import { toast } from 'sonner';
 
 import { useSearchExperience, useSlugAvailability } from '../_lib/hooks';
 import { useAvailableDisplayFields } from '../_lib/hooks/useAvailableDisplayFields';
+import { RATE_LIMIT_FIELDS, rateLimitError, rateLimitsFromForm, rateLimitsToForm, type RateLimitsForm } from '../_lib/rate-limits-form';
 
 import { CustomInstructionsGenerator } from './CreateWizard/CustomInstructionsGenerator/CustomInstructionsGenerator';
 import { ExperienceSourcesCard } from './ExperienceSources';
+import { RateLimitsFields } from './RateLimitsFields';
 import { SummaryAreaGuard, useSummaryAreaOff } from './SummaryAreaGuard';
 import { TimeLimitInput } from './TimeLimitInput';
 
@@ -821,6 +823,7 @@ export function SearchExperienceEdit({ id, basePath = '/search-experiences', lis
     };
     allowedOrigins: string[];
     displayConfig: SearchExperienceDisplayConfig | null;
+    rateLimits: RateLimitsForm;
   } | null>(null);
 
   const [newOrigin, setNewOrigin] = useState('');
@@ -866,6 +869,7 @@ export function SearchExperienceEdit({ id, basePath = '/search-experiences', lis
         toolsConfig: JSON.parse(JSON.stringify(experience.toolsConfig)) as typeof formData.toolsConfig,
         allowedOrigins: [...(experience.allowedOrigins || [])],
         displayConfig: experience.displayConfig ? JSON.parse(JSON.stringify(experience.displayConfig)) as SearchExperienceDisplayConfig : null,
+        rateLimits: rateLimitsToForm(experience.rateLimitConfig),
       };
       setFormData(initialData);
       setInitialFormData(JSON.parse(JSON.stringify(initialData))); // Deep clone for comparison
@@ -1051,6 +1055,12 @@ export function SearchExperienceEdit({ id, basePath = '/search-experiences', lis
   const handleSave = async () => {
     if (!formData) return;
 
+    // A limit that is not a whole number in its range: its field says why
+    if (RATE_LIMIT_FIELDS.some((f) => rateLimitError(f.key, formData.rateLimits[f.key]))) {
+      toast.error('Fix the limits on the Security tab first');
+      return;
+    }
+
     // Check if there are any changes
     if (!isDirty()) {
       toast.info('No changes to save');
@@ -1070,6 +1080,7 @@ export function SearchExperienceEdit({ id, basePath = '/search-experiences', lis
         toolsConfig: formData.toolsConfig,
         allowedOrigins: formData.allowedOrigins,
         displayConfig: formData.displayConfig,
+        rateLimitConfig: rateLimitsFromForm(formData.rateLimits, experience?.rateLimitConfig),
       };
 
       await updateExperience(updateData);
@@ -1690,6 +1701,10 @@ export function SearchExperienceEdit({ id, basePath = '/search-experiences', lis
 
         {/* Security Tab */}
         <TabsContent value="security" className="space-y-6">
+          <RateLimitsFields
+            form={formData.rateLimits}
+            onChange={(key, value) => updateField('rateLimits', { ...formData.rateLimits, [key]: value })}
+          />
           <Card className="border-border/60 shadow-sm rounded-2xl">
             <CardHeader className="pb-3">
               <CardTitle className="text-base flex items-center gap-2 font-semibold">

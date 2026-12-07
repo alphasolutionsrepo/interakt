@@ -36,6 +36,7 @@ export const searchExperienceKeys = {
   list: (params?: Record<string, unknown>) => [...searchExperienceKeys.lists(), params] as const,
   details: () => [...searchExperienceKeys.all, 'detail'] as const,
   detail: (id: string) => [...searchExperienceKeys.details(), id] as const,
+  summariesToday: (id: string) => [...searchExperienceKeys.all, 'summaries-today', id] as const,
   slugCheck: (slug: string, excludeId?: string) => [...searchExperienceKeys.all, 'slug-check', slug, excludeId] as const,
 };
 
@@ -301,4 +302,14 @@ export function useSlugAvailability(
     isChecking: query.isLoading,
     isDebouncing: slug !== debouncedSlug,
   };
+}
+
+/** Today's AI summaries for an experience's page; refreshed every minute while it is open */
+export function useSummariesToday(id: string | undefined) {
+  return useQuery({
+    queryKey: searchExperienceKeys.summariesToday(id!),
+    queryFn: () => searchExperiencesApi.summariesToday(id!),
+    enabled: !!id,
+    refetchInterval: 60_000,
+  });
 }

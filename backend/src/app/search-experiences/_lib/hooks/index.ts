@@ -5,4 +5,5 @@ export {
   useSearchExperiences,
   useSearchExperience,
   useSlugAvailability,
+  useSummariesToday,
 } from './useSearchExperiences';

@@ -54,6 +54,21 @@ vi.mock('@/features/ai-experience/ai-experience.service', () => ({
 vi.mock('@/features/pipeline/chat-pipeline', () => ({ runChatPipeline: mocks.runChatPipeline }));
 vi.mock('@/features/search-experience/autocomplete.service', () => ({ getAutocompleteSuggestions: mocks.getAutocompleteSuggestions }));
 vi.mock('@/features/search/search.service', () => ({ getDocumentByIdFromIndex: mocks.getDocumentByIdFromIndex }));
+// The daily counter's background sync keeps its totals here instead of the database
+vi.mock('@/shared/cache/daily-count-store', () => {
+  const totals = new Map<string, number>();
+  const key = (r: { scope: string; day: string }) => `${r.day}|${r.scope}`;
+  return {
+    databaseDailyCountStore: {
+      add: async (rows: Array<{ scope: string; day: string; count: number }>) => rows.map((r) => {
+        totals.set(key(r), (totals.get(key(r)) ?? 0) + r.count);
+        return { ...r, count: totals.get(key(r))! };
+      }),
+      read: async (day: string, scopes: string[]) => scopes.flatMap((scope) => (totals.has(key({ scope, day })) ? [{ scope, day, count: totals.get(key({ scope, day }))! }] : [])),
+      removeBefore: async () => {},
+    },
+  };
+});
 
 import { POST as chatBySlug } from './ai-experiences/[slug]/chat/route';
 import { POST as chatByToken } from './ai-experiences/chat/route';
@@ -1181,3 +1196,80 @@ describe('a search request with values that are not valid', () => {
   });
 });
 
+describe('the daily cap on AI summaries', () => {
+  // A new stream for each summary (one can be read once)
+  beforeEach(() => mocks.createSummaryStream.mockImplementation(() => new ReadableStream({ start: (c) => c.close() })));
+  // A new experience for each test: the daily counter is shared by the whole app
+  let n = 0;
+  const capped = (perDay?: number) => {
+    const experience = { ...searchExperience, id: `cap-${++n}`, rateLimitConfig: { searchPerMinute: 100, summaryPerMinute: 100, ...(perDay && { requestsPerDay: perDay }) } };
+    mocks.getSearchExperienceBySlug.mockResolvedValue(experience);
+    mocks.getSearchExperienceWithIndexes.mockResolvedValue(experience);
+    mocks.getSearchExperienceByAccessToken.mockResolvedValue(experience);
+    return experience;
+  };
+  const byToken = () => summaryByToken(req('/api/v1/summarize', 'POST', { 'X-Access-Token': 'search-token', Origin: SHOP }, SUMMARY));
+  const bySlug = () => summaryBySlug(req('/api/v1/search/catalog/summarize', 'POST', { 'X-Access-Token': 'search-token', Origin: SHOP }, SUMMARY), slugParams('catalog'));
+
+  it('counts summaries by token and by slug together, and refuses past the cap with when they start again and what to do', async () => {
+    capped(3);
+    expect(await settle(await byToken())).toBe(200);
+    expect(await settle(await bySlug())).toBe(200);
+    expect(await settle(await byToken())).toBe(200);
+    for (const call of [byToken, bySlug]) {
+      const refused = await call();
+      expect(refused.status).toBe(429);
+      const retryAfter = Number(refused.headers.get('Retry-After'));
+      expect(retryAfter).toBeGreaterThan(0);
+      expect(retryAfter).toBeLessThanOrEqual(24 * 3600);
+      const body = await refused.json();
+      expect(body.retryAfter).toBe(retryAfter);
+      expect(JSON.stringify(body)).toContain('This search experience made its 3 AI summaries for today. Summaries start again at midnight UTC; searches keep working. An admin can raise the limit');
+    }
+    // The model was asked for the three allowed summaries only
+    expect(mocks.createSummaryStream).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the allowed-site header on the refusal, so the widget can read it', async () => {
+    capped(1);
+    await settle(await byToken());
+    const refused = await byToken();
+    expect(refused.status).toBe(429);
+    expect(refused.headers.get('Access-Control-Allow-Origin')).toBe(SHOP);
+  });
+
+  it('counts the admin playground too, and tells the admin why', async () => {
+    capped(1);
+    mocks.auth.mockResolvedValue({ user: { id: 'admin' } });
+    const playground = () => summaryBySlug(req('/api/v1/search/catalog/summarize', 'POST', { Origin: OTHER }, SUMMARY), slugParams('catalog'));
+    expect(await settle(await playground())).toBe(200);
+    const refused = await playground();
+    expect(refused.status).toBe(429);
+    expect(JSON.stringify(await refused.json())).toContain('An admin can raise the limit on the search experience');
+  });
+
+  it('never caps the search itself', async () => {
+    capped(1);
+    await settle(await byToken());
+    expect(await settle(await byToken())).toBe(429);
+    expect(await settle(await searchByToken(req('/api/v1/search', 'POST', { 'X-Access-Token': 'search-token', Origin: SHOP }, { query: 'jeans' })))).toBe(200);
+  });
+
+  it('does not count a summary the per-minute limit or a bad request refused', async () => {
+    const experience = capped(2);
+    experience.rateLimitConfig.summaryPerMinute = 1;
+    expect(await settle(await byToken())).toBe(200);
+    expect(await settle(await byToken())).toBe(429); // per minute
+    rateLimiter.clear();
+    expect(await settle(await summaryByToken(req('/api/v1/summarize', 'POST', { 'X-Access-Token': 'search-token', Origin: SHOP }, { query: 'jeans', results: 'x' })))).toBe(400);
+    rateLimiter.clear();
+    // Still one of the two left for today
+    expect(await settle(await byToken())).toBe(200);
+  });
+
+  it('allows 5,000 a day when the experience sets no number', async () => {
+    const { summariesPerDay } = await import('@/features/search-experience/summary-daily-cap');
+    expect(summariesPerDay(capped())).toBe(5000);
+    expect(summariesPerDay(capped(12))).toBe(12);
+  });
+});
