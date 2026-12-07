@@ -89,8 +89,8 @@ describe('the sidebar a role sees', () => {
 });
 
 describe('every admin page has a rule', () => {
-  /** Pages any signed-in user may open, on purpose. Everything else needs a rule. */
-  const SESSION_ONLY = ['/', '/login', '/dashboard', '/health', '/docs/x', '/account/ai-apps', '/oauth/interaction/x/consent'];
+  /** Pages any signed-in user may open, on purpose (and /preview/x, a public page that needs no session at all: the link is its key). Everything else needs a rule. */
+  const SESSION_ONLY = ['/', '/login', '/dashboard', '/health', '/docs/x', '/account/ai-apps', '/oauth/interaction/x/consent', '/preview/x'];
   const APP = path.resolve(__dirname, '../../app');
 
   function pages(dir: string): string[] {

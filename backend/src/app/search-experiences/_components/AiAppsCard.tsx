@@ -1,48 +1,23 @@
 'use client';
 
-import { Check, Copy, Plug } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Plug } from 'lucide-react';
+import { useState } from 'react';
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
+import { useBrowserOrigin } from '@/shared/hooks';
+
+import { ConfirmationDialog } from '@/components/ui/confirmation-dialog';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { mcpUrl, setupGuides } from '@/features/mcp/mcp-setup';
 import { ActionSwitch } from '@/shared/access/ActionControls';
 import { AreaOffNote } from '@/shared/access/AreaOffNote';
 import { useAccess } from '@/shared/access/useAccess';
 import { CollapsibleCard } from '@/shared/ui/custom/CollapsibleCard';
+import { CopyButton } from '@/shared/ui/custom/CopyButton';
 
 interface AiAppsCardProps {
   experience: { name: string; slug: string; isActive: boolean; mcpAccess: 'off' | 'open' };
   updateExperience: (changes: { mcpAccess: 'off' | 'open' }) => Promise<unknown>;
   isUpdating: boolean;
-}
-
-function CopyButton({ text, label }: { text: string; label: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      /* the clipboard may be blocked: the text is on screen to select */
-    }
-  };
-  return (
-    <Button variant="ghost" size="icon" className="size-8 rounded-lg shrink-0" onClick={copy} title={label} aria-label={label}>
-      {copied ? <Check className="size-3.5 text-emerald-500" /> : <Copy className="size-3.5" />}
-    </Button>
-  );
 }
 
 /**
@@ -53,9 +28,7 @@ function CopyButton({ text, label }: { text: string; label: string }) {
 export function AiAppsCard({ experience, updateExperience, isUpdating }: AiAppsCardProps) {
   const { areaOn, isLoading } = useAccess();
   const [confirmOpen, setConfirmOpen] = useState(false);
-  // The address as this browser reaches Interakt: for display, set once the page is in the browser
-  const [origin, setOrigin] = useState('');
-  useEffect(() => setOrigin(window.location.origin), []);
+  const origin = useBrowserOrigin();
 
   const isOn = experience.mcpAccess === 'open';
   const areaOff = !isLoading && !areaOn('ai-apps');
@@ -125,22 +98,14 @@ export function AiAppsCard({ experience, updateExperience, isUpdating }: AiAppsC
         </div>
       </CollapsibleCard>
 
-      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Turn on AI apps for {experience.name}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Anyone who has the address can search what this experience shows, from any AI app, without signing in.
-              The address is made from the experience&rsquo;s slug, so it is easy to guess: treat it as public.
-              Only the fields the experience shows are reachable. You can turn this off at any time.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void updateExperience({ mcpAccess: 'open' })}>Turn on</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        title={`Turn on AI apps for ${experience.name}?`}
+        description="Anyone who has the address can search what this experience shows, from any AI app, without signing in. The address is made from the experience’s slug, so it is easy to guess: treat it as public. Only the fields the experience shows are reachable. You can turn this off at any time."
+        actionLabel="Turn on"
+        onConfirm={() => void updateExperience({ mcpAccess: 'open' })}
+      />
     </>
   );
 }

@@ -1,6 +1,7 @@
 // app/ai-experiences/_lib/api-client.ts
 
 import { ApiError, handleApiPage, handleApiResponse } from '@/shared/api/api-error';
+import { previewPageApi } from '@/shared/api/preview-page-client';
 
 export { ApiError };
 
@@ -223,6 +224,8 @@ export const aiExperiencesApi = {
     const response = await fetch(`/api/ai-experiences/${id}/regenerate-token`, { method: 'POST' });
     return handleApiResponse<{ accessToken: string }>(response);
   },
+
+  ...previewPageApi('ai'),
 
   checkSlug: async (slug: string, excludeId?: string): Promise<{ available: boolean }> => {
     const p = new URLSearchParams({ slug });

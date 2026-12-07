@@ -593,6 +593,115 @@ describe('share_experience', () => {
   });
 });
 
+describe('share_experience: the preview page link', () => {
+  const previewOf = async (experienceId: string) => (await testDb.db.select({ token: searchExperiences.previewToken, expiresAt: searchExperiences.previewExpiresAt }).from(searchExperiences).where(eq(searchExperiences.id, experienceId)))[0];
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it('turns the page on with previewLink true: the address on this Interakt, the end date 30 days out, and the setting saved', async () => {
+    const experienceId = await makeExperience();
+    const { name } = await getSearchExperienceById(experienceId);
+    const out = await call('share_experience', { experienceId, previewLink: true });
+    const saved = await previewOf(experienceId);
+    expect(saved.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(out.data.previewPage).toMatchObject({ on: true, url: `${publicBaseUrl()}/preview/${saved.token}`, expiresAt: saved.expiresAt!.toISOString() });
+    expect(saved.expiresAt!.getTime() - Date.now()).toBeGreaterThan(30 * DAY - 60_000);
+    expect(saved.expiresAt!.getTime() - Date.now()).toBeLessThanOrEqual(30 * DAY);
+    expect(out.summary).toBe(`Shared search experience "${name}"; preview page on`);
+  });
+
+  it('makes a new link each time it is turned on, and the old one stops working', async () => {
+    const experienceId = await makeExperience();
+    const first = (await call('share_experience', { experienceId, previewLink: true })).data.previewPage.url;
+    const second = (await call('share_experience', { experienceId, previewLink: true })).data.previewPage.url;
+    expect(second).not.toBe(first);
+    expect((await previewOf(experienceId)).token).toBe(second.split('/preview/')[1]);
+  });
+
+  it('turns it off with previewLink false, and says nothing of a link', async () => {
+    const experienceId = await makeExperience();
+    await call('share_experience', { experienceId, previewLink: true });
+    const off = await call('share_experience', { experienceId, previewLink: false });
+    expect(off.data.previewPage).toEqual({ on: false });
+    expect(await previewOf(experienceId)).toEqual({ token: null, expiresAt: null });
+    expect(off.summary).toMatch(/; preview page off$/);
+  });
+
+  it('tells the link now in force when previewLink is left out, changes nothing, and says nothing when there is none', async () => {
+    const experienceId = await makeExperience();
+    const none = await call('share_experience', { experienceId });
+    expect(none.data).not.toHaveProperty('previewPage');
+    expect(none.summary).not.toContain('preview');
+    const made = (await call('share_experience', { experienceId, previewLink: true })).data.previewPage;
+    const again = await call('share_experience', { experienceId });
+    expect(again.data.previewPage).toMatchObject({ on: true, url: made.url, expiresAt: made.expiresAt });
+    expect(again.summary).not.toContain('preview');
+    expect((await previewOf(experienceId)).token).toBe(made.url.split('/preview/')[1]);
+  });
+
+  it('says an expired link has expired and how to get a new one, instead of giving it', async () => {
+    const experienceId = await makeExperience();
+    await call('share_experience', { experienceId, previewLink: true });
+    await testDb.db.update(searchExperiences).set({ previewExpiresAt: new Date(Date.now() - 1000) }).where(eq(searchExperiences.id, experienceId));
+    const out = await call('share_experience', { experienceId });
+    expect(out.data.previewPage).toMatchObject({ on: false, expired: expect.stringContaining('previewLink true') });
+    expect(out.data.previewPage).not.toHaveProperty('url');
+  });
+
+  it('says a deactivated experience will show as not available', async () => {
+    const experienceId = await makeExperience();
+    await updateSearchExperience(experienceId, { isActive: false }, USER);
+    const out = await call('share_experience', { experienceId, previewLink: true });
+    expect(out.data.previewPage).toMatchObject({ on: true, problems: [expect.stringContaining('deactivated')] });
+  });
+
+  it('refuses a built-in experience, to an Admin too, before anything is changed', async () => {
+    const experienceId = await makeExperience();
+    await testDb.db.update(searchExperiences).set({ isBuiltIn: true }).where(eq(searchExperiences.id, experienceId));
+    await expect(call('share_experience', { experienceId, previewLink: true, aiAppLink: true })).rejects.toThrow(/built-in experience, which has no preview page/);
+    await expect(call('share_experience', { experienceId, previewLink: false })).rejects.toThrow(/no preview page/);
+    expect(await previewOf(experienceId)).toEqual({ token: null, expiresAt: null });
+    expect((await getSearchExperienceById(experienceId)).mcpAccess).toBe('off');
+  });
+
+  it('is refused without search-experiences:edit and with Search off, and changes nothing', async () => {
+    const experienceId = await makeExperience();
+    await expect(call('share_experience', { experienceId, previewLink: true }, role(['search-experiences:view', 'playground:use']))).rejects.toThrow(/does not hold search-experiences:edit/);
+    await setFeatureSwitches({ search: false });
+    clearFeatureSwitchCache();
+    await expect(call('share_experience', { experienceId, previewLink: true })).rejects.toThrow('Search is turned off');
+    expect(await previewOf(experienceId)).toEqual({ token: null, expiresAt: null });
+  });
+
+  it('is a write like the AI-app link: a connection without write access is refused', async () => {
+    const experienceId = await makeExperience();
+    let handler!: (a: Record<string, unknown>) => Promise<unknown>;
+    pairing.paired = false;
+    registerSetupTool({ registerTool: (_n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handler = h; } } as never, { access: admin, clientId: 'app-1', grantId: 'g1' }, all.find((t) => t.name === 'share_experience') as never);
+    try {
+      const answer = (await handler({ experienceId, previewLink: true })) as { isError?: boolean };
+      expect(answer.isError).toBe(true);
+      expect(await previewOf(experienceId)).toEqual({ token: null, expiresAt: null });
+    } finally {
+      pairing.paired = true;
+    }
+  });
+
+  it('keeps the link and the token out of the change record and the logs', async () => {
+    const experienceId = await makeExperience();
+    await testDb.db.delete(aiAppActivity);
+    let handler!: (a: Record<string, unknown>) => Promise<unknown>;
+    registerSetupTool({ registerTool: (_n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handler = h; } } as never, { access: admin, clientId: 'app-1', grantId: 'g1' }, all.find((t) => t.name === 'share_experience') as never);
+    const answer = (await handler({ experienceId, previewLink: true })) as { content: Array<{ text: string }> };
+    const { token } = await previewOf(experienceId);
+    expect(answer.content[0].text).toContain(token!);
+    const rows = await testDb.db.select().from(aiAppActivity);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ tool: 'share_experience', outcome: 'done', target: { type: 'search-experience', id: experienceId } });
+    expect(rows[0].summary).toMatch(/; preview page on$/);
+    expect(JSON.stringify([rows, logs])).not.toContain(token!);
+  });
+});
+
 describe('the change record of create_search_experience', () => {
   it('has the counts and the name only, and the demo tag is found by the clean-up', async () => {
     const indexId = await makeIndex();

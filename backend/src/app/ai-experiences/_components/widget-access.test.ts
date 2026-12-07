@@ -13,7 +13,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AIExperienceDetail } from './AIExperienceDetail';
 import { ChatWidgetCard } from './ChatWidgetCard';
 
-import { controlState } from '@/shared/test/rendered-controls';
+import { controlState, textOf } from '@/shared/test/rendered-controls';
 import { uiAccess } from '@/shared/test/ui-access-stub';
 
 vi.mock('@/shared/access/useAccess', async () => (await import('@/shared/test/ui-access-stub')).useAccessModule);
@@ -73,5 +73,23 @@ describe('the chat experience page', () => {
     const html = page();
     expect(html).toContain('Chat Widget');
     expect(html).toContain('Access Token');
+  });
+});
+
+describe('the chat experience page: the preview page', () => {
+  const page = (isBuiltIn: boolean) => {
+    experience = {
+      id: 'e', slug: 's', name: 'Help', description: null, isActive: true, isBuiltIn, tools: [], accessToken: 'tok-123',
+      pipelineMode: 'standard', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+      personaConfig: {}, sessionConfig: {}, accessConfig: {}, observabilityConfig: {},
+    };
+    return textOf(renderToStaticMarkup(createElement(AIExperienceDetail, { id: 'e' })));
+  };
+
+  it('has the Preview page card for a role that cannot edit, and on the built-in help (the card itself says why it has none)', () => {
+    uiAccess.hold('ai-experiences:view');
+    expect(page(false)).toContain('Preview page');
+    uiAccess.asAdmin();
+    expect(page(true)).toContain('Preview page');
   });
 });

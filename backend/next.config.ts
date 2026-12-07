@@ -74,6 +74,19 @@ const nextConfig: NextConfig = {
           { key: "Cache-Control", value: "no-store" },
         ],
       },
+      // A hosted preview page holds the experience's access token and is for whoever has the
+      // link: never shown inside another site's frame, never kept by a browser or proxy, never
+      // listed by search engines, and its address is not passed on to links leaving the page
+      {
+        source: "/preview/:token",
+        headers: [
+          { key: "X-Frame-Options", value: "DENY" },
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          { key: "Cache-Control", value: "no-store" },
+          { key: "Referrer-Policy", value: "no-referrer" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+        ],
+      },
       // Files in public/ keep a fixed name across releases (the widget bundle at
       // /embed/v1/widgets.js, logos, favicons), so browsers must check back for a
       // new copy after an upgrade. /_next/ is left out: Next.js gives its own

@@ -115,6 +115,24 @@ export function useAIExperience(id: string | undefined) {
     meta: { label: 'Regenerate token' },
   });
 
+  const turnPreviewOnMutation = useMutation({
+    mutationFn: () => aiExperiencesApi.turnPreviewOn(id!),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: aiExperienceKeys.detail(id!) });
+      toast.success('Preview page is on');
+    },
+    meta: { label: 'Turn on preview page' },
+  });
+
+  const turnPreviewOffMutation = useMutation({
+    mutationFn: () => aiExperiencesApi.turnPreviewOff(id!),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: aiExperienceKeys.detail(id!) });
+      toast.success('Preview page is off', { description: 'The link no longer works.' });
+    },
+    meta: { label: 'Turn off preview page' },
+  });
+
   const assignToolMutation = useMutation({
     mutationFn: (data: AssignToolPayload) => aiExperiencesApi.assignTool(id!, data),
     onSuccess: async () => {
@@ -153,6 +171,8 @@ export function useAIExperience(id: string | undefined) {
     updateExperience: updateMutation.mutateAsync,
     deleteExperience: deleteMutation.mutateAsync,
     regenerateToken: regenerateTokenMutation.mutateAsync,
+    turnPreviewOn: turnPreviewOnMutation.mutateAsync,
+    turnPreviewOff: turnPreviewOffMutation.mutateAsync,
     assignTool: assignToolMutation.mutateAsync,
     updateToolAssignment: updateToolAssignmentMutation.mutateAsync,
     removeTool: removeToolMutation.mutateAsync,
@@ -160,6 +180,7 @@ export function useAIExperience(id: string | undefined) {
     isUpdating: updateMutation.isPending,
     isDeleting: deleteMutation.isPending,
     isRegeneratingToken: regenerateTokenMutation.isPending,
+    isChangingPreview: turnPreviewOnMutation.isPending || turnPreviewOffMutation.isPending,
     isAssigningTool: assignToolMutation.isPending,
     isUpdatingAssignment: updateToolAssignmentMutation.isPending,
     isRemovingTool: removeToolMutation.isPending,

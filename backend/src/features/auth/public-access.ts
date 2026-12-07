@@ -196,10 +196,14 @@ function isFromOwnPage(request: NextRequest): boolean {
  * Built from request headers, so it's for building links, not for access decisions.
  */
 export function publicOrigin(request: NextRequest): string {
-  const forwardedProto = request.headers.get('x-forwarded-proto');
-  const forwardedHost = request.headers.get('x-forwarded-host');
-  if (forwardedProto && forwardedHost) return `${forwardedProto}://${forwardedHost}`;
-  return request.nextUrl.origin;
+  return forwardedOrigin(request.headers) ?? request.nextUrl.origin;
+}
+
+/** The address a proxy says it was reached at (x-forwarded-proto and -host), or null when it says nothing */
+export function forwardedOrigin(headers: Headers): string | null {
+  const forwardedProto = headers.get('x-forwarded-proto');
+  const forwardedHost = headers.get('x-forwarded-host');
+  return forwardedProto && forwardedHost ? `${forwardedProto}://${forwardedHost}` : null;
 }
 
 // ============================================================================

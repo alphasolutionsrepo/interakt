@@ -24,6 +24,7 @@ import { CollapsibleCard } from '@/shared/ui/custom/CollapsibleCard';
 import { DangerZone } from '@/shared/ui/custom/DangerZone';
 import { DeleteConfirmDialog } from '@/shared/ui/custom/DeleteConfirmDialog';
 import { PageHeader } from '@/shared/ui/custom/PageHeader';
+import { PreviewPageCard } from '@/shared/ui/custom/PreviewPageCard';
 
 
 
@@ -42,7 +43,8 @@ export function AIExperienceDetail({ id, basePath = '/ai-experiences', listPath 
   const {
     experience, isLoading, isError,
     updateExperience, deleteExperience, regenerateToken,
-    isUpdating, isDeleting, isRegeneratingToken,
+    turnPreviewOn, turnPreviewOff,
+    isUpdating, isDeleting, isRegeneratingToken, isChangingPreview,
   } = useAIExperience(id);
 
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -265,6 +267,15 @@ export function AIExperienceDetail({ id, basePath = '/ai-experiences', listPath 
         />
         </>
         )}
+
+        {/* Preview page: a link to a page of Interakt's own that shows this experience; shown for every experience (a built-in one says why it has none) */}
+        <PreviewPageCard
+          kind="chat"
+          experience={experience}
+          turnOn={turnPreviewOn}
+          turnOff={turnPreviewOff}
+          isChanging={isChangingPreview}
+        />
       </div>
 
       {/* Danger Zone */}

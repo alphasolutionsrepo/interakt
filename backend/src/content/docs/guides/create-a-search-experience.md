@@ -107,6 +107,10 @@ Paste the snippet into the HTML of your site, on every page where you want searc
 
 See [Embed widgets](../concepts/embed-widgets) for the full set of configuration options.
 
+### Or share a preview page
+
+To show the search working without pasting anything anywhere, open the **Preview page** card on the experience's page and choose **Turn on preview page**. Interakt makes a link to a page of its own that shows the search. Anyone with the link can use it for 30 days, without signing in; the card shows the date the link works until. **Turn off** ends the link at once, and **Make a new link** replaces it with a new one. You need permission to edit search experiences.
+
 ## 8. Calling the API from a custom frontend
 
 If you're building your own UI instead of using the widget, your frontend calls the search endpoint with the experience's access token (copy it from the **Access Token** card):
