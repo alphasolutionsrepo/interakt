@@ -10,12 +10,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { registerReadTool, registerSetupTool, type McpConnection } from './admin-mcp-tools';
-import { ToolRefusal, type ReadTool, type SetupTool } from './tool-types';
+import { previewInput, ToolRefusal, type ReadTool, type SetupTool } from './tool-types';
 
 import { AccessDeniedError } from '@/features/access/access-policy';
 import { ADMIN_ROLE_ID, ALL_PERMISSIONS } from '@/features/access/permissions';
 import { AppError, NotFoundError } from '@/shared/errors/app-error';
 import type { LogLine } from '@/shared/test/log-recorder';
+import { z } from '@/shared/validation/zod';
 
 const logs = vi.hoisted(() => [] as LogLine[]);
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
@@ -128,6 +129,26 @@ describe('a change tool', () => {
     }
     expect(JSON.stringify(record.mock.calls)).not.toMatch(/secret_table|ECONNREFUSED/);
     expect(logs.filter((l) => l.level === 'error')).toHaveLength(2);
+  });
+});
+
+describe('a preview on a change tool that takes one', () => {
+  const previewing = () => setup({ inputSchema: z.object({ preview: previewInput }) as never });
+
+  it('that fails unexpectedly, on a connection without write access, is told generally as a look, logged as a failed preview, and writes no change record', async () => {
+    paired.value = false;
+    registerSetupTool(server as never, connection, previewing());
+    for (const error of [new Error('relation "secret_table" does not exist'), new AppError('connect ECONNREFUSED 10.0.0.5:9200', { code: 'UPSTREAM_ERROR', status: 502 })]) {
+      run.mockRejectedValueOnce(error);
+      const res = await call('make_thing', { preview: true });
+      expect(res.isError).toBe(true);
+      expect(res.content[0].text).toBe('That could not be read. Try again shortly.');
+    }
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(record).not.toHaveBeenCalled();
+    const errors = logs.filter((l) => l.level === 'error');
+    expect(errors.map((l) => l.message)).toEqual(['Admin MCP: a preview failed', 'Admin MCP: a preview failed']);
+    expect(JSON.stringify(logs.filter((l) => l.level !== 'error'))).not.toMatch(/a change failed/);
   });
 });
 

@@ -24,7 +24,7 @@ import { experienceSlug, readSources } from './experience-shared';
 import { chatModelProblem, embeddingModelProblem, resolveNamedChatModel } from './model-check';
 import { publicBaseUrl } from './oauth-config';
 import { requireAll, requireArea, requireChangeable } from './tool-guards';
-import { setupTool, ToolRefusal, type SetupTool, type SetupToolResult } from './tool-types';
+import { previewInput, previewResult, setupTool, ToolRefusal, type SetupTool, type SetupToolResult } from './tool-types';
 
 import type { UserAccess } from '@/features/access/user-access';
 import { createAIExperience, deleteAIExperience, getAIExperienceById, getAIExperienceBySlug, isSlugAvailable as isChatSlugAvailable } from '@/features/ai-experience/ai-experience.service';
@@ -37,7 +37,8 @@ import { chatEventStream } from '@/features/pipeline/chat-event-stream';
 import type { PipelineStreamEvent } from '@/features/pipeline/pipeline.types';
 import { suggestDisplay } from '@/features/search-experience/display-suggestions';
 import { runWithTelemetryLevel } from '@/features/telemetry';
-import { applyResultDisplay, ensureToolsForDataSource, indexDataSourceFor } from '@/features/tools/data-source-tools';
+import { applyResultDisplay, ensureToolsForDataSource, indexDataSourceFor, plannedToolsFor } from '@/features/tools/data-source-tools';
+import type { DataSourceType } from '@/features/tools/tools.registry';
 import { deleteTool, getToolsByDataSourceId, splitReadyToAssign } from '@/features/tools/tools.service';
 import type { Tool } from '@/features/tools/tools.types';
 import { rateLimiter } from '@/shared/api/rate-limit';
@@ -72,6 +73,7 @@ const createSchema = z.object({
   topics: z.array(z.string().min(1).max(100)).max(10).optional().describe('Only questions about these subjects are answered; others are politely turned away, naming these subjects. Spends a few AI tokens once, now, to learn the subjects. Needs a default embedding model'),
   model: z.string().min(1).max(200).optional().describe('The chat model key to answer with, such as "gpt-5-mini". Left out, the system default chat model is used'),
   provider: z.string().min(1).max(100).optional().describe('The AI provider key, only to tell apart a model key that two providers offer'),
+  preview: previewInput,
 });
 type CreateInput = z.infer<typeof createSchema>;
 
@@ -114,12 +116,12 @@ async function checkBeforeCreating(access: UserAccess, input: CreateInput, slug:
 
   const sources = await readSources(access, input.indexIds, input.externalSourceIds);
   // An index with a data source already uses it; one without needs a new one made
-  const reused = new Map<string, { id: string }>();
+  const reused = new Map<string, { id: string; name: string; type: DataSourceType }>();
   const toMake: Array<{ indexId: string; name: string; slug: string }> = [];
   for (const index of sources.indexes) {
     const existing = await indexDataSourceFor(index.id);
     if (existing) {
-      reused.set(index.id, { id: existing.id });
+      reused.set(index.id, { id: existing.id, name: existing.name, type: existing.type as DataSourceType });
       continue;
     }
     requireAll(access, 'data-sources:edit');
@@ -134,6 +136,35 @@ async function checkBeforeCreating(access: UserAccess, input: CreateInput, slug:
   for (const { id } of reused.values()) await requireChangeable(access, id, 'data-source');
   for (const { id } of sources.externals) await requireChangeable(access, id, 'data-source');
   return { sources, reused, toMake, model };
+}
+
+/** A message without its closing full stop, so a sentence added after it does not double it */
+const plain = (message: string) => message.replace(/[.\s]+$/, '');
+
+/** The refusal when no tool the assistant would answer with can be set up: the same for the preview and the real call */
+const nothingToAnswerWith = (notReady: string[]) =>
+  new ToolRefusal(`None of the tools could be set up, so there is nothing for the assistant to answer with${notReady.length ? `: ${plain(notReady.join('; '))}` : ''}.`);
+
+/**
+ * The tools of each data source the chat answers from, as create_chat_experience makes them: the
+ * ones it adds (a new data source gets all of them) and the ones already there that it uses, and
+ * those left out because they aren't set up. Refused as the real call would be when no data source
+ * has a tool to add or one ready to use.
+ */
+async function previewTools(reused: Map<string, { id: string; name: string; type: DataSourceType }>, toMake: Array<{ name: string }>, externals: Array<{ id: string; name: string }>) {
+  const sources = [
+    ...[...reused.values()].map((s) => ({ dataSource: s.name, of: s })),
+    ...toMake.map((s) => ({ dataSource: s.name, of: { name: s.name, type: 'search_index' as const } })),
+    ...externals.map((s) => ({ dataSource: s.name, of: { id: s.id, name: s.name, type: 'search_index_external' as const } })),
+  ];
+  const plans = await Promise.all(sources.map(async ({ dataSource, of }) => ({ dataSource, ...(await plannedToolsFor(of)) })));
+  if (plans.every((p) => p.adds.length === 0 && p.uses.length === 0)) throw nothingToAnswerWith(plans.flatMap((p) => p.notReady));
+  return plans.map(({ dataSource, adds, uses, notReady }) => ({
+    dataSource,
+    ...(adds.length > 0 && { adds }),
+    ...(uses.length > 0 && { uses }),
+    ...(notReady.length > 0 && { leftOut: notReady }),
+  }));
 }
 
 /** Runs one removal; a failure is logged and the item's name goes to `left` */
@@ -204,9 +235,6 @@ async function untagQuietly(kind: DemoKind, id: string): Promise<void> {
   }
 }
 
-/** A message without its closing full stop, so a sentence added after it does not double it */
-const plain = (message: string) => message.replace(/[.\s]+$/, '');
-
 const createChatExperienceTool = setupTool({
   name: 'create_chat_experience',
   title: 'Create chat experience',
@@ -215,11 +243,33 @@ const createChatExperienceTool = setupTool({
     'Creates an AI chat assistant that answers from the managed indexes (indexIds) and/or external indexes (externalSourceIds) you made, and marks everything it makes as a demo made by this app. '
     + 'It makes the data source for an index that has none, and the four tools the assistant uses (search, inspect, enumerate, find record) where they are missing; tools that already exist are reused as they are. Search and find-record results are shown as cards with the title, image, price and link fields found in the data. '
     + 'The assistant answers with the system default chat model unless you name a model; it spends AI tokens only when someone chats with it. topics (optional) limits it to those subjects and spends a few tokens once, now. '
+    + 'Call this with preview: true to see what would be made (the data sources and tools, the model, the persona, the topics) and show that to the person before making it. '
     + 'If the experience cannot be made, what this call made is removed again. Then call try_experience to ask it a question (spends tokens), and share_experience to get the embed code.',
   inputSchema: createSchema,
   async run(input, { access, clientId, grantId }) {
     const slug = experienceSlug(input.name, 'chat');
     const { sources, reused, toMake, model } = await checkBeforeCreating(access, input, slug);
+
+    if (input.preview) {
+      return previewResult('create_chat_experience', {
+        willMake: {
+          chatExperience: { name: input.name, address: slug },
+          answersFrom: [...sources.indexes.map((s) => ({ kind: 'index', name: s.name })), ...sources.externals.map((s) => ({ kind: 'external index', name: s.name }))],
+          ...(toMake.length > 0 && { dataSourcesMade: toMake.map((t) => t.name) }),
+          tools: await previewTools(reused, toMake, sources.externals),
+          toolsNote: 'A tool made now that cannot be set up yet (for example Find Record when no name or code fields are found) is left out of the assistant, and the answer says why.',
+          model: input.model ?? 'the system default chat model',
+          persona: { ...(input.persona.assistantName && { name: input.persona.assistantName }), tone: input.persona.tone, instructions: input.persona.instructions ? 'yours' : 'written from the name, the description and the tools', ...(input.persona.focus?.length && { focus: input.persona.focus }) },
+          topics: input.topics?.length ? input.topics : 'any question (no topic limit)',
+          demo: input.demo ?? input.name,
+        },
+        choices: {
+          model: 'Pass model (and provider) to answer with another chat model. A chat spends AI tokens only when someone asks it something.',
+          persona: `Pass persona.assistantName, persona.tone (${TONES.join(', ')}), persona.instructions and persona.focus.`,
+          topics: 'Pass topics to answer only questions about those subjects; setting them up spends a few AI tokens once.',
+        },
+      });
+    }
     const who: DemoMaker = { userId: access.userId, clientId, grantId };
     const label = input.demo ?? input.name;
     const made: Made = { sources: [], tools: [], before: new Map() };
@@ -258,7 +308,7 @@ const createChatExperienceTool = setupTool({
 
       const { ready, notReady } = await splitReadyToAssign(usable);
       if (ready.length === 0) {
-        throw new ToolRefusal(`None of the tools could be set up, so there is nothing for the assistant to answer with${notReady.length ? `: ${plain(notReady.join('; '))}` : ''}.`);
+        throw nothingToAnswerWith(notReady);
       }
 
       const guardrail = { enabled: false, rules: [] as unknown[], onBlock: { message: DEFAULT_BLOCK_MESSAGE } };

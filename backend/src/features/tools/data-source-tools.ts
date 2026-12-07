@@ -10,8 +10,8 @@
 import 'server-only';
 
 
-import type { DataSourceType } from './tools.registry';
-import { createToolsForDataSource, getToolsByDataSourceId, updateTool } from './tools.service';
+import { generateToolName, type DataSourceType } from './tools.registry';
+import { createToolsForDataSource, getToolsByDataSourceId, missingOperations, splitReadyToAssign, updateTool } from './tools.service';
 import type { Tool } from './tools.types';
 
 import type { ToolDisplayConfig } from '@/db/schema/tools.schema';
@@ -40,6 +40,24 @@ export async function ensureToolsForDataSource(dataSourceId: string, userId: str
   const created = await createToolsForDataSource(dataSource.id, dataSource.name, dataSource.slug, dataSource.type as DataSourceType, dataSource.schema ?? null, userId);
   logger.info('Ensured tools for data source', { dataSourceId, made: created.length });
   return { created, all: await getToolsByDataSourceId(dataSourceId) };
+}
+
+/**
+ * What ensureToolsForDataSource would do, without doing it: the names of the tools it would make
+ * (one for each operation no active tool covers, so a switched-off tool is made again), and of the
+ * active tools already there, those an experience can use now (`uses`) and the reason for each
+ * that isn't set up yet (`notReady`, the same check as when it is added). A data source not made
+ * yet (no id) has no tools.
+ */
+export async function plannedToolsFor(dataSource: { id?: string; name: string; type: DataSourceType }): Promise<{ adds: string[]; uses: string[]; notReady: string[] }> {
+  const existing = dataSource.id ? await getToolsByDataSourceId(dataSource.id) : [];
+  // Only active tools, as the real call keeps (the lookup already returns only those; kept explicit so the two cannot drift)
+  const { ready, notReady } = await splitReadyToAssign(existing.filter((t) => t.isActive));
+  return {
+    adds: missingOperations(dataSource.type, existing).map((capability) => generateToolName(dataSource.name, capability.operation)),
+    uses: ready.map((t) => t.name),
+    notReady,
+  };
 }
 
 /** The data source an index already has that a chat can use: the first active one that is not part of the built-in help */

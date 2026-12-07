@@ -28,6 +28,7 @@ import type { UserAccess } from '@/features/access/user-access';
 import { getAIExperienceById } from '@/features/ai-experience/ai-experience.service';
 import { BUNDLE_PATH, buildEmbedSnippet, DEFAULT_CONTAINER_ID } from '@/features/embed/build-snippet';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
+import { updateTool } from '@/features/tools/tools.service';
 import { rateLimiter } from '@/shared/api/rate-limit';
 import { ConflictError } from '@/shared/errors/app-error';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
@@ -88,7 +89,7 @@ vi.mock('@/features/ai-experience/ai-experience.service', async (original) => {
   return { ...real, createAIExperience: async (...args: Parameters<typeof real.createAIExperience>) => { if (creating.rival) { await real.createAIExperience({ ...args[0], toolIds: [] }, creating.rival.userId); creating.rival = undefined; } if (creating.failWith) throw creating.failWith; return real.createAIExperience(...args); } };
 });
 // The tools service, with making tools failing partway on a call, and removing a tool failing, on demand
-const tooling = vi.hoisted(() => ({ calls: 0, failOnCall: 0, failDelete: false, meanwhile: undefined as undefined | ((dataSourceId: string) => Promise<void>) }));
+const tooling = vi.hoisted(() => ({ calls: 0, failOnCall: 0, failDelete: false, noneReady: false, meanwhile: undefined as undefined | ((dataSourceId: string) => Promise<void>) }));
 vi.mock('@/features/tools/tools.service', async (original) => {
   const real = (await original()) as typeof import('@/features/tools/tools.service');
   return {
@@ -105,6 +106,8 @@ vi.mock('@/features/tools/tools.service', async (original) => {
       return made;
     },
     deleteTool: async (...args: Parameters<typeof real.deleteTool>) => (tooling.failDelete ? Promise.reject(new Error('tool delete refused')) : real.deleteTool(...args)),
+    // No tool counts as set up, on demand: the refusal when nothing is left to answer with
+    splitReadyToAssign: async (...args: Parameters<typeof real.splitReadyToAssign>) => (tooling.noneReady ? { ready: [], notReady: args[0].map((t) => `"${t.name}" isn't set up`) } : real.splitReadyToAssign(...args)),
   };
 });
 // The model: what each step of a chat turn is told by the feature that asks, and how many times it was asked
@@ -230,6 +233,7 @@ beforeEach(async () => {
   tooling.calls = 0;
   tooling.failOnCall = 0;
   tooling.failDelete = false;
+  tooling.noneReady = false;
   stubEngine();
   clearFeatureSwitchCache();
   await setFeatureSwitches({ 'managed-indexes': true, search: true, chat: true, playground: true, 'ai-summaries': true, 'ai-apps': true });
@@ -307,11 +311,15 @@ describe('create_chat_experience', () => {
   it('puts the tools on the data source of an external source, with the fields its engine reported', async () => {
     const externalId = await makeExternal();
     const sourcesBefore = (await testDb.db.select().from(dataSources)).length;
+    // The preview names the tools the call then makes on it
+    const plan = (await call('create_chat_experience', { name: nextName(), externalSourceIds: [externalId], preview: true })).data.willMake;
     const out = await call('create_chat_experience', { name: nextName(), externalSourceIds: [externalId] });
     expect((await testDb.db.select().from(dataSources)).length).toBe(sourcesBefore);
     expect(out.data.sources).toEqual([{ kind: 'external index', name: expect.stringContaining('Catalog') }]);
     const made = await testDb.db.select().from(tools).where(eq(tools.dataSourceId, externalId));
     expect(made.map((t) => t.operation).sort()).toEqual(['enumerate', 'inspect', 'lookup', 'search']);
+    expect(plan.tools).toEqual([{ dataSource: out.data.sources[0].name, adds: expect.any(Array) }]);
+    expect([...plan.tools[0].adds].sort()).toEqual(made.map((t) => t.name).sort());
     // The stubbed engine names its fields name, link and cost
     expect(made.find((t) => t.operation === 'search')!.displayConfig).toMatchObject({ fields: expect.arrayContaining([{ source: 'name', role: 'title', priority: 'primary' }]) });
   });
@@ -769,5 +777,126 @@ describe('share_experience on a chat experience', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ tool: 'share_experience', outcome: 'done', target: { type: 'ai-experience', id: experienceId } });
     expect(JSON.stringify([rows, logs])).not.toContain(accessToken);
+  });
+});
+
+describe('create_chat_experience with preview', () => {
+  it('makes nothing (no data source, tool, experience or tag), and says what it would make and what can be changed', async () => {
+    const indexId = await makeIndex();
+    const before = await stored();
+    const name = nextName();
+    await testDb.db.delete(aiAppActivity);
+    let handler!: (a: Record<string, unknown>) => Promise<unknown>;
+    registerSetupTool({ registerTool: (_n: string, _c: unknown, h: (a: Record<string, unknown>) => Promise<unknown>) => { handler = h; } } as never, { access: admin, clientId: 'app-1', grantId: 'g1' }, all.find((t) => t.name === 'create_chat_experience') as never);
+    const answer = (await handler({ name, indexIds: [indexId], topics: ['jackets'], persona: { tone: 'friendly', assistantName: 'Robin', focus: ['jackets', 'sizing'] }, preview: true })) as { isError?: boolean; content: Array<{ text: string }> };
+    expect(answer.isError).toBeUndefined();
+    expect(await testDb.db.select().from(aiAppActivity)).toEqual([]);
+    const plan = JSON.parse(answer.content[0]!.text);
+
+    expect(plan).toMatchObject({
+      preview: true,
+      nothingWasMade: 'This is a preview: nothing was made or changed.',
+      willMake: {
+        chatExperience: { name },
+        answersFrom: [{ kind: 'index' }],
+        model: 'the system default chat model',
+        persona: { name: 'Robin', tone: 'friendly', instructions: 'written from the name, the description and the tools', focus: ['jackets', 'sizing'] },
+        topics: ['jackets'],
+      },
+    });
+    expect(plan.willMake.dataSourcesMade).toHaveLength(1);
+    expect(plan.choices.model).toMatch(/^Pass model \(and provider\) to answer with another chat model/);
+    expect(plan).not.toHaveProperty('experienceId');
+    expect(await stored()).toBe(before);
+  });
+
+  it('names the tools it would add on each data source, the same ones the real call then makes; on a second chat they are used as they are', async () => {
+    const indexId = await makeIndex();
+
+    const first = (await call('create_chat_experience', { name: nextName(), indexIds: [indexId], preview: true })).data.willMake;
+    const indexName = first.answersFrom[0].name as string;
+    expect(first.tools).toHaveLength(1);
+    expect(first.tools[0]).toMatchObject({ dataSource: indexName });
+    expect(first.tools[0].adds).toHaveLength(4);
+    expect(first.tools[0]).not.toHaveProperty('uses');
+
+    await call('create_chat_experience', { name: nextName(), indexIds: [indexId] });
+    const [source] = await testDb.db.select().from(dataSources).where(eq(dataSources.name, indexName));
+    const madeNames = (await testDb.db.select().from(tools).where(eq(tools.dataSourceId, source!.id))).map((t) => t.name).sort();
+    expect([...first.tools[0].adds].sort()).toEqual(madeNames);
+
+    const second = (await call('create_chat_experience', { name: nextName(), indexIds: [indexId], preview: true })).data.willMake;
+    expect(second).not.toHaveProperty('dataSourcesMade');
+    expect(second.tools).toHaveLength(1);
+    expect(second.tools[0]).toMatchObject({ dataSource: indexName });
+    expect(second.tools[0]).not.toHaveProperty('adds');
+    expect([...second.tools[0].uses].sort()).toEqual(madeNames);
+  });
+
+  it('plans a new tool in place of one switched off, and the real call makes it', async () => {
+    const indexId = await makeIndex();
+    const first = await call('create_chat_experience', { name: nextName(), indexIds: [indexId] });
+    const [source] = await testDb.db.select().from(dataSources).where(eq(dataSources.name, first.data.sources[0].name));
+    const searchTools = async () => (await testDb.db.select().from(tools).where(eq(tools.dataSourceId, source!.id))).filter((t) => t.operation === 'search');
+    const [search] = await searchTools();
+    await updateTool(search!.id, { isActive: false }, USER);
+
+    const plan = (await call('create_chat_experience', { name: nextName(), indexIds: [indexId], preview: true })).data.willMake;
+    expect(plan.tools[0].adds).toEqual([search!.name]);
+    expect(plan.tools[0].uses).toHaveLength(3);
+
+    const second = await call('create_chat_experience', { name: nextName(), indexIds: [indexId] });
+    expect(second.data.tools.find((t: { operation: string }) => t.operation === 'search')).toMatchObject({ name: search!.name, made: true, inExperience: true });
+    expect((await searchTools()).map((t) => t.isActive).sort()).toEqual([false, true]);
+  });
+
+  it('leaves out a tool that is not set up, as the real call does, and refuses with the real call\'s words when no tool is left', async () => {
+    // Fields that give Find Record no name or code field to start with
+    const bare = (await call('create_index', { name: `Bare ${++n}`, fields: [{ name: 'weight', path: 'weight', type: 'number' }] })).data.indexId as string;
+    const first = await call('create_chat_experience', { name: nextName(), indexIds: [bare] });
+    const lookup = first.data.tools.find((t: { operation: string }) => t.operation === 'lookup');
+
+    const plan = (await call('create_chat_experience', { name: nextName(), indexIds: [bare], preview: true })).data.willMake;
+    expect(plan.tools[0].uses).toHaveLength(3);
+    expect(plan.tools[0].uses).not.toContain(lookup.name);
+    expect(plan.tools[0].leftOut).toEqual([expect.stringContaining(`Find Record tool "${lookup.name}" isn't set up`)]);
+    expect(plan.toolsNote).toMatch(/left out of the assistant, and the answer says why/);
+
+    // Nothing to add and no tool set up: the preview refuses as the real call does
+    tooling.noneReady = true;
+    const before = await stored();
+    const refusal = await call('create_chat_experience', { name: nextName(), indexIds: [bare], preview: true }).catch((e: Error) => e);
+    expect(refusal).toBeInstanceOf(Error);
+    expect((refusal as Error).message).toMatch(/^None of the tools could be set up, so there is nothing for the assistant to answer with: /);
+    expect(await stored()).toBe(before);
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [bare] })).rejects.toThrow((refusal as Error).message);
+  });
+
+  it('refuses a preview with topics when there is no default embedding model, as the real call does', async () => {
+    const indexId = await makeIndex();
+    defaults.embedding = false;
+    const before = await stored();
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId], topics: ['jackets'], preview: true })).rejects.toThrow(/Topics need a default embedding model.*Call again without topics/);
+    expect(topics.calls).toBe(0);
+    expect(await stored()).toBe(before);
+  });
+
+  it('refuses in a preview what the real call refuses', async () => {
+    await expect(call('create_chat_experience', { name: nextName(), preview: true })).rejects.toThrow(/Say what the assistant answers from/);
+    const indexId = await makeIndex();
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId], preview: true }, role(['ai-experiences:view']))).rejects.toThrow();
+  });
+
+  it('refuses in a preview a model or provider the real call refuses, and makes nothing', async () => {
+    const indexId = await makeIndex();
+    const before = await stored();
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId], model: 'nope', preview: true })).rejects.toThrow(/No available chat model is named "nope"\. The chat models you can use are: stub-chat\./);
+    defaults.models.push({ id: 8, providerId: '00000000-0000-4000-8000-0000000000a2', modelKey: 'stub-chat', provider: { providerKey: 'other', isEnabled: true } });
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId], model: 'stub-chat', preview: true })).rejects.toThrow(/More than one AI provider offers "stub-chat": stub, other\. Say which one in provider\./);
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId], model: 'stub-chat', provider: 'nope', preview: true })).rejects.toThrow();
+    // With no default chat model and none named, the preview is refused as the real call is
+    defaults.chat = false;
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId], preview: true })).rejects.toThrow(/Name a chat model in model, or ask an admin to set a default\./);
+    expect(await stored()).toBe(before);
   });
 });
