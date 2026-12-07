@@ -17,15 +17,15 @@ export interface PreviewWidgetProps {
 }
 
 /**
- * `origin` is the address this Interakt is reached at as the browser sees it; with none known
- * the script is loaded from the page's own address (a relative path), which is the same place.
+ * The script is loaded from this same Interakt by a path (no host), so the page never takes an
+ * address from the request's headers.
  */
-export function previewWidgetProps(input: { widget: Widget; accessToken: string; embedConfig: EmbedBrandingConfig; origin: string | null }): PreviewWidgetProps {
-  const { widget, accessToken, embedConfig, origin } = input;
+export function previewWidgetProps(input: { widget: Widget; accessToken: string; embedConfig: EmbedBrandingConfig }): PreviewWidgetProps {
+  const { widget, accessToken, embedConfig } = input;
   const placed: EmbedBrandingConfig = widget === 'chat' ? { ...embedConfig, launcher: 'inline' } : { ...embedConfig, mode: 'inline' };
   return {
     widget,
-    scriptUrl: `${origin ?? ''}${BUNDLE_PATH}`,
+    scriptUrl: BUNDLE_PATH,
     config: buildInitConfig({ containerId: DEFAULT_CONTAINER_ID[widget], accessToken, embedConfig: placed }),
   };
 }

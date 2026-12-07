@@ -59,14 +59,15 @@ beforeEach(async () => {
 });
 
 describe('the preview page of a valid link', () => {
-  it('starts the search widget with the experience access token, placed in the page, from the same Interakt', async () => {
+  it('starts the search widget with the experience access token, placed in the page, from the same Interakt by a path, whatever the request headers say', async () => {
     const experience = await makeSearch();
     const { token } = await turnPreviewOn('search', experience.id, U);
-    requestHeaders.value = { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'interakt.example' };
+    // A caller can send any forwarded host: the script address never takes it
+    requestHeaders.value = { 'x-forwarded-proto': 'https', 'x-forwarded-host': 'evil.example' };
     const props = propsOf(await page(token), PreviewWidget)!;
     expect(props).toEqual({
       widget: 'search',
-      scriptUrl: 'https://interakt.example/embed/v1/widgets.js',
+      scriptUrl: '/embed/v1/widgets.js',
       config: { containerId: 'interakt-search', accessToken: experience.accessToken, mode: 'inline' },
     });
     expect(await text(token)).toContain(experience.name);

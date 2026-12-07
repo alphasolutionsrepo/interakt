@@ -11,11 +11,9 @@
  */
 
 import type { Metadata } from 'next';
-import { headers } from 'next/headers';
 
 import { PreviewWidget } from './_components/PreviewWidget';
 
-import { forwardedOrigin } from '@/features/auth/public-access';
 import { EXPIRED_TEXT, UNAVAILABLE_TEXT } from '@/features/preview-page/preview-link';
 import { lookupPreview } from '@/features/preview-page/preview-page.service';
 import { previewWidgetProps } from '@/features/preview-page/preview-widget-config';
@@ -56,7 +54,6 @@ export default async function PreviewPage({ params }: { params: Promise<{ token:
     widget: found.kind === 'chat' ? 'chat' : 'search',
     accessToken: found.accessToken,
     embedConfig: found.embedConfig,
-    origin: forwardedOrigin(await headers()),
   });
 
   return (
