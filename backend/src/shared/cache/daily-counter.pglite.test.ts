@@ -10,7 +10,7 @@ import { sql } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { databaseDailyCountStore } from './daily-count-store';
-import { createDailyCounter, type DailyCounter } from './daily-counter';
+import { createDailyCounter, dailyCounter, stopDailyCounter, type DailyCounter } from './daily-counter';
 
 import { dailyCounts } from '@/db/schema/daily-counts.schema';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
@@ -79,5 +79,13 @@ describe('the daily counter on the database', () => {
     await counter.take('summary:x', 100);
     await counter.sync();
     expect(await saved()).toEqual(['summary:x 2026-12-01 8', 'summary:x 2026-12-07 1']);
+  });
+
+  it('saves what the app counted when it shuts down (the shutdown step)', async () => {
+    await dailyCounter().take('summary:shutdown', 100);
+    await dailyCounter().take('summary:shutdown', 100);
+    await stopDailyCounter();
+    const rows = (await testDb.db.select().from(dailyCounts)).filter((r) => r.scope === 'summary:shutdown');
+    expect(rows.map((r) => r.count)).toEqual([2]);
   });
 });
