@@ -1,0 +1,133 @@
+/**
+ * The Preview page card on a search or chat experience's page: off by default and saying what
+ * turning it on does; on, it shows the link, when it works until, and how to end it; it says why
+ * it is unavailable (built in, deactivated, area off) rather than disappearing, and its buttons
+ * are locked with the reason for a role that cannot edit.
+ */
+
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+
+import { PreviewPageCard } from './PreviewPageCard';
+
+import { STILL_OPEN_NOTE } from '@/features/preview-page/preview-link';
+
+import { controlState, textOf } from '@/shared/test/rendered-controls';
+import { uiAccess } from '@/shared/test/ui-access-stub';
+
+vi.mock('@/shared/access/useAccess', async () => (await import('@/shared/test/ui-access-stub')).useAccessModule);
+vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }) }));
+// Cards render their content as if expanded
+vi.mock('@/shared/ui/custom/CollapsibleCard', async () => {
+  const { createElement: h } = await import('react');
+  return { CollapsibleCard: ({ children, headerExtras }: { children?: unknown; headerExtras?: unknown }) => h('div', null, headerExtras as never, children as never) };
+});
+
+const dialog = vi.hoisted(() => ({ description: '' }));
+vi.mock('@/components/ui/confirmation-dialog', () => ({ ConfirmationDialog: (props: { description: string }) => ((dialog.description = props.description), null) }));
+
+const TOKEN = 'T'.repeat(43);
+const future = () => new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
+type Experience = Parameters<typeof PreviewPageCard>[0]['experience'];
+const render = (experience: Partial<Experience> = {}, kind: 'search' | 'chat' = 'search') =>
+  renderToStaticMarkup(createElement(PreviewPageCard, {
+    kind,
+    experience: { name: 'Docs', isActive: true, isBuiltIn: false, previewToken: null, previewExpiresAt: null, ...experience },
+    turnOn: async () => {},
+    turnOff: async () => {},
+    isChanging: false,
+  }));
+const on = (extra: Partial<Experience> = {}) => ({ previewToken: TOKEN, previewExpiresAt: '2027-01-06T10:00:00.000Z', ...extra });
+
+describe('the Preview page card', () => {
+  it('says, wherever it offers to turn the page off, that people who opened it keep the experience until the token is regenerated', () => {
+    uiAccess.asAdmin();
+    expect(STILL_OPEN_NOTE).toContain('Regenerate Token');
+    // Off: before it is turned on, and in the confirmation
+    expect(textOf(render())).toContain(`Turning it off ends the link at once. ${STILL_OPEN_NOTE}`);
+    expect(dialog.description).toContain(`the link stops working at once. ${STILL_OPEN_NOTE}`);
+    // On: next to Turn off, and in the confirmation for a new link
+    expect(textOf(render(on({ previewExpiresAt: future() })))).toContain(STILL_OPEN_NOTE);
+    expect(dialog.description).toContain(STILL_OPEN_NOTE);
+  });
+
+  it('says Off and what turning it on does, with no link', () => {
+    uiAccess.hold('search-experiences:view', 'search-experiences:edit');
+    const html = render();
+    const text = textOf(html);
+    expect(text).toContain('Off');
+    expect(text).toContain('Anyone with the link can search it for 30 days, without signing in.');
+    expect(text).toContain('Turning it off ends the link at once.');
+    expect(html).not.toContain('/preview/');
+    expect(controlState(html, { text: 'Turn on preview page' })).toBe('open');
+  });
+
+  it('says it for a chat experience in its own words', () => {
+    uiAccess.hold('ai-experiences:view', 'ai-experiences:edit');
+    const html = render({}, 'chat');
+    expect(textOf(html)).toContain('Anyone with the link can chat with it for 30 days');
+    expect(controlState(html, { text: 'Turn on preview page' })).toBe('open');
+  });
+
+  it('shows the link, a copy button, when it works until and how to end it, while on', () => {
+    uiAccess.hold('search-experiences:view', 'search-experiences:edit');
+    const html = render(on({ previewExpiresAt: future() }));
+    expect(html).toContain(`/preview/${TOKEN}`);
+    expect(html).toContain('aria-label="Copy the link"');
+    expect(textOf(html)).toMatch(/Link works until \d{1,2} \w+ \d{4}\./);
+    expect(controlState(html, { text: 'Turn off' })).toBe('open');
+    expect(controlState(html, { text: 'Make a new link' })).toBe('open');
+    expect(controlState(html, { text: 'Turn on preview page' })).toBe('missing');
+  });
+
+  it('writes the end date the same way the AI-app answer does', () => {
+    uiAccess.hold('search-experiences:view', 'search-experiences:edit');
+    vi.useFakeTimers({ now: new Date('2026-12-07T10:00:00Z') });
+    try {
+      expect(textOf(render(on()))).toContain('Link works until 6 January 2027.');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('says an expired link has expired, shows no link, and offers to turn it on again', () => {
+    uiAccess.hold('search-experiences:view', 'search-experiences:edit');
+    const html = render(on({ previewExpiresAt: '2026-01-01T00:00:00.000Z' }));
+    expect(textOf(html)).toContain('The link expired on 1 January 2026 and no longer works. Turn it on again for a new link.');
+    expect(html).not.toContain(`/preview/${TOKEN}`);
+    expect(controlState(html, { text: 'Turn on again' })).toBe('open');
+  });
+
+  it('locks the buttons with the reason for a role that cannot edit, and does not show them a link they were not sent', () => {
+    uiAccess.hold('search-experiences:view');
+    const html = render(on({ previewToken: undefined, previewExpiresAt: future() }));
+    expect(controlState(html, { text: 'Turn off' })).toBe('locked');
+    expect(html).toContain('You don&#x27;t have permission to turn the preview page on or off.');
+    expect(textOf(html)).toContain('The link itself is shown to people who can edit this experience.');
+    uiAccess.hold('search-experiences:view');
+    expect(controlState(render(), { text: 'Turn on preview page' })).toBe('locked');
+  });
+
+  it('says a built-in experience has no preview page, and its button stays off even for an Admin', () => {
+    uiAccess.asAdmin();
+    const html = render({ isBuiltIn: true });
+    expect(textOf(html)).toContain('This is a built-in experience, which has no preview page.');
+    expect(controlState(html, { text: 'Turn on preview page' })).toBe('disabled');
+  });
+
+  it('says a deactivated experience shows as not available, only while the link is on', () => {
+    uiAccess.hold('search-experiences:view', 'search-experiences:edit');
+    expect(textOf(render(on({ previewExpiresAt: future(), isActive: false })))).toContain('This experience is deactivated, so the page says it is not available until you activate it.');
+    expect(textOf(render(on({ previewExpiresAt: future(), isActive: true })))).not.toContain('deactivated');
+  });
+
+  it('says why when the installation has Search (or Chat) turned off, and keeps the setting', () => {
+    uiAccess.asAdmin();
+    uiAccess.areasOff('search');
+    expect(textOf(render(on({ previewExpiresAt: future() })))).toContain('Search is turned off for this installation. The setting is kept');
+    uiAccess.asAdmin();
+    uiAccess.areasOff('chat');
+    expect(textOf(render(on({ previewExpiresAt: future() }), 'chat'))).toContain('Chat is turned off for this installation.');
+  });
+});

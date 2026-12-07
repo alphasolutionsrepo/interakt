@@ -58,6 +58,9 @@ export interface AIExperienceWithTools {
   sessionConfig: SessionConfig;
   accessToken: string;
   accessConfig: AccessConfig;
+  /** The hosted preview page: the random part of its link and when the link ends; null while it is off. The link is left out for roles that may not edit. */
+  previewToken?: string | null;
+  previewExpiresAt?: Date | null;
   /** Part of the built-in help (set up by the docs setup); it belongs to the Help assistant, and only an Admin changes it. */
   isBuiltIn: boolean;
   observabilityConfig: ObservabilityConfig;

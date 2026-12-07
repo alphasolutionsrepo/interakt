@@ -1,18 +1,11 @@
 'use client';
 
 import { Plug } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog';
+import { useBrowserOrigin } from '@/shared/hooks';
+
+import { ConfirmationDialog } from '@/components/ui/confirmation-dialog';
 import { Badge } from '@/components/ui/badge';
 import { mcpUrl, setupGuides } from '@/features/mcp/mcp-setup';
 import { ActionSwitch } from '@/shared/access/ActionControls';
@@ -27,7 +20,6 @@ interface AiAppsCardProps {
   isUpdating: boolean;
 }
 
-
 /**
  * AI apps (MCP): lets Claude, ChatGPT and other AI apps search this experience through its
  * own address. Off by default. Turning it On asks first, since anyone with the address can
@@ -36,9 +28,7 @@ interface AiAppsCardProps {
 export function AiAppsCard({ experience, updateExperience, isUpdating }: AiAppsCardProps) {
   const { areaOn, isLoading } = useAccess();
   const [confirmOpen, setConfirmOpen] = useState(false);
-  // The address as this browser reaches Interakt: for display, set once the page is in the browser
-  const [origin, setOrigin] = useState('');
-  useEffect(() => setOrigin(window.location.origin), []);
+  const origin = useBrowserOrigin();
 
   const isOn = experience.mcpAccess === 'open';
   const areaOff = !isLoading && !areaOn('ai-apps');
@@ -108,22 +98,14 @@ export function AiAppsCard({ experience, updateExperience, isUpdating }: AiAppsC
         </div>
       </CollapsibleCard>
 
-      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Turn on AI apps for {experience.name}?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Anyone who has the address can search what this experience shows, from any AI app, without signing in.
-              The address is made from the experience&rsquo;s slug, so it is easy to guess: treat it as public.
-              Only the fields the experience shows are reachable. You can turn this off at any time.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction onClick={() => void updateExperience({ mcpAccess: 'open' })}>Turn on</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <ConfirmationDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        title={`Turn on AI apps for ${experience.name}?`}
+        description="Anyone who has the address can search what this experience shows, from any AI app, without signing in. The address is made from the experience’s slug, so it is easy to guess: treat it as public. Only the fields the experience shows are reachable. You can turn this off at any time."
+        actionLabel="Turn on"
+        onConfirm={() => void updateExperience({ mcpAccess: 'open' })}
+      />
     </>
   );
 }

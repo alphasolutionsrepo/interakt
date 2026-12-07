@@ -5,6 +5,7 @@ import { usePathname } from 'next/navigation'
 
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar"
 import { isOAuthPagePath } from '@/features/mcp-oauth/oauth-paths'
+import { isPreviewPagePath } from '@/features/preview-page/preview-link'
 import { PageAccessGate } from "@/shared/access/PageAccessGate"
 import { ActivityMenu } from "@/shared/ui/custom/ActivityMenu"
 import { AppSidebar } from "@/shared/ui/custom/appSidebar"
@@ -20,6 +21,11 @@ interface AppShellProps {
 
 export function AppShell({ children }: AppShellProps) {
   const pathname = usePathname()
+
+  // A hosted preview page is a plain page for visitors: no menu, header or sign-in links, just the page
+  if (isPreviewPagePath(pathname)) {
+    return <div className="min-h-screen bg-background font-sans">{children}</div>
+  }
 
   // Check if current route is a public route (no sidebar needed)
   // (the sign-in and consent pages of AI apps signing in are too: a plain page, no menu or access gate)

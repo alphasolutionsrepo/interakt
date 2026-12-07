@@ -94,6 +94,16 @@ describe("a search experience's page", () => {
     expect(page()).toContain('Allow AI apps to search this experience');
   });
 
+  it('has the Preview page card, on the built-in help too (where it says there is none)', () => {
+    builtIn = false;
+    uiAccess.hold('search-experiences:view', 'search-experiences:edit');
+    expect(page()).toContain('Turn on preview page');
+    expect(page()).not.toContain('which has no preview page');
+    builtIn = true;
+    uiAccess.asAdmin();
+    expect(page()).toContain('This is a built-in experience, which has no preview page.');
+  });
+
   it('has no card on the built-in help, which AI apps cannot reach', () => {
     builtIn = true;
     uiAccess.asAdmin();

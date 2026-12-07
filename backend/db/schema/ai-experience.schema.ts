@@ -254,6 +254,12 @@ export const aiExperiences = pgTable('ai_experiences', {
   /** CORS, rate limits, embed settings */
   accessConfig: json('access_config').$type<AccessConfig>().notNull(),
 
+  /** The random part of this experience's hosted preview page address (/preview/<token>); null while the preview page is off */
+  previewToken: text('preview_token').unique(),
+
+  /** When the preview page address stops working (30 days after it was turned on); null while off */
+  previewExpiresAt: timestamp('preview_expires_at', { withTimezone: true }),
+
   // ═══════════════════════════════════════════════════════════════════════════
   // THE EYES: Observability configuration
   // ═══════════════════════════════════════════════════════════════════════════

@@ -290,6 +290,12 @@ export const searchExperiences = pgTable('search_experiences', {
   /** Who may use this experience from AI apps (MCP): 'off' (default) or 'open' (anyone with the link) */
   mcpAccess: text('mcp_access').$type<McpAccess>().default('off').notNull(),
 
+  /** The random part of this experience's hosted preview page address (/preview/<token>); null while the preview page is off */
+  previewToken: text('preview_token').unique(),
+
+  /** When the preview page address stops working (30 days after it was turned on); null while off */
+  previewExpiresAt: timestamp('preview_expires_at', { withTimezone: true }),
+
   // ═══════════════════════════════════════════════════════════════════════════
   // DISPLAY CONFIGURATION
   // ═══════════════════════════════════════════════════════════════════════════

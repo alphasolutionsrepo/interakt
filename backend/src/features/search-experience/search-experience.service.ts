@@ -39,6 +39,7 @@ import {
 } from './search-experience.types';
 
 import { getHybridSearchDefaults } from '@/features/global-settings';
+import { turnPreviewOff } from '@/features/preview-page/preview-page.service';
 import { setExperienceTelemetryOverride } from '@/features/telemetry';
 import { AppError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
@@ -478,6 +479,9 @@ export async function regenerateAccessToken(
   if (!existing) {
     throw new NotFoundError('Search experience', id);
   }
+
+  // A preview link hands out the access token, so a new token ends it (the preview page's own off switch)
+  await turnPreviewOff('search', id, userId);
 
   const newToken = await repository.regenerateAccessToken(id);
   if (!newToken) {

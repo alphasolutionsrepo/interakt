@@ -20,17 +20,26 @@ vi.mock('@/shared/ui/custom/ProviderModelSelect', () => ({ ProviderModelSelect: 
 vi.mock('./CreateWizard/CustomInstructionsGenerator', () => ({ CustomInstructionsGenerator: () => null }));
 vi.mock('./SearchWidgetCard', () => ({ SearchWidgetCard: () => null }));
 vi.mock('@/app/experiences/_components/ExperienceHeaderActions', () => ({ ExperienceHeaderActions: () => null }));
+const turnPreviewOn = () => {};
+const turnPreviewOff = () => {};
+// Stands in for the card (tested alone) and records what the page gives it
+const cardProps: Record<string, unknown>[] = [];
+vi.mock('@/shared/ui/custom/PreviewPageCard', () => ({
+  PreviewPageCard: (props: Record<string, unknown>) => { cardProps.push(props); return 'PREVIEW-CARD'; },
+}));
+const shop = {
+  id: 'e1', name: 'Shop', slug: 'shop', description: '', isActive: true, isBuiltIn: false, allowedOrigins: [],
+  createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', indexes: [], externalSources: [],
+  searchConfig: {
+    defaultPageSize: 10, maxPageSize: 50, enableHighlighting: true, enableFacets: true,
+    multiIndexStrategy: 'parallel', resultMergeStrategy: 'rrf', maxIndexesPerQuery: 3,
+  },
+  aiConfig: { enabled: true, summary: { enabled: true, maxResultsForContext: 12, maxTokens: 700 } },
+};
 vi.mock('../_lib/hooks', () => ({
   useSearchExperience: () => ({
-    experience: {
-      id: 'e1', name: 'Shop', slug: 'shop', description: '', isActive: true, isBuiltIn: false, allowedOrigins: [],
-      createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z', indexes: [], externalSources: [],
-      searchConfig: {
-        defaultPageSize: 10, maxPageSize: 50, enableHighlighting: true, enableFacets: true,
-        multiIndexStrategy: 'parallel', resultMergeStrategy: 'rrf', maxIndexesPerQuery: 3,
-      },
-      aiConfig: { enabled: true, summary: { enabled: true, maxResultsForContext: 12, maxTokens: 700 } },
-    },
+    turnPreviewOn, turnPreviewOff, isChangingPreview: false,
+    experience: shop,
     isLoading: false, isError: false, deleteExperience: async () => {}, isDeleting: false,
     updateExperience: async () => {}, isUpdating: false, regenerateToken: async () => {}, isRegeneratingToken: false,
   }),
@@ -63,6 +72,14 @@ describe('the search experience detail page', () => {
     expect(html).toContain('apply again when AI summaries is on');
     expect(html).toContain('AI Summary');
     expect(html).toContain('>On<');
+  });
+
+  it('has the Preview page card, given the search kind, this experience and the hooks\' turn on and turn off', () => {
+    uiAccess.asAdmin();
+    cardProps.length = 0;
+    expect(detail()).toContain('PREVIEW-CARD');
+    expect(cardProps).toHaveLength(1);
+    expect(cardProps[0]).toMatchObject({ kind: 'search', experience: shop, turnOn: turnPreviewOn, turnOff: turnPreviewOff, isChanging: false });
   });
 
   it('has no note with AI summaries on', () => {
