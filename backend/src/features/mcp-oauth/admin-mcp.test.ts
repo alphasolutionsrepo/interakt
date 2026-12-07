@@ -114,7 +114,8 @@ describe('what every AI app is told when it connects', () => {
     const names = [...SETUP_TOOLS, ...READ_TOOLS].map((t) => t.name);
     const named = instructions.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? [];
     expect(named.filter((n) => !names.includes(n))).toEqual([]);
-    for (const maker of ['create_index', 'connect_external_index', 'create_search_experience', 'create_chat_experience']) expect(named).toContain(maker);
+    // ...and loading data into an index asks first too
+    for (const maker of ['create_index', 'connect_external_index', 'load_documents', 'create_search_experience', 'create_chat_experience']) expect(named).toContain(maker);
     // The tools it says take a preview do take one
     for (const name of ['create_index', 'create_search_experience', 'create_chat_experience']) {
       expect(Object.keys((SETUP_TOOLS.find((t) => t.name === name)!.inputSchema as unknown as { shape: Record<string, unknown> }).shape)).toContain('preview');

@@ -37,7 +37,8 @@ import { chatEventStream } from '@/features/pipeline/chat-event-stream';
 import type { PipelineStreamEvent } from '@/features/pipeline/pipeline.types';
 import { suggestDisplay } from '@/features/search-experience/display-suggestions';
 import { runWithTelemetryLevel } from '@/features/telemetry';
-import { applyResultDisplay, ensureToolsForDataSource, indexDataSourceFor } from '@/features/tools/data-source-tools';
+import { applyResultDisplay, ensureToolsForDataSource, indexDataSourceFor, plannedToolsFor } from '@/features/tools/data-source-tools';
+import type { DataSourceType } from '@/features/tools/tools.registry';
 import { deleteTool, getToolsByDataSourceId, splitReadyToAssign } from '@/features/tools/tools.service';
 import type { Tool } from '@/features/tools/tools.types';
 import { rateLimiter } from '@/shared/api/rate-limit';
@@ -115,12 +116,12 @@ async function checkBeforeCreating(access: UserAccess, input: CreateInput, slug:
 
   const sources = await readSources(access, input.indexIds, input.externalSourceIds);
   // An index with a data source already uses it; one without needs a new one made
-  const reused = new Map<string, { id: string }>();
+  const reused = new Map<string, { id: string; name: string; type: DataSourceType }>();
   const toMake: Array<{ indexId: string; name: string; slug: string }> = [];
   for (const index of sources.indexes) {
     const existing = await indexDataSourceFor(index.id);
     if (existing) {
-      reused.set(index.id, { id: existing.id });
+      reused.set(index.id, { id: existing.id, name: existing.name, type: existing.type as DataSourceType });
       continue;
     }
     requireAll(access, 'data-sources:edit');
@@ -135,6 +136,22 @@ async function checkBeforeCreating(access: UserAccess, input: CreateInput, slug:
   for (const { id } of reused.values()) await requireChangeable(access, id, 'data-source');
   for (const { id } of sources.externals) await requireChangeable(access, id, 'data-source');
   return { sources, reused, toMake, model };
+}
+
+/**
+ * The tools of each data source the chat answers from, as create_chat_experience makes them: the
+ * ones it adds (a new data source gets all of them) and the ones already there, used as they are.
+ */
+async function previewTools(reused: Map<string, { id: string; name: string; type: DataSourceType }>, toMake: Array<{ name: string }>, externals: Array<{ id: string; name: string }>) {
+  const plans = [
+    ...[...reused.values()].map((s) => ({ dataSource: s.name, plan: plannedToolsFor(s) })),
+    ...toMake.map((s) => ({ dataSource: s.name, plan: plannedToolsFor({ name: s.name, type: 'search_index' }) })),
+    ...externals.map((s) => ({ dataSource: s.name, plan: plannedToolsFor({ id: s.id, name: s.name, type: 'search_index_external' }) })),
+  ];
+  return Promise.all(plans.map(async ({ dataSource, plan }) => {
+    const { adds, keeps } = await plan;
+    return { dataSource, ...(adds.length > 0 && { adds }), ...(keeps.length > 0 && { uses: keeps }) };
+  }));
 }
 
 /** Runs one removal; a failure is logged and the item's name goes to `left` */
@@ -229,7 +246,7 @@ const createChatExperienceTool = setupTool({
           chatExperience: { name: input.name, address: slug },
           answersFrom: [...sources.indexes.map((s) => ({ kind: 'index', name: s.name })), ...sources.externals.map((s) => ({ kind: 'external index', name: s.name }))],
           ...(toMake.length > 0 && { dataSourcesMade: toMake.map((t) => t.name) }),
-          tools: 'search, inspect, filter values and Find Record for each data source, where they are missing; tools that are already there are used as they are',
+          tools: await previewTools(reused, toMake, sources.externals),
           model: input.model ?? 'the system default chat model',
           persona: { ...(input.persona.assistantName && { name: input.persona.assistantName }), tone: input.persona.tone, instructions: input.persona.instructions ? 'yours' : 'written from the name, the description and the tools', ...(input.persona.focus?.length && { focus: input.persona.focus }) },
           topics: input.topics?.length ? input.topics : 'any question (no topic limit)',

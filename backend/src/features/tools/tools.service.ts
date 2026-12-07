@@ -107,6 +107,12 @@ export async function createTool(input: CreateToolDTO, userId?: string) {
   return created;
 }
 
+/** The operations of a data source type that none of its tools covers yet: what createToolsForDataSource makes */
+export function missingOperations(dataSourceType: DataSourceType, existingTools: Pick<Tool, 'operation'>[]) {
+  const existing = new Set(existingTools.map((t) => t.operation));
+  return getOperationsForDataSource(dataSourceType).filter((capability) => !existing.has(capability.operation));
+}
+
 /**
  * Scaffold standard tools for a data source based on its type.
  * Creates one tool per supported operation. Skips operations that already have a tool.
@@ -125,22 +131,11 @@ export async function createToolsForDataSource(
     builtIn?: boolean;
   } = {},
 ): Promise<Tool[]> {
-  const operations = getOperationsForDataSource(dataSourceType);
   const existingTools = (await repository.getToolsByDataSourceId(dataSourceId)).filter(options.counting ?? (() => true));
-  const existingOperations = new Set(existingTools.map(t => t.operation));
 
   const createdTools: Tool[] = [];
 
-  for (const capability of operations) {
-    // Skip if a tool already exists for this operation
-    if (existingOperations.has(capability.operation)) {
-      logger.info('Skipping tool creation — already exists', {
-        dataSourceId,
-        operation: capability.operation,
-      });
-      continue;
-    }
-
+  for (const capability of missingOperations(dataSourceType, existingTools)) {
     const slug = generateToolSlug(dataSourceSlug, capability.operation);
     const name = generateToolName(dataSourceName, capability.operation);
 

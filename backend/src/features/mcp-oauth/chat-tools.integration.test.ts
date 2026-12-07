@@ -307,11 +307,15 @@ describe('create_chat_experience', () => {
   it('puts the tools on the data source of an external source, with the fields its engine reported', async () => {
     const externalId = await makeExternal();
     const sourcesBefore = (await testDb.db.select().from(dataSources)).length;
+    // The preview names the tools the call then makes on it
+    const plan = (await call('create_chat_experience', { name: nextName(), externalSourceIds: [externalId], preview: true })).data.willMake;
     const out = await call('create_chat_experience', { name: nextName(), externalSourceIds: [externalId] });
     expect((await testDb.db.select().from(dataSources)).length).toBe(sourcesBefore);
     expect(out.data.sources).toEqual([{ kind: 'external index', name: expect.stringContaining('Catalog') }]);
     const made = await testDb.db.select().from(tools).where(eq(tools.dataSourceId, externalId));
     expect(made.map((t) => t.operation).sort()).toEqual(['enumerate', 'inspect', 'lookup', 'search']);
+    expect(plan.tools).toEqual([{ dataSource: out.data.sources[0].name, adds: expect.any(Array) }]);
+    expect([...plan.tools[0].adds].sort()).toEqual(made.map((t) => t.name).sort());
     // The stubbed engine names its fields name, link and cost
     expect(made.find((t) => t.operation === 'search')!.displayConfig).toMatchObject({ fields: expect.arrayContaining([{ source: 'name', role: 'title', priority: 'primary' }]) });
   });
@@ -800,6 +804,29 @@ describe('create_chat_experience with preview', () => {
     expect(plan.choices.model).toMatch(/^Pass model \(and provider\) to answer with another chat model/);
     expect(plan).not.toHaveProperty('experienceId');
     expect(await stored()).toBe(before);
+  });
+
+  it('names the tools it would add on each data source, the same ones the real call then makes; on a second chat they are used as they are', async () => {
+    const indexId = await makeIndex();
+
+    const first = (await call('create_chat_experience', { name: nextName(), indexIds: [indexId], preview: true })).data.willMake;
+    const indexName = first.answersFrom[0].name as string;
+    expect(first.tools).toHaveLength(1);
+    expect(first.tools[0]).toMatchObject({ dataSource: indexName });
+    expect(first.tools[0].adds).toHaveLength(4);
+    expect(first.tools[0]).not.toHaveProperty('uses');
+
+    await call('create_chat_experience', { name: nextName(), indexIds: [indexId] });
+    const [source] = await testDb.db.select().from(dataSources).where(eq(dataSources.name, indexName));
+    const madeNames = (await testDb.db.select().from(tools).where(eq(tools.dataSourceId, source!.id))).map((t) => t.name).sort();
+    expect([...first.tools[0].adds].sort()).toEqual(madeNames);
+
+    const second = (await call('create_chat_experience', { name: nextName(), indexIds: [indexId], preview: true })).data.willMake;
+    expect(second).not.toHaveProperty('dataSourcesMade');
+    expect(second.tools).toHaveLength(1);
+    expect(second.tools[0]).toMatchObject({ dataSource: indexName });
+    expect(second.tools[0]).not.toHaveProperty('adds');
+    expect([...second.tools[0].uses].sort()).toEqual(madeNames);
   });
 
   it('refuses in a preview what the real call refuses', async () => {

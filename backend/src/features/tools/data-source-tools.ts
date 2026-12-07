@@ -10,8 +10,8 @@
 import 'server-only';
 
 
-import type { DataSourceType } from './tools.registry';
-import { createToolsForDataSource, getToolsByDataSourceId, updateTool } from './tools.service';
+import { generateToolName, type DataSourceType } from './tools.registry';
+import { createToolsForDataSource, getToolsByDataSourceId, missingOperations, updateTool } from './tools.service';
 import type { Tool } from './tools.types';
 
 import type { ToolDisplayConfig } from '@/db/schema/tools.schema';
@@ -40,6 +40,18 @@ export async function ensureToolsForDataSource(dataSourceId: string, userId: str
   const created = await createToolsForDataSource(dataSource.id, dataSource.name, dataSource.slug, dataSource.type as DataSourceType, dataSource.schema ?? null, userId);
   logger.info('Ensured tools for data source', { dataSourceId, made: created.length });
   return { created, all: await getToolsByDataSourceId(dataSourceId) };
+}
+
+/**
+ * What ensureToolsForDataSource would do, without doing it: the names of the tools it would make
+ * and of the active tools already there. A data source not made yet (no id) has no tools.
+ */
+export async function plannedToolsFor(dataSource: { id?: string; name: string; type: DataSourceType }): Promise<{ adds: string[]; keeps: string[] }> {
+  const existing = dataSource.id ? await getToolsByDataSourceId(dataSource.id) : [];
+  return {
+    adds: missingOperations(dataSource.type, existing).map((capability) => generateToolName(dataSource.name, capability.operation)),
+    keeps: existing.filter((t) => t.isActive).map((t) => t.name),
+  };
 }
 
 /** The data source an index already has that a chat can use: the first active one that is not part of the built-in help */

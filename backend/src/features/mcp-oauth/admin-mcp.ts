@@ -36,7 +36,7 @@ const answer = (data: Record<string, unknown>) => ({ content: [{ type: 'text' as
  */
 export const ADMIN_MCP_INSTRUCTIONS = [
   'You work in Interakt for the person who signed in, within their role.',
-  'Before you make anything (create_index, connect_external_index, create_search_experience, create_chat_experience), show the person a short plan and wait for their yes. Do not make things on your own choices.',
+  'Before you make or load anything (create_index, connect_external_index, load_documents, create_search_experience, create_chat_experience), show the person a short plan and wait for their yes. Do not make things on your own choices.',
   'The plan says: what you will make and its name; where the data comes from; the search engine (create_index lists the engines this Interakt has, and which is the default); the fields and what each is used for; whether an AI summary or a chat model is used (these spend AI tokens); and what will be shared.',
   'To get that plan from Interakt itself, call create_index, create_search_experience or create_chat_experience with preview: true. A preview makes nothing and needs no write access.',
   'For a whole demo, call demo_recipes and follow the recipe: it says what to ask the person at each step.',
