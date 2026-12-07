@@ -15,20 +15,16 @@
  * module.
  */
 
-import path from 'path';
-
-import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
-import { migrate } from 'drizzle-orm/pglite/migrator';
 
-const MIGRATIONS = path.resolve(__dirname, '../../../db/drizzle-analytics');
+import { providedSnapshot } from './pglite-snapshot-provided';
+import { openMigratedClient } from './pglite-snapshots';
 
 export type AnalyticsTestDb = Awaited<ReturnType<typeof createAnalyticsTestDb>>;
 
 export async function createAnalyticsTestDb() {
-  const client = new PGlite();
+  const client = await openMigratedClient('analytics', providedSnapshot('analytics'));
   const db = drizzle(client);
-  await migrate(db, { migrationsFolder: MIGRATIONS });
   return {
     db,
     /** Empty every analytics table, keeping the schema. */
