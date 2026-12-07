@@ -40,7 +40,7 @@ jobs:
       - name: Use main's test helpers and config
         if: matrix.variant != 'snapshot'
         run: |
-          git diff --name-only --diff-filter=A origin/main -- src | xargs -r git rm -q
+          git diff --name-only --relative --diff-filter=A origin/main -- src | xargs -r git rm -q
           git checkout origin/main -- src vitest.config.ts
           git diff --stat origin/main -- src vitest.config.ts
 
