@@ -7,7 +7,7 @@
  * migrations); each query is parsed by the list's own validation schema, as the API does.
  */
 
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 let testDb: AppTestDb;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; } }));
@@ -37,6 +37,7 @@ beforeAll(async () => {
   await db.insert(searchIndex).values(NAMES.map((name) => ({ name: slug(name), displayName: name, searchType: 'lexical', description: name === 'Fashion Catalog' ? 'Shop product data' : null })))
   await db.insert(secrets).values(NAMES.map((name) => ({ name: slug(name).toUpperCase(), encryptedValue: 'x' })));
 }, 60_000);
+afterAll(() => testDb.close());
 
 /** The names a list shows for what was typed in its search box */
 const LISTS: Array<[string, (search: string) => Promise<string[]>]> = [
