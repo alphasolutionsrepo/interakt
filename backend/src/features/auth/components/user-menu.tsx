@@ -76,7 +76,8 @@ export function UserMenu() {
     }
 
     const { user } = session
-    const initials = `${user.firstName?.charAt(0) || ''}${user.lastName?.charAt(0) || ''}`.toUpperCase()
+    // Never empty: the AI apps' code message sends people to "your initials at the top right"
+    const initials = (`${user.firstName?.charAt(0) || ''}${user.lastName?.charAt(0) || ''}` || user.email?.charAt(0) || '?').toUpperCase()
 
     return (
         <>
