@@ -23,7 +23,7 @@ beforeAll(async () => {
     ['api', 'mcp', 'playground', 'admin_test'].map((source) => ({ requestId: crypto.randomUUID(), source, queryText: 'q', queryNormalized: 'q', queryLength: 1, queryWordCount: 1, indexIds: [], searchType: 'lexical', triggerType: 'user', totalResults: 1, resultsReturned: 1, durationMs: 5, success: true })) as never,
   );
 }, 60_000);
-afterAll(() => testDb.reset());
+afterAll(() => testDb.close());
 
 describe('which searches a report counts', () => {
   it('counts searches from the API and from AI apps, not tests', async () => {
