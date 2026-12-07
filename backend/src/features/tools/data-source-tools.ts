@@ -51,7 +51,8 @@ export async function ensureToolsForDataSource(dataSourceId: string, userId: str
  */
 export async function plannedToolsFor(dataSource: { id?: string; name: string; type: DataSourceType }): Promise<{ adds: string[]; uses: string[]; notReady: string[] }> {
   const existing = dataSource.id ? await getToolsByDataSourceId(dataSource.id) : [];
-  const { ready, notReady } = await splitReadyToAssign(existing);
+  // Only active tools, as the real call keeps (the lookup already returns only those; kept explicit so the two cannot drift)
+  const { ready, notReady } = await splitReadyToAssign(existing.filter((t) => t.isActive));
   return {
     adds: missingOperations(dataSource.type, existing).map((capability) => generateToolName(dataSource.name, capability.operation)),
     uses: ready.map((t) => t.name),
