@@ -15,27 +15,17 @@
  * imports it dynamically, two calls at once, can get the real one (see analytics-test-db.ts).
  */
 
-import fs from 'fs';
-import path from 'path';
-
-import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
 
 import * as schema from '../../../db/schema';
 
-const MIGRATIONS = path.resolve(__dirname, '../../../db/drizzle');
+import { providedSnapshot } from './pglite-snapshot-provided';
+import { openMigratedClient } from './pglite-snapshots';
 
 export type AppTestDb = Awaited<ReturnType<typeof createAppTestDb>>;
 
 export async function createAppTestDb() {
-  const client = new PGlite();
-  const journal = JSON.parse(fs.readFileSync(path.join(MIGRATIONS, 'meta/_journal.json'), 'utf8')) as { entries: Array<{ tag: string }> };
-  for (const { tag } of journal.entries) {
-    const sql = fs.readFileSync(path.join(MIGRATIONS, `${tag}.sql`), 'utf8')
-      .replace(/\bvector\(\d+\)/g, 'real[]')
-      .replace(/^CREATE INDEX[^;]*USING hnsw[^;]*;(--> statement-breakpoint)?$/gm, '');
-    await client.exec(sql.replaceAll('--> statement-breakpoint', ''));
-  }
+  const client = await openMigratedClient('app', providedSnapshot('app'));
   return {
     db: drizzle(client, { schema }),
     close: () => client.close(),
