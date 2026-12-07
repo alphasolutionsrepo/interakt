@@ -1,0 +1,67 @@
+# TEMPORARY (removed before the PR): runs the backend tests many times on GitHub's runners to
+# compare how often a test worker crashes ("Worker exited unexpectedly") with three set-ups.
+#   control:  the test helpers and config as on main (a fresh, migrated database per file)
+#   snapshot: this branch (each file loads a copy of a database migrated once per run)
+#   fewer:    as on main, but the files that start a database run 2 at a time, after the others
+name: Flake probe
+
+on:
+  push:
+    branches: [fix/ci-pglite-snapshot]
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: ${{ matrix.variant }} · run ${{ matrix.run }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [control, snapshot, fewer]
+        run: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+
+      - run: npm ci
+
+      - name: Use main's test helpers and config
+        if: matrix.variant != 'snapshot'
+        run: |
+          git diff --name-only --diff-filter=A origin/main -- src | xargs -r git rm -q
+          git checkout origin/main -- src vitest.config.ts
+          git diff --stat origin/main -- src vitest.config.ts
+
+      - name: Test
+        if: matrix.variant != 'fewer'
+        run: npx vitest run 2>&1 | tee ../test.log; exit ${PIPESTATUS[0]}
+
+      - name: Test (database files 2 at a time, after the others)
+        if: matrix.variant == 'fewer'
+        run: |
+          grep -rlE 'createAppTestDb|createAnalyticsTestDb|new PGlite' src | grep '\.test\.ts$' | sort > ../db-files.txt
+          find src -name '*.test.ts' | sort | comm -23 - ../db-files.txt > ../other-files.txt
+          wc -l ../db-files.txt ../other-files.txt
+          set -o pipefail
+          npx vitest run $(cat ../other-files.txt) 2>&1 | tee ../test.log
+          npx vitest run --maxWorkers=2 $(cat ../db-files.txt) 2>&1 | tee -a ../test.log
+
+      - name: Crash summary
+        if: always()
+        run: |
+          crashes=$(grep -c 'Worker exited unexpectedly' ../test.log || true)
+          echo "### ${{ matrix.variant }} run ${{ matrix.run }}: worker crashes $crashes" >> "$GITHUB_STEP_SUMMARY"
+          grep -o 'running test file [^ ]*' ../test.log | sed 's#.*/backend/##' >> "$GITHUB_STEP_SUMMARY" || true
+          grep -E 'Test Files|Duration' ../test.log | sed 's/\x1b\[[0-9;]*m//g' >> "$GITHUB_STEP_SUMMARY" || true
