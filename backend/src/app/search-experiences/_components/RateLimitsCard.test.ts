@@ -33,6 +33,8 @@ describe('the Limits card', () => {
     usage.value = { data: { today: 1234, perDay: 5000, resetsAt: '' }, isError: false };
     const text = card(null);
     expect(text).toContain('AI summaries today: 1,234 of 5,000. The count starts again at midnight UTC.');
+    // On the closed card too
+    expect(text).toContain('1,234 of 5,000 today');
     expect(text).not.toContain('reached');
   });
 

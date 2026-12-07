@@ -270,16 +270,18 @@ const tryExperienceTool = readTool({
         const shaped = shapeHit(hit, origin, experience.displayConfig);
         return { title: shaped.title, url: shaped.url };
       });
-      // The cap is charged now: the search worked and a summary is about to spend tokens
-      const charge = wantSummary && hits.length > 0 ? rateLimiter.check(summaryKey(access.userId), SUMMARIES_PER_MINUTE, 60_000) : undefined;
+      // The limits are charged now: the search worked and a summary is about to spend tokens. The
+      // experience's daily cap first: once it is reached the search still answers, without a summary,
+      // and the person's per-minute limit is not charged for a summary that is not made
+      const wantsOne = wantSummary && hits.length > 0;
+      const overCap = wantsOne ? await refuseOverDailyCap(experience) : null;
+      const charge = wantsOne && !overCap ? rateLimiter.check(summaryKey(access.userId), SUMMARIES_PER_MINUTE, 60_000) : undefined;
       if (charge && !charge.allowed) throw new ToolRefusal(limitMessage(charge.retryAfter));
-      // The experience's daily cap counts these too; once it is reached the search still answers, without a summary
-      const overCap = charge ? await refuseOverDailyCap(experience) : null;
-      const summarized = charge
-        ? overCap
-          ? { failed: overCap.message }
-          : await summarize(experience, query, hits.map(({ hit, origin }) => ({ id: hit.id, index: { id: origin.id, name: origin.name }, fields: hit.source })), results.total.value)
-        : undefined;
+      const summarized = overCap
+        ? { failed: overCap.message }
+        : charge
+          ? await summarize(experience, query, hits.map(({ hit, origin }) => ({ id: hit.id, index: { id: origin.id, name: origin.name }, fields: hit.source })), results.total.value)
+          : undefined;
       return { total: results.total.value, partial: failedSources.length > 0, top, summarized };
     });
     let found: Awaited<ReturnType<typeof run>>;

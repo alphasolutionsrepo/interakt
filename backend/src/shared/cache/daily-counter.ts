@@ -60,6 +60,8 @@ interface Entry {
   day: string;
   /** The total of every copy, as last read from the store */
   saved: number;
+  /** Counted here and being sent by the sync in flight: still counted, so the total never dips */
+  sending: number;
   /** Counted here and not yet sent to the store */
   unsaved: number;
 }
@@ -78,12 +80,18 @@ export function createDailyCounter({ store = databaseDailyCountStore, now = Date
   let prunedOn = '';
 
   const keyOf = (scope: string, day: string) => `${day}|${scope}`;
+  const total = (entry: Entry) => entry.saved + entry.sending + entry.unsaved;
+  /** A total from the store; never below what this copy already knew (a read can't take back counts) */
+  const learn = (row: DailyCountRow) => {
+    const entry = entries.get(keyOf(row.scope, row.day));
+    if (entry) entry.saved = Math.max(entry.saved, row.count);
+  };
 
   const entryFor = (scope: string, day: string): Entry => {
     const key = keyOf(scope, day);
     let entry = entries.get(key);
     if (!entry) {
-      entry = { scope, day, saved: 0, unsaved: 0 };
+      entry = { scope, day, saved: 0, sending: 0, unsaved: 0 };
       entries.set(key, entry);
       // A scope this copy hasn't counted yet: load the other copies' total now, not in SYNC_MS
       syncSoon();
@@ -104,35 +112,44 @@ export function createDailyCounter({ store = databaseDailyCountStore, now = Date
 
   async function syncOnce(): Promise<void> {
     const today = utcDay(now());
-    // What to send: each entry's unsaved count, taken now so counts made during the sync stay for the next one
-    const sent: Array<{ entry: Entry; count: number }> = [];
+    // What to send: each entry's unsaved count, moved to sending so counts made during the sync stay for the next one
+    const sent: Entry[] = [];
     for (const entry of entries.values()) {
       if (entry.unsaved > 0) {
-        sent.push({ entry, count: entry.unsaved });
+        entry.sending = entry.unsaved;
         entry.unsaved = 0;
+        sent.push(entry);
       }
     }
-    let saved: DailyCountRow[];
+    let added: DailyCountRow[];
     try {
-      saved = await store.add(sent.map(({ entry, count }) => ({ scope: entry.scope, day: entry.day, count })));
-      // Today's scopes this copy sent nothing for: the other copies may have counted
-      const sentNow = new Set(sent.filter((s) => s.entry.day === today).map((s) => s.entry.scope));
-      const quiet = [...entries.values()].filter((e) => e.day === today && !sentNow.has(e.scope)).map((e) => e.scope);
-      saved = saved.concat(await store.read(today, quiet));
+      added = await store.add(sent.map((entry) => ({ scope: entry.scope, day: entry.day, count: entry.sending })));
     } catch (error) {
-      // Kept for the next sync; this copy keeps counting in memory meanwhile
-      for (const { entry, count } of sent) entry.unsaved += count;
+      // Not saved: kept for the next sync; this copy keeps counting in memory meanwhile
+      for (const entry of sent) {
+        entry.unsaved += entry.sending;
+        entry.sending = 0;
+      }
       logger.warn('Daily counts could not be saved; trying again at the next sync', { code: (error as { code?: unknown })?.code });
       return;
     }
-    for (const row of saved) {
-      const entry = entries.get(keyOf(row.scope, row.day));
-      // Never below what this copy already knew: a read can't take back counts
-      if (entry) entry.saved = Math.max(entry.saved, row.count);
+    // Saved: the store's totals include them now
+    for (const row of added) learn(row);
+    for (const entry of sent) entry.sending = 0;
+
+    // Today's scopes this copy sent nothing for: the other copies may have counted. A failed read
+    // changes nothing; the next sync reads again.
+    const sentNow = new Set(sent.filter((e) => e.day === today).map((e) => e.scope));
+    const quiet = [...entries.values()].filter((e) => e.day === today && !sentNow.has(e.scope)).map((e) => e.scope);
+    try {
+      for (const row of await store.read(today, quiet)) learn(row);
+    } catch (error) {
+      logger.warn('Daily counts could not be read; reading again at the next sync', { code: (error as { code?: unknown })?.code });
     }
+
     // Days that are over and fully sent are done
     for (const [key, entry] of entries) {
-      if (entry.day !== today && entry.unsaved === 0) entries.delete(key);
+      if (entry.day !== today && entry.unsaved === 0 && entry.sending === 0) entries.delete(key);
     }
     if (prunedOn !== today) {
       prunedOn = today;
@@ -164,7 +181,7 @@ export function createDailyCounter({ store = databaseDailyCountStore, now = Date
     async take(scope, limit) {
       const at = now();
       const entry = entryFor(scope, utcDay(at));
-      const count = entry.saved + entry.unsaved;
+      const count = total(entry);
       if (count >= limit) return { allowed: false, count, retryAfter: secondsToUtcMidnight(at) };
       entry.unsaved += 1;
       startTimer();
@@ -179,7 +196,7 @@ export function createDailyCounter({ store = databaseDailyCountStore, now = Date
         await sync();
       }
       const entry = entries.get(keyOf(scope, day));
-      return entry ? entry.saved + entry.unsaved : 0;
+      return entry ? total(entry) : 0;
     },
     sync,
     stop() {

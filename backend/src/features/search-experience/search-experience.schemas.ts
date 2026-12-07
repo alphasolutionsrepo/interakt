@@ -140,7 +140,7 @@ export const toolsConfigSchema = z.object({
 export const rateLimitConfigSchema = z.object({
   searchPerMinute: z.number().int().min(1).max(1000),
   summaryPerMinute: z.number().int().min(1).max(500).optional(),
-  requestsPerDay: z.number().int().min(1).max(1_000_000).optional(),
+  requestsPerDay: z.number().int().min(1).optional(),
   mcpPerMinute: z.number().int().min(1).max(600).optional(),
   mcpPerExperiencePerMinute: z.number().int().min(1).max(6000).optional(),
 });

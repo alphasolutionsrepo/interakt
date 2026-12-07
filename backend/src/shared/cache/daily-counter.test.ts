@@ -16,12 +16,15 @@ vi.mock('@/shared/logger/logger', () => ({ createLogger: () => ({ info: vi.fn(),
 function memoryStore() {
   const totals = new Map<string, number>();
   const key = (scope: string, day: string) => `${day}|${scope}`;
-  const store: DailyCountStore & { fail: boolean; calls: number; removedBefore: string[] } = {
+  const store: DailyCountStore & { fail: boolean; readFails: boolean; addGate: Promise<void> | null; calls: number; removedBefore: string[] } = {
     fail: false,
+    readFails: false,
+    addGate: null,
     calls: 0,
     removedBefore: [],
     async add(rows) {
       store.calls++;
+      if (store.addGate) await store.addGate;
       if (store.fail) throw Object.assign(new Error('store down'), { code: 'ECONNREFUSED' });
       return rows.map((r) => {
         const total = (totals.get(key(r.scope, r.day)) ?? 0) + r.count;
@@ -30,7 +33,7 @@ function memoryStore() {
       });
     },
     async read(day, scopes) {
-      if (store.fail) throw new Error('store down');
+      if (store.fail || store.readFails) throw new Error('store down');
       return scopes.flatMap((scope): DailyCountRow[] => (totals.has(key(scope, day)) ? [{ scope, day, count: totals.get(key(scope, day))! }] : []));
     },
     async removeBefore(day) {
@@ -130,6 +133,42 @@ describe('a daily counter', () => {
     shared.store.fail = false;
     await counter.sync();
     expect(shared.total('s', '2026-12-07')).toBe(3);
+  });
+
+  it('counts nothing twice when the save works and the read after it fails', async () => {
+    const shared = memoryStore();
+    const clock = { now: NOON };
+    const counter = make(shared.store, clock);
+    await counter.take('a', 100);
+    await counter.take('quiet', 100);
+    await counter.sync();
+    await counter.take('a', 100);
+    shared.store.readFails = true; // 'quiet' is read, and that fails
+    await counter.sync();
+    shared.store.readFails = false;
+    await counter.sync();
+    expect(shared.total('a', '2026-12-07')).toBe(2);
+    expect(await counter.today('a')).toBe(2);
+  });
+
+  it('keeps counting what is being sent, so a sync in flight never lets more through', async () => {
+    const shared = memoryStore();
+    const counter = make(shared.store, { now: NOON });
+    await counter.take('s', 3);
+    await counter.take('s', 3);
+    let open!: () => void;
+    shared.store.addGate = new Promise((resolve) => { open = resolve; });
+    const syncing = counter.sync();
+    await new Promise((r) => setTimeout(r, 0));
+    // Two are being sent: one more is allowed, then the cap holds
+    expect(await counter.take('s', 3)).toEqual({ allowed: true, count: 3 });
+    expect((await counter.take('s', 3)).allowed).toBe(false);
+    shared.store.addGate = null;
+    open();
+    await syncing;
+    await counter.sync();
+    expect(shared.total('s', '2026-12-07')).toBe(3);
+    expect(await counter.today('s')).toBe(3);
   });
 
   it('sends the counts of a day that ended, then forgets that day', async () => {

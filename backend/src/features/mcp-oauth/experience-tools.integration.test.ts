@@ -392,6 +392,9 @@ describe('try_experience', () => {
     expect(out.data.summaryFailed).toBe('The summary failed: This search experience made its 1 AI summary for today. Summaries start again at midnight UTC; searches keep working. An admin can raise the limit on the search experience\'s page.');
     expect(out.data.top).toHaveLength(2);
     expect(model.calls).toBe(1);
+    // A summary refused by the daily cap does not use up the person's 10 a minute
+    for (let i = 0; i < 10; i++) expect((await call('try_experience', { experienceId, query: 'jacket', summary: true })).data.summaryFailed).toMatch(/AI summary for today/);
+    expect(model.calls).toBe(1);
   });
 
   it('allows 10 summaries a minute for a person, and refuses the next plainly', async () => {
