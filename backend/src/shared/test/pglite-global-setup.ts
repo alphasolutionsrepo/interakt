@@ -2,11 +2,9 @@
 
 /** Vitest globalSetup: build each migrated PGlite dump once and pass its path to the workers. */
 
-import fs from 'fs';
-
 import type { TestProject } from 'vitest/node';
 
-import { SNAPSHOT_KINDS, snapshotKey, writeSnapshot } from './pglite-snapshots';
+import { removeSnapshot, SNAPSHOT_KINDS, snapshotKey, writeSnapshot } from './pglite-snapshots';
 
 export default async function setup(project: TestProject) {
   const files: string[] = [];
@@ -16,6 +14,6 @@ export default async function setup(project: TestProject) {
     project.provide(snapshotKey(kind), file);
   }
   return () => {
-    for (const file of files) fs.rmSync(file, { force: true });
+    for (const file of files) removeSnapshot(file);
   };
 }

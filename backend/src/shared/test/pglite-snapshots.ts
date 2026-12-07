@@ -9,7 +9,6 @@
  * the test-db helpers load it. A worker started without the global setup builds fresh.
  */
 
-import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -58,27 +57,23 @@ export async function buildMigratedClient(kind: SnapshotKind): Promise<PGlite> {
   return client;
 }
 
-/** Hash of the migration files, so a changed migration gets a new dump. */
-function migrationsHash(kind: SnapshotKind): string {
-  const folder = FOLDERS[kind];
-  const hash = crypto.createHash('sha256');
-  const files = [
-    path.join(folder, 'meta/_journal.json'),
-    ...fs.readdirSync(folder).filter((f) => f.endsWith('.sql')).sort().map((f) => path.join(folder, f)),
-  ];
-  for (const file of files) hash.update(path.basename(file)).update(fs.readFileSync(file));
-  hash.update(fs.readFileSync(__filename));
-  return hash.digest('hex').slice(0, 16);
-}
-
-/** Build the dump and write it to a temp file; returns the path. The pid keeps parallel runs apart. */
+/**
+ * Build the dump and write it to a new private temp folder (only this user can read it, and no
+ * other run can predict or share its path); returns the file path. removeSnapshot deletes it.
+ */
 export async function writeSnapshot(kind: SnapshotKind): Promise<string> {
   const client = await buildMigratedClient(kind);
   const dump = await client.dumpDataDir('none');
   await client.close();
-  const file = path.join(os.tmpdir(), `interakt-pglite-${kind}-${migrationsHash(kind)}-${process.pid}.tar`);
-  fs.writeFileSync(file, Buffer.from(await dump.arrayBuffer()));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'interakt-pglite-'));
+  const file = path.join(dir, `interakt-pglite-${kind}.tar`);
+  fs.writeFileSync(file, Buffer.from(await dump.arrayBuffer()), { mode: 0o600 });
   return file;
+}
+
+/** Deletes a dump writeSnapshot made, with its temp folder */
+export function removeSnapshot(file: string): void {
+  fs.rmSync(path.dirname(file), { recursive: true, force: true });
 }
 
 /** Where each database came from, so a test can tell a loaded copy from a silent fresh build */

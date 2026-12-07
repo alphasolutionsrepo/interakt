@@ -1,6 +1,7 @@
 // src/shared/test/pglite-snapshots.test.ts
 
 import fs from 'fs';
+import path from 'path';
 
 import type { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -8,14 +9,14 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { providedSnapshot } from './pglite-snapshot-provided';
 import { createAnalyticsTestDb } from './analytics-test-db';
 import { createAppTestDb } from './app-test-db';
-import { buildMigratedClient, loadedFrom, openMigratedClient, writeSnapshot, SNAPSHOT_KINDS, type SnapshotKind } from './pglite-snapshots';
+import { buildMigratedClient, loadedFrom, openMigratedClient, removeSnapshot, writeSnapshot, SNAPSHOT_KINDS, type SnapshotKind } from './pglite-snapshots';
 
 const TABLES = `SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`;
 
 describe.each(SNAPSHOT_KINDS)('%s database dump', (kind: SnapshotKind) => {
   let file: string;
   beforeAll(async () => { file = await writeSnapshot(kind); }, 120_000);
-  afterAll(() => fs.rmSync(file, { force: true }));
+  afterAll(() => removeSnapshot(file));
 
   it('matches a freshly migrated database: tables, columns, indexes and the rows in every table', async () => {
     const fresh = await buildMigratedClient(kind);
@@ -78,7 +79,7 @@ describe('app dump seeds', () => {
       expect((await other.query(`SELECT id, name, description, permissions, is_built_in FROM roles ORDER BY id`)).rows).toEqual(seeded);
       await Promise.all([fresh.close(), loaded.close(), other.close()]);
     } finally {
-      fs.rmSync(file, { force: true });
+      removeSnapshot(file);
     }
   }, 120_000);
 });
@@ -86,8 +87,11 @@ describe('app dump seeds', () => {
 describe('the test run', () => {
   it.each(SNAPSHOT_KINDS)('hands the helpers a %s dump that exists, so they load it instead of migrating', (kind) => {
     const file = providedSnapshot(kind);
-    expect(file).toMatch(new RegExp(`interakt-pglite-${kind}-`));
+    expect(file).toMatch(new RegExp(`interakt-pglite-${kind}\\.tar$`));
+    // In a private folder of its own: only this user can read the file
     expect(fs.existsSync(file!)).toBe(true);
+    expect(fs.statSync(file!).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(path.dirname(file!)).mode & 0o777).toBe(0o700);
   });
 
   it('gives createAppTestDb and createAnalyticsTestDb a loaded copy, not a silent fresh build', async () => {
@@ -111,7 +115,7 @@ describe('analytics dump', () => {
       expect((await loaded.query(applied)).rows).toEqual(rows);
       await Promise.all([fresh.close(), loaded.close()]);
     } finally {
-      fs.rmSync(file, { force: true });
+      removeSnapshot(file);
     }
   }, 120_000);
 });
