@@ -2,10 +2,13 @@
 
 import fs from 'fs';
 
+import type { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { providedSnapshot } from './pglite-snapshot-provided';
-import { buildMigratedClient, openMigratedClient, writeSnapshot, SNAPSHOT_KINDS, type SnapshotKind } from './pglite-snapshots';
+import { createAnalyticsTestDb } from './analytics-test-db';
+import { createAppTestDb } from './app-test-db';
+import { buildMigratedClient, loadedFrom, openMigratedClient, writeSnapshot, SNAPSHOT_KINDS, type SnapshotKind } from './pglite-snapshots';
 
 const TABLES = `SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`;
 
@@ -14,12 +17,21 @@ describe.each(SNAPSHOT_KINDS)('%s database dump', (kind: SnapshotKind) => {
   beforeAll(async () => { file = await writeSnapshot(kind); }, 120_000);
   afterAll(() => fs.rmSync(file, { force: true }));
 
-  it('has the same tables as a freshly migrated database', async () => {
+  it('matches a freshly migrated database: tables, columns, indexes and the rows in every table', async () => {
     const fresh = await buildMigratedClient(kind);
     const loaded = await openMigratedClient(kind, file);
-    const a = (await fresh.query(TABLES)).rows;
-    expect(a.length).toBeGreaterThan(0);
-    expect((await loaded.query(TABLES)).rows).toEqual(a);
+    expect(loadedFrom(loaded)).toBe('dump');
+    const COLUMNS = `SELECT table_schema, table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema NOT IN ('pg_catalog', 'information_schema') ORDER BY 1, 2, 3`;
+    const INDEXES = `SELECT schemaname, tablename, indexname, indexdef FROM pg_indexes WHERE schemaname NOT IN ('pg_catalog') ORDER BY 1, 2, 3`;
+    const tables = (await fresh.query<{ tablename: string }>(TABLES)).rows;
+    expect(tables.length).toBeGreaterThan(0);
+    expect((await loaded.query(TABLES)).rows).toEqual(tables);
+    expect((await loaded.query(COLUMNS)).rows).toEqual((await fresh.query(COLUMNS)).rows);
+    expect((await loaded.query(INDEXES)).rows).toEqual((await fresh.query(INDEXES)).rows);
+    for (const { tablename } of tables) {
+      const count = `SELECT count(*)::int AS n FROM "${tablename}"`;
+      expect({ tablename, rows: (await loaded.query(count)).rows }).toEqual({ tablename, rows: (await fresh.query(count)).rows });
+    }
     await fresh.close(); await loaded.close();
   }, 60_000);
 
@@ -37,6 +49,7 @@ describe.each(SNAPSHOT_KINDS)('%s database dump', (kind: SnapshotKind) => {
     fs.writeFileSync(broken, 'not a database dump');
     try {
       const client = await openMigratedClient(kind, broken);
+      expect(loadedFrom(client)).toBe('fresh');
       expect((await client.query(TABLES)).rows.length).toBeGreaterThan(0);
       await client.close();
     } finally {
@@ -76,6 +89,14 @@ describe('the test run', () => {
     expect(file).toMatch(new RegExp(`interakt-pglite-${kind}-`));
     expect(fs.existsSync(file!)).toBe(true);
   });
+
+  it('gives createAppTestDb and createAnalyticsTestDb a loaded copy, not a silent fresh build', async () => {
+    const app = await createAppTestDb();
+    const analytics = await createAnalyticsTestDb();
+    expect(loadedFrom((app.db as unknown as { $client: PGlite }).$client)).toBe('dump');
+    expect(loadedFrom((analytics.db as unknown as { $client: PGlite }).$client)).toBe('dump');
+    await app.close(); await analytics.close();
+  }, 60_000);
 });
 
 describe('analytics dump', () => {

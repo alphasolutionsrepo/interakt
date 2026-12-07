@@ -81,6 +81,10 @@ export async function writeSnapshot(kind: SnapshotKind): Promise<string> {
   return file;
 }
 
+/** Where each database came from, so a test can tell a loaded copy from a silent fresh build */
+const origins = new WeakMap<PGlite, 'dump' | 'fresh'>();
+export const loadedFrom = (client: PGlite) => origins.get(client);
+
 /** A migrated database: loaded from the dump when there is one, built fresh when not. */
 export async function openMigratedClient(kind: SnapshotKind, snapshotPath?: string): Promise<PGlite> {
   if (snapshotPath) {
@@ -89,11 +93,15 @@ export async function openMigratedClient(kind: SnapshotKind, snapshotPath?: stri
       client = new PGlite({ loadDataDir: new Blob([fs.readFileSync(snapshotPath)]) });
       // A bad dump may only fail once the database starts, so start it here
       await client.query('select 1');
+      origins.set(client, 'dump');
       return client;
-    } catch {
-      // dump missing, unreadable or broken: build fresh
+    } catch (error) {
+      // dump missing, unreadable or broken: build fresh, and say so (it is slower)
       await client?.close().catch(() => undefined);
+      console.warn(`PGlite ${kind} dump at ${snapshotPath} could not be loaded, building fresh: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  return buildMigratedClient(kind);
+  const fresh = await buildMigratedClient(kind);
+  origins.set(fresh, 'fresh');
+  return fresh;
 }
