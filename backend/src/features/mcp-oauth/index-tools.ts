@@ -162,12 +162,16 @@ function engineChoice(wanted: SearchProviderType | undefined): { engine: SearchP
   return { engine: wanted ?? selectedSearchProvider, available };
 }
 
-/** A field as it will be made, with the defaults the tool fills in said out loud */
-const fieldAsMade = (f: z.infer<typeof fieldSpec>) => ({
+/**
+ * A field as it will be made on that engine, with the defaults the tool fills in said out loud.
+ * Searching is off for a type the engine cannot full-text search (json on Elasticsearch), as the
+ * field service would turn it off anyway.
+ */
+const fieldAsMade = (f: z.infer<typeof fieldSpec>, engine: string) => ({
   name: f.name,
   path: f.path,
   type: f.type,
-  searchable: f.searchable ?? defaultIsSearchableForType(f.type),
+  searchable: (f.searchable ?? defaultIsSearchableForType(f.type)) && isFullTextSearchableFieldType(f.type, engine),
   filter: f.filter ?? ['keyword', 'number', 'boolean'].includes(f.type),
   shown: f.shown ?? true,
 });
@@ -199,7 +203,7 @@ const createIndexTool = setupTool({
           searchType: 'keyword search (no AI embeddings)',
           ...(input.idPath && { documentId: `read from "${input.idPath}", so loading the file again replaces documents` }),
           // The field that reads the document id is kept as the id field itself, as the real call makes it
-          fields: input.fields.map((f) => ({ ...fieldAsMade(f), ...(f.path === input.idPath && { note: 'This is the id of each document; it is stored in the field "uniqueId"' }) })),
+          fields: input.fields.map((f) => ({ ...fieldAsMade(f, engine), ...(f.path === input.idPath && { note: 'This is the id of each document; it is stored in the field "uniqueId"' }) })),
           demo: input.demo ?? input.name,
         },
         choices: {
@@ -229,7 +233,7 @@ const createIndexTool = setupTool({
 
 /** Links the document id and makes the fields of a new index, then says what was made */
 async function finishIndex(created: SearchIndexComplete, input: CreateIndexInput, userId: string, tagged: boolean): Promise<SetupToolResult> {
-  const entries: MappingEntryInput[] = input.fields.map((f) => ({ f, made: fieldAsMade(f) })).map(({ f, made }) => ({
+  const entries: MappingEntryInput[] = input.fields.map((f) => ({ f, made: fieldAsMade(f, created.searchProvider) })).map(({ f, made }) => ({
     // A field that reads the document id is the id field itself ("uniqueId"): the id path can be read by one field only, so it takes this field's search flags and display
     fieldName: f.path === input.idPath ? 'uniqueId' : f.name,
     fieldType: f.type,

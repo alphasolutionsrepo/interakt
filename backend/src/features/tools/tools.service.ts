@@ -134,8 +134,12 @@ export async function createToolsForDataSource(
   const existingTools = (await repository.getToolsByDataSourceId(dataSourceId)).filter(options.counting ?? (() => true));
 
   const createdTools: Tool[] = [];
+  const missing = missingOperations(dataSourceType, existingTools);
+  for (const capability of getOperationsForDataSource(dataSourceType)) {
+    if (!missing.includes(capability)) logger.info('Skipping tool creation — already exists', { dataSourceId, operation: capability.operation });
+  }
 
-  for (const capability of missingOperations(dataSourceType, existingTools)) {
+  for (const capability of missing) {
     const slug = generateToolSlug(dataSourceSlug, capability.operation);
     const name = generateToolName(dataSourceName, capability.operation);
 

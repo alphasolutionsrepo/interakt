@@ -834,4 +834,17 @@ describe('create_chat_experience with preview', () => {
     const indexId = await makeIndex();
     await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId], preview: true }, role(['ai-experiences:view']))).rejects.toThrow();
   });
+
+  it('refuses in a preview a model or provider the real call refuses, and makes nothing', async () => {
+    const indexId = await makeIndex();
+    const before = await stored();
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId], model: 'nope', preview: true })).rejects.toThrow(/No available chat model is named "nope"\. The chat models you can use are: stub-chat\./);
+    defaults.models.push({ id: 8, providerId: '00000000-0000-4000-8000-0000000000a2', modelKey: 'stub-chat', provider: { providerKey: 'other', isEnabled: true } });
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId], model: 'stub-chat', preview: true })).rejects.toThrow(/More than one AI provider offers "stub-chat": stub, other\. Say which one in provider\./);
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId], model: 'stub-chat', provider: 'nope', preview: true })).rejects.toThrow();
+    // With no default chat model and none named, the preview is refused as the real call is
+    defaults.chat = false;
+    await expect(call('create_chat_experience', { name: nextName(), indexIds: [indexId], preview: true })).rejects.toThrow(/Name a chat model in model, or ask an admin to set a default\./);
+    expect(await stored()).toBe(before);
+  });
 });

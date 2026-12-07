@@ -857,6 +857,15 @@ describe('create_index on an installation with two engines', () => {
     expect(memoryEngines.of('elasticsearch').indexes.has(onAzure.data.indexName as string)).toBe(false);
   });
 
+  it.each([['elasticsearch', false], ['azure-ai-search', true]] as const)('shows a json field searched only where the engine can search it (%s), as the real call stores it', async (type, searchable) => {
+    const fields = [{ name: 'title', path: 'title', type: 'text' }, { name: 'meta', path: 'meta', type: 'json', searchable: true }];
+    const name = nextName();
+    const plan = (await call('create_index', { name, fields, engine: type, preview: true })).data as { willMake: { fields: Array<{ name: string; searchable: boolean }> } };
+    expect(plan.willMake.fields.find((f) => f.name === 'meta')!.searchable).toBe(searchable);
+    const made = await call('create_index', { name, fields, engine: type });
+    expect((await getFieldsBySearchIndexId(made.data.indexId as string)).find((f) => f.fieldName === 'meta')!.isSearchable).toBe(searchable);
+  });
+
   it('refuses an engine this installation does not have, naming the ones it has, and makes nothing', async () => {
     alsoEnabled.types = [];
     const before = (await testDb.db.select().from(searchIndex)).length;
