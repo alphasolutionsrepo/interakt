@@ -56,16 +56,21 @@ async function subjectOf(kind: PreviewKind, id: string): Promise<Subject | null>
   return row ?? null;
 }
 
-/** Writes the link (or clears it with nulls), then drops the cached copies of the experience */
+/**
+ * Writes the link (or clears it with nulls), then drops the cached copies of the experience. The
+ * preview page reads the database itself, so a cache that cannot be cleared only delays what the
+ * admin screens show (until the copy expires): it is logged, and the change still stands.
+ */
 async function store(kind: PreviewKind, subject: Subject, userId: string, link: { previewToken: string; previewExpiresAt: Date } | { previewToken: null; previewExpiresAt: null }): Promise<void> {
   const values = { ...link, updatedBy: userId, updatedAt: new Date() };
-  if (kind === 'search') {
-    await db.update(searchExperiences).set(values).where(eq(searchExperiences.id, subject.id));
-    await searchCache.invalidateExperience(subject.id, subject.accessToken);
-  } else {
-    await db.update(aiExperiences).set(values).where(eq(aiExperiences.id, subject.id));
+  if (kind === 'search') await db.update(searchExperiences).set(values).where(eq(searchExperiences.id, subject.id));
+  else await db.update(aiExperiences).set(values).where(eq(aiExperiences.id, subject.id));
+  try {
+    if (kind === 'search') await searchCache.invalidateExperience(subject.id, subject.accessToken);
     // Entries are keyed by token as well as id, so the whole cache goes (as every change to a chat experience does)
-    await aiExperienceCache.clear();
+    else await aiExperienceCache.clear();
+  } catch (error) {
+    logger.error('Preview page: the experience cache could not be cleared after a change', error instanceof Error ? error : new Error(String(error)), { kind, experienceId: subject.id });
   }
 }
 

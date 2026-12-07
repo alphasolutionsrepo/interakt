@@ -18,6 +18,17 @@ import type { LogLine } from '@/shared/test/log-recorder';
 let testDb: AppTestDb;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; }, get analyticsDB() { return undefined; } }));
 const logs = vi.hoisted(() => [] as LogLine[]);
+// The experience caches failing to clear on demand
+const cacheDown = vi.hoisted(() => ({ value: false }));
+vi.mock('@/features/search-experience/search-experience.cache', async (original) => {
+  const real = (await original()) as typeof import('@/features/search-experience/search-experience.cache');
+  return { ...real, invalidateExperience: (...args: Parameters<typeof real.invalidateExperience>) => (cacheDown.value ? Promise.reject(new Error('cache down')) : real.invalidateExperience(...args)) };
+});
+vi.mock('@/features/ai-experience/ai-experience.cache', async (original) => {
+  const real = (await original()) as typeof import('@/features/ai-experience/ai-experience.cache');
+  const cache = real.aiExperienceCache;
+  return { ...real, aiExperienceCache: new Proxy(cache, { get: (target, key) => (key === 'clear' ? () => (cacheDown.value ? Promise.reject(new Error('cache down')) : target.clear()) : Reflect.get(target, key)) }) };
+});
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
 
 const USER = '00000000-0000-4000-8000-0000000000aa';
@@ -45,6 +56,7 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(() => testDb.close());
 beforeEach(async () => {
+  cacheDown.value = false;
   logs.length = 0;
   clearFeatureSwitchCache();
   await setFeatureSwitches({ search: true, chat: true, 'help-assistant': true });
@@ -146,6 +158,19 @@ describe.each<PreviewKind>(['search', 'chat'])('the preview page of a %s experie
     await lookupPreview(token);
     await turnPreviewOff(kind, id, USER);
     expect(JSON.stringify(logs)).not.toContain(token);
+  });
+});
+
+describe.each<PreviewKind>(['search', 'chat'])('when the %s experience cache cannot be cleared', (kind) => {
+  it('still turns the preview on and off, the link works, and the failure is logged', async () => {
+    const id = await make(kind);
+    cacheDown.value = true;
+    const link = await turnPreviewOn(kind, id, USER);
+    expect((await rowOf(kind, id)).previewToken).toBe(link.token);
+    expect((await lookupPreview(link.token)).available).toBe(true);
+    await turnPreviewOff(kind, id, USER);
+    expect((await rowOf(kind, id)).previewToken).toBeNull();
+    expect(logs.filter((l) => l.message === 'Preview page: the experience cache could not be cleared after a change')).toHaveLength(2);
   });
 });
 
