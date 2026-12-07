@@ -279,8 +279,16 @@ describe('Connect an AI app', () => {
     const html = renderCard();
     expect(html).toContain('https://i.example/api/v1/admin/mcp');
     expect(html).toContain('AI apps: admin access is turned off for this installation.');
-    expect(html).toContain('The address answers &quot;not found&quot; until it is on.');
+    expect(html).toContain('While it is off, the address answers &quot;not found&quot;.');
     expect(html).toContain('href="/docs/guides/connect-claude-or-chatgpt"');
+  });
+
+  it('does not promise it can be turned on when the deployment keeps it off', () => {
+    uiAccess.asAdmin();
+    uiAccess.areasOffBecause({ pinnedOff: ['ai-apps-admin'] });
+    const html = renderCard();
+    expect(html).toContain('While it is off, the address answers &quot;not found&quot;.');
+    expect(html).not.toMatch(/until it is (on|turned on)/);
   });
 
   it('says nothing about the switch until access has loaded, so it never flashes "turned off"', async () => {

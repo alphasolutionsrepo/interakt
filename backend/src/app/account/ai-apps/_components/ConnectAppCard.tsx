@@ -34,7 +34,7 @@ export function ConnectAppCard({ address }: { address: string }) {
         <CopyButton text={address} label="Copy the address" />
       </div>
       {off && (
-        <AreaOffNote area="ai-apps-admin" className="text-xs" detail={'The address answers "not found" until it is on.'} />
+        <AreaOffNote area="ai-apps-admin" className="text-xs" detail={'While it is off, the address answers "not found".'} />
       )}
       <Link href={ADMIN_CONNECT_GUIDE_HREF} className="inline-block text-sm font-medium text-primary underline-offset-4 hover:underline">
         How to connect
