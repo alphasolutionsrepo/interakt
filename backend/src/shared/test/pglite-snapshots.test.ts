@@ -4,6 +4,7 @@ import fs from 'fs';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { providedSnapshot } from './pglite-snapshot-provided';
 import { buildMigratedClient, openMigratedClient, writeSnapshot, SNAPSHOT_KINDS, type SnapshotKind } from './pglite-snapshots';
 
 const TABLES = `SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename`;
@@ -25,12 +26,22 @@ describe.each(SNAPSHOT_KINDS)('%s database dump', (kind: SnapshotKind) => {
   it('two copies are independent', async () => {
     const one = await openMigratedClient(kind, file);
     const two = await openMigratedClient(kind, file);
-    const { rows } = await one.query<{ tablename: string }>(TABLES);
-    const table = rows.find((r) => r.tablename !== '__drizzle_migrations')!.tablename;
-    await one.exec(`CREATE TABLE marker_${kind} (id int)`);
+    await one.exec(`CREATE TABLE marker_${kind} (id int); INSERT INTO marker_${kind} VALUES (1)`);
+    expect((await one.query(`SELECT count(*)::int AS n FROM marker_${kind}`)).rows).toEqual([{ n: 1 }]);
     expect((await two.query(TABLES)).rows.map((r) => (r as { tablename: string }).tablename)).not.toContain(`marker_${kind}`);
-    expect(table).toBeTruthy();
     await one.close(); await two.close();
+  }, 60_000);
+
+  it('falls back to a fresh build when the dump is broken', async () => {
+    const broken = `${file}.broken`;
+    fs.writeFileSync(broken, 'not a database dump');
+    try {
+      const client = await openMigratedClient(kind, broken);
+      expect((await client.query(TABLES)).rows.length).toBeGreaterThan(0);
+      await client.close();
+    } finally {
+      fs.rmSync(broken, { force: true });
+    }
   }, 60_000);
 
   it('falls back to a fresh build when the dump is missing', async () => {
@@ -53,6 +64,31 @@ describe('app dump seeds', () => {
       await loaded.exec(`DELETE FROM roles`);
       expect((await other.query(`SELECT id, name, description, permissions, is_built_in FROM roles ORDER BY id`)).rows).toEqual(seeded);
       await Promise.all([fresh.close(), loaded.close(), other.close()]);
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
+  }, 120_000);
+});
+
+describe('the test run', () => {
+  it.each(SNAPSHOT_KINDS)('hands the helpers a %s dump that exists, so they load it instead of migrating', (kind) => {
+    const file = providedSnapshot(kind);
+    expect(file).toMatch(new RegExp(`interakt-pglite-${kind}-`));
+    expect(fs.existsSync(file!)).toBe(true);
+  });
+});
+
+describe('analytics dump', () => {
+  it('keeps the migration record the migrator writes', async () => {
+    const file = await writeSnapshot('analytics');
+    try {
+      const fresh = await buildMigratedClient('analytics');
+      const loaded = await openMigratedClient('analytics', file);
+      const applied = `SELECT hash FROM drizzle.__drizzle_migrations ORDER BY id`;
+      const rows = (await fresh.query(applied)).rows;
+      expect(rows.length).toBeGreaterThan(0);
+      expect((await loaded.query(applied)).rows).toEqual(rows);
+      await Promise.all([fresh.close(), loaded.close()]);
     } finally {
       fs.rmSync(file, { force: true });
     }

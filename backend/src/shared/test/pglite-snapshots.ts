@@ -84,10 +84,15 @@ export async function writeSnapshot(kind: SnapshotKind): Promise<string> {
 /** A migrated database: loaded from the dump when there is one, built fresh when not. */
 export async function openMigratedClient(kind: SnapshotKind, snapshotPath?: string): Promise<PGlite> {
   if (snapshotPath) {
+    let client: PGlite | undefined;
     try {
-      return new PGlite({ loadDataDir: new Blob([fs.readFileSync(snapshotPath)]) });
+      client = new PGlite({ loadDataDir: new Blob([fs.readFileSync(snapshotPath)]) });
+      // A bad dump may only fail once the database starts, so start it here
+      await client.query('select 1');
+      return client;
     } catch {
-      // dump missing or unreadable: fall through and build fresh
+      // dump missing, unreadable or broken: build fresh
+      await client?.close().catch(() => undefined);
     }
   }
   return buildMigratedClient(kind);
