@@ -6,11 +6,13 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ConnectAppCard } from './_components/ConnectAppCard';
 import { ConnectionsList } from './_components/ConnectionsList';
 import { PastRecords } from './_components/PastActivity';
 import { confirmDisconnect } from './_lib/connection-view';
 import ConnectedAiAppsPage from './page';
 
+import { ADMIN_CONNECT_GUIDE_HREF } from '@/features/mcp-oauth/oauth-config';
 import { uiAccess } from '@/shared/test/ui-access-stub';
 
 vi.mock('@/shared/access/useAccess', async () => (await import('@/shared/test/ui-access-stub')).useAccessModule);
@@ -52,6 +54,10 @@ describe('ConnectionsList', () => {
     state.query = { isLoading: false, isError: false, data: [] };
     expect(render('mine')).toContain('You have not connected any AI apps');
     expect(render('all')).toContain('No one has connected an AI app yet');
+    // The Users page has no address above its list: it says where people connect instead
+    expect(render('mine')).toContain('Add the address above');
+    expect(render('all')).not.toContain('address above');
+    expect(render('all')).toContain('from their own Connected AI apps page');
   });
 
   it('lists each app with what it can do and a Disconnect button, flags an unverified one, and shows the owner only in the list of everyone\'s', () => {
@@ -231,6 +237,56 @@ describe('the Connected AI apps page', () => {
     // The record of apps that are gone has its own section, closed until opened
     expect(html).toContain('Activity of disconnected apps');
     expect(html).toContain('aria-expanded="false"');
+  });
+
+  it('shows the admin address Interakt signs apps in at, read from the deployment on each request, with Copy and the guide', () => {
+    uiAccess.hold();
+    state.query = { isLoading: false, isError: false, data: [] };
+    vi.stubEnv('NEXTAUTH_URL', 'https://interakt.example.org/');
+    vi.stubEnv('AUTH_URL', '');
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', '');
+    try {
+      const html = renderToStaticMarkup(createElement(ConnectedAiAppsPage));
+      expect(html).toContain('<code class="flex-1 min-w-0 break-all text-xs font-mono">https://interakt.example.org/api/v1/admin/mcp</code>');
+      expect(html).toContain('aria-label="Copy the address"');
+      expect(html).toContain('href="/docs/guides/connect-claude-or-chatgpt"');
+      expect(html).toContain('How to connect');
+      // Your own empty list points to the address just above it
+      expect(html).toContain('Add the address above in Claude, ChatGPT or Claude Code');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('is rendered on each request, so a deployment\'s address is never fixed into the build', async () => {
+    expect((await import('./page')).dynamic).toBe('force-dynamic');
+  });
+});
+
+describe('Connect an AI app', () => {
+  const renderCard = () => renderToStaticMarkup(createElement(ConnectAppCard, { address: 'https://i.example/api/v1/admin/mcp' }));
+
+  it('says nothing about the switch while AI apps: admin access is on', () => {
+    uiAccess.hold();
+    const html = renderCard();
+    expect(html).toContain('https://i.example/api/v1/admin/mcp');
+    expect(html).not.toContain('turned off');
+  });
+
+  it('still shows the address and the guide while the switch is off, and says why it does not work yet', () => {
+    uiAccess.hold();
+    uiAccess.areasOff('ai-apps-admin');
+    const html = renderCard();
+    expect(html).toContain('https://i.example/api/v1/admin/mcp');
+    expect(html).toContain('AI apps: admin access is turned off for this installation.');
+    expect(html).toContain('The address answers &quot;not found&quot; until it is on.');
+    expect(html).toContain('href="/docs/guides/connect-claude-or-chatgpt"');
+  });
+
+  it('the guide it links to exists', async () => {
+    const { readHelpDoc } = await import('@/shared/help/help.server');
+    const doc = await readHelpDoc(ADMIN_CONNECT_GUIDE_HREF.replace(/^\/docs\//, ''));
+    expect(doc?.title).toBe('Connect Claude or ChatGPT to manage Interakt');
   });
 });
 

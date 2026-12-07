@@ -1,6 +1,6 @@
 'use client';
 
-import { Check, Copy, Plug } from 'lucide-react';
+import { Plug } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import {
@@ -14,12 +14,12 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { mcpUrl, setupGuides } from '@/features/mcp/mcp-setup';
 import { ActionSwitch } from '@/shared/access/ActionControls';
 import { AreaOffNote } from '@/shared/access/AreaOffNote';
 import { useAccess } from '@/shared/access/useAccess';
 import { CollapsibleCard } from '@/shared/ui/custom/CollapsibleCard';
+import { CopyButton } from '@/shared/ui/custom/CopyButton';
 
 interface AiAppsCardProps {
   experience: { name: string; slug: string; isActive: boolean; mcpAccess: 'off' | 'open' };
@@ -27,23 +27,6 @@ interface AiAppsCardProps {
   isUpdating: boolean;
 }
 
-function CopyButton({ text, label }: { text: string; label: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      /* the clipboard may be blocked: the text is on screen to select */
-    }
-  };
-  return (
-    <Button variant="ghost" size="icon" className="size-8 rounded-lg shrink-0" onClick={copy} title={label} aria-label={label}>
-      {copied ? <Check className="size-3.5 text-emerald-500" /> : <Copy className="size-3.5" />}
-    </Button>
-  );
-}
 
 /**
  * AI apps (MCP): lets Claude, ChatGPT and other AI apps search this experience through its

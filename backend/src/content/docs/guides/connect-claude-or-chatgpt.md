@@ -67,7 +67,7 @@ The built-in help's index stays Admin-only, as in Interakt itself. Every change 
 - An Admin has switched on **AI apps: admin access** (Settings, Features).
 - Your Interakt server has `SECRETS_ENCRYPTION_KEY` and `AUTH_SECRET` set. If one is missing, Health shows **Sign-in for AI apps** as unhealthy and says what to set.
 - Interakt is reachable on its public address over HTTPS, and Interakt knows that address from `NEXTAUTH_URL`, which a deployment already sets. It uses the first of `NEXTAUTH_URL`, `AUTH_URL` and `NEXT_PUBLIC_APP_URL` that is set (an empty value counts as not set), and `http://localhost:3000` when none is. The AI app is sent to this address to sign in.
-- The admin address is `https://your-interakt.example/api/v1/admin/mcp`.
+- The admin address is `https://your-interakt.example/api/v1/admin/mcp`. **Connected AI apps** in your user menu shows your Interakt's address, with a button to copy it.
 
 ## Connect an AI app
 

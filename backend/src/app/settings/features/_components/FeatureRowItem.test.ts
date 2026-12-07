@@ -16,6 +16,14 @@ const render = (over = {}) =>
   renderToStaticMarkup(createElement(FeatureRowItem, { area: { ...base, ...over }, areas: [{ ...base, ...over }], onToggle: () => {} }));
 
 describe('FeatureRowItem', () => {
+  it('links AI apps: admin access to the guide on connecting an app, on or off, and no other row', () => {
+    uiAccess.asAdmin();
+    const guide = 'href="/docs/guides/connect-claude-or-chatgpt"';
+    expect(render({ id: 'ai-apps-admin', label: 'AI apps: admin access', on: false, switchedOn: false })).toContain(guide);
+    expect(render({ id: 'ai-apps-admin', label: 'AI apps: admin access' })).toContain(guide);
+    expect(render()).not.toContain(guide);
+  });
+
   it('lets an Admin switch it', () => {
     uiAccess.asAdmin();
     const html = render();

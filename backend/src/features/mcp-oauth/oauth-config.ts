@@ -20,6 +20,8 @@ export const ADMIN_SCOPE = 'mcp:admin';
 export const OFFLINE_SCOPE = 'offline_access';
 
 export const adminMcpUrl = (): string => `${publicBaseUrl()}${ADMIN_MCP_PATH}`;
+/** The guide "Connect Claude or ChatGPT to manage Interakt" (src/content/docs/guides/connect-claude-or-chatgpt.md) */
+export const ADMIN_CONNECT_GUIDE_HREF = '/docs/guides/connect-claude-or-chatgpt';
 export const adminPrmUrl = (): string => `${publicBaseUrl()}/.well-known/oauth-protected-resource${ADMIN_MCP_PATH}`;
 
 export const OAUTH_PATHS = {
