@@ -56,6 +56,13 @@ vi.mock('@/features/feature-switches/feature-switches.service', async (original)
   const real = (await original()) as typeof import('@/features/feature-switches/feature-switches.service');
   return { ...real, isAreaOn: (area: Parameters<typeof real.isAreaOn>[0]) => (switchRead.failsFor === area ? Promise.reject(new Error('switch read broke')) : real.isAreaOn(area)) };
 });
+// Turning the preview page on or off failing on demand, for the test that a half-made share says so
+const previewChange = vi.hoisted(() => ({ fails: false }));
+vi.mock('@/features/preview-page/preview-page.service', async (original) => {
+  const real = (await original()) as typeof import('@/features/preview-page/preview-page.service');
+  const failing = <A extends unknown[], R>(fn: (...args: A) => Promise<R>) => (...args: A) => (previewChange.fails ? Promise.reject(new Error('preview store down')) : fn(...args));
+  return { ...real, turnPreviewOn: failing(real.turnPreviewOn), turnPreviewOff: failing(real.turnPreviewOff) };
+});
 const logs = vi.hoisted(() => [] as LogLine[]);
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
 
@@ -594,6 +601,24 @@ describe('share_experience', () => {
 });
 
 describe('share_experience: the preview page link', () => {
+  afterEach(() => { previewChange.fails = false; });
+
+  it('when the AI-app link is changed but the preview change fails, says so instead of failing, and keeps the AI-app change', async () => {
+    const experienceId = await makeExperience();
+    previewChange.fails = true;
+    const out = await call('share_experience', { experienceId, aiAppLink: true, previewLink: true });
+    expect(out.data.aiApp).toBeDefined();
+    expect(out.data.previewPage).toEqual({ on: false, problem: 'The AI-app link was turned on, but the preview page could not be changed. Call again with previewLink to try again.' });
+    expect((await getSearchExperienceById(experienceId)).mcpAccess).toBe('open');
+    expect(logs.some((l) => l.message === 'Sharing a search experience: the preview page could not be changed')).toBe(true);
+  });
+
+  it('without an AI-app change, a failed preview change fails the call as before', async () => {
+    const experienceId = await makeExperience();
+    previewChange.fails = true;
+    await expect(call('share_experience', { experienceId, previewLink: true })).rejects.toThrow('preview store down');
+  });
+
   const previewOf = async (experienceId: string) => (await testDb.db.select({ token: searchExperiences.previewToken, expiresAt: searchExperiences.previewExpiresAt }).from(searchExperiences).where(eq(searchExperiences.id, experienceId)))[0];
   const DAY = 24 * 60 * 60 * 1000;
 

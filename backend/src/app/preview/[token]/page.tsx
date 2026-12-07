@@ -19,6 +19,9 @@ import { forwardedOrigin } from '@/features/auth/public-access';
 import { EXPIRED_TEXT, UNAVAILABLE_TEXT } from '@/features/preview-page/preview-link';
 import { lookupPreview } from '@/features/preview-page/preview-page.service';
 import { previewWidgetProps } from '@/features/preview-page/preview-widget-config';
+import { createLogger } from '@/shared/logger/logger';
+
+const logger = createLogger('preview-page');
 
 // Read from the database for every visitor: turning the preview off must work at once
 export const dynamic = 'force-dynamic';
@@ -38,7 +41,14 @@ function Notice({ children }: { children: string }) {
 
 export default async function PreviewPage({ params }: { params: Promise<{ token: string }> }) {
   const { token } = await params;
-  const found = await lookupPreview(token);
+  let found: Awaited<ReturnType<typeof lookupPreview>>;
+  try {
+    found = await lookupPreview(token);
+  } catch (error) {
+    // The visitor gets the plain page, not the framework's error page; the token is not logged
+    logger.error('Preview page: the lookup failed', error instanceof Error ? error : new Error(String(error)));
+    return <Notice>{UNAVAILABLE_TEXT}</Notice>;
+  }
   // Only an expired link is told apart: for every other case the page does not say why
   if (found.available === false) return <Notice>{found.reason === 'expired' ? EXPIRED_TEXT : UNAVAILABLE_TEXT}</Notice>;
 

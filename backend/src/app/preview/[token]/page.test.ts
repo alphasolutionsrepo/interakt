@@ -21,7 +21,8 @@ import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import { textOf } from '@/shared/test/rendered-controls';
 
 let testDb: AppTestDb;
-vi.mock('@/db/index', () => ({ get db() { return testDb.db; }, get analyticsDB() { return undefined; } }));
+const dbDown = vi.hoisted(() => ({ value: false }));
+vi.mock('@/db/index', () => ({ get db() { if (dbDown.value) throw new Error('database unreachable'); return testDb.db; }, get analyticsDB() { return undefined; } }));
 const requestHeaders = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 vi.mock('next/headers', () => ({ headers: async () => new Headers(requestHeaders.value) }));
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger([]));
@@ -51,6 +52,7 @@ const text = async (token: string) => textOf(renderToStaticMarkup((await page(to
 beforeAll(async () => { testDb = await createAppTestDb(); }, 60_000);
 afterAll(() => testDb.close());
 beforeEach(async () => {
+  dbDown.value = false;
   requestHeaders.value = {};
   clearFeatureSwitchCache();
   await setFeatureSwitches({ search: true, chat: true, 'help-assistant': true });
@@ -125,5 +127,14 @@ describe('the widget on the page', () => {
   it('is an empty container for the widget to fill once the page has loaded', () => {
     const html = renderToStaticMarkup(createElement(PreviewWidget, { widget: 'search', scriptUrl: '/embed/v1/widgets.js', config: { containerId: 'interakt-search', accessToken: 't' } }));
     expect(html).toBe('<div id="interakt-search"></div>');
+  });
+});
+
+describe('when the lookup fails', () => {
+  it('shows the plain not-available page, not the framework error page', async () => {
+    const experience = await makeSearch();
+    const { token } = await turnPreviewOn('search', experience.id, U);
+    dbDown.value = true;
+    expect(await text(token)).toContain(UNAVAILABLE_TEXT);
   });
 });
