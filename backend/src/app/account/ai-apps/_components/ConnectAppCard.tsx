@@ -13,8 +13,8 @@ import { CopyButton } from '@/shared/ui/custom/CopyButton';
 /**
  * The address to add in Claude, ChatGPT or Claude Code, with a link to the guide. `address` comes
  * from the server (the address Interakt signs apps in at), not from the browser's address bar.
- * While "AI apps: admin access" is off the address is still shown, with a note that it works once
- * an Admin turns it on.
+ * While "AI apps: admin access" is off the address is still shown, with a note that says it is off
+ * and that the address answers "not found" while it is (the deployment may keep it off for good).
  */
 export function ConnectAppCard({ address }: { address: string }) {
   const { areaOn, isLoading } = useAccess();
