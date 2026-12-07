@@ -1,28 +1,12 @@
 // app/account/ai-apps/page.tsx
 
-'use client';
+import { ConnectedAiApps } from './_components/ConnectedAiApps';
 
-import { Bot, UserCircle } from 'lucide-react';
+import { adminMcpUrl } from '@/features/mcp-oauth/oauth-config';
 
-import { ConnectionsList } from './_components/ConnectionsList';
-import { PastActivity } from './_components/PastActivity';
-
-import { PageHeader } from '@/shared/ui/custom/PageHeader';
+// Rendered on each request, so NEXTAUTH_URL / AUTH_URL are read at run time (NEXT_PUBLIC_APP_URL, the last fallback, is fixed at build time like every NEXT_PUBLIC_ setting, for sign-in too)
+export const dynamic = 'force-dynamic';
 
 export default function ConnectedAiAppsPage() {
-  return (
-    <div className="flex-1 space-y-8 p-6 lg:p-8">
-      <PageHeader
-        variant="settings"
-        title="Connected AI apps"
-        description="AI apps such as Claude and ChatGPT that you signed in to Interakt. They act as you, within your role. Disconnect one and it stops working at once."
-        icon={Bot}
-        iconBg="bg-primary/10"
-        iconColor="text-primary"
-        breadcrumb={<><UserCircle className="size-4" /><span className="font-medium">My account</span></>}
-      />
-      <ConnectionsList scope="mine" />
-      <PastActivity scope="mine" />
-    </div>
-  );
+  return <ConnectedAiApps adminAddress={adminMcpUrl()} />;
 }

@@ -40,7 +40,9 @@ export function ConnectionsList({ scope }: { scope: ConnectionScope }) {
         <div className="flex size-14 items-center justify-center rounded-2xl bg-muted"><Bot className="size-7 text-muted-foreground" /></div>
         <p className="font-semibold">{scope === 'all' ? 'No one has connected an AI app yet' : 'You have not connected any AI apps'}</p>
         <p className="max-w-md text-sm text-muted-foreground">
-          Add Interakt in Claude, ChatGPT or Claude Code (see the docs page &quot;Connect Claude or ChatGPT to manage Interakt&quot;), sign in here when it asks, and the app appears in this list.
+          {scope === 'all'
+            ? 'People add Interakt in Claude, ChatGPT or Claude Code from their own Connected AI apps page, sign in when it asks, and the app appears in this list.'
+            : 'Add the address above in Claude, ChatGPT or Claude Code, sign in here when it asks, and the app appears in this list.'}
         </p>
       </div>
     );
