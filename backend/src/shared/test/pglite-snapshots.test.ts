@@ -18,7 +18,7 @@ describe.each(SNAPSHOT_KINDS)('%s database dump', (kind: SnapshotKind) => {
   beforeAll(async () => { file = await writeSnapshot(kind); }, 120_000);
   afterAll(() => removeSnapshot(file));
 
-  it('matches a freshly migrated database: tables, columns, indexes and the rows in every table', async () => {
+  it('matches a freshly migrated database: tables, columns, indexes, sequences, functions, triggers, enums, extensions and the rows in every table', async () => {
     const fresh = await buildMigratedClient(kind);
     const loaded = await openMigratedClient(kind, file);
     expect(loadedFrom(loaded)).toBe('dump');
@@ -29,6 +29,21 @@ describe.each(SNAPSHOT_KINDS)('%s database dump', (kind: SnapshotKind) => {
     expect((await loaded.query(TABLES)).rows).toEqual(tables);
     expect((await loaded.query(COLUMNS)).rows).toEqual((await fresh.query(COLUMNS)).rows);
     expect((await loaded.query(INDEXES)).rows).toEqual((await fresh.query(INDEXES)).rows);
+    // The same sequences, never behind a fresh build. Postgres logs sequence values 32 ahead, so a
+    // loaded copy may start further on (ids are never reused; no test relies on exact ids)
+    const SEQUENCES = `SELECT schemaname || '.' || sequencename AS name, coalesce(last_value, 0)::int AS at FROM pg_sequences ORDER BY 1`;
+    const freshSeq = (await fresh.query<{ name: string; at: number }>(SEQUENCES)).rows;
+    const loadedSeq = (await loaded.query<{ name: string; at: number }>(SEQUENCES)).rows;
+    expect(loadedSeq.map((r) => r.name)).toEqual(freshSeq.map((r) => r.name));
+    loadedSeq.forEach((r, i) => expect(r.at, r.name).toBeGreaterThanOrEqual(freshSeq[i]!.at));
+    // Functions, triggers, enum types and extensions too
+    const CATALOG = [
+      `SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid) AS args FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname NOT IN ('pg_catalog', 'information_schema') ORDER BY 1, 2, 3`,
+      `SELECT event_object_table, trigger_name, event_manipulation, action_statement FROM information_schema.triggers ORDER BY 1, 2, 3`,
+      `SELECT t.typname, e.enumlabel FROM pg_enum e JOIN pg_type t ON t.oid = e.enumtypid ORDER BY 1, e.enumsortorder`,
+      `SELECT extname, extversion FROM pg_extension ORDER BY 1`,
+    ];
+    for (const query of CATALOG) expect({ query, rows: (await loaded.query(query)).rows }).toEqual({ query, rows: (await fresh.query(query)).rows });
     for (const { tablename } of tables) {
       const count = `SELECT count(*)::int AS n FROM "${tablename}"`;
       expect({ tablename, rows: (await loaded.query(count)).rows }).toEqual({ tablename, rows: (await fresh.query(count)).rows });
