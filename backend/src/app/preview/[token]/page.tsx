@@ -17,6 +17,7 @@ import { PreviewWidget } from './_components/PreviewWidget';
 import { EXPIRED_TEXT, UNAVAILABLE_TEXT } from '@/features/preview-page/preview-link';
 import { lookupPreview } from '@/features/preview-page/preview-page.service';
 import { previewWidgetProps } from '@/features/preview-page/preview-widget-config';
+import { toAppError } from '@/shared/errors/to-app-error';
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('preview-page');
@@ -43,8 +44,9 @@ export default async function PreviewPage({ params }: { params: Promise<{ token:
   try {
     found = await lookupPreview(token);
   } catch (error) {
-    // The visitor gets the plain page, not the framework's error page; the token is not logged
-    logger.error('Preview page: the lookup failed', error instanceof Error ? error : new Error(String(error)));
+    // The visitor gets the plain page, not the framework's error page. Only the error's code is
+    // logged: a failed query's message and cause carry its parameters, and here that is the token
+    logger.error('Preview page: the lookup failed', { code: toAppError(error).code });
     return <Notice>{UNAVAILABLE_TEXT}</Notice>;
   }
   // Only an expired link is told apart: for every other case the page does not say why

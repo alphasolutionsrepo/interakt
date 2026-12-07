@@ -4,7 +4,7 @@
  * reason reads the same. The real page, service and a real database (PGlite).
  */
 
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -25,7 +25,8 @@ const dbDown = vi.hoisted(() => ({ value: false }));
 vi.mock('@/db/index', () => ({ get db() { if (dbDown.value) throw new Error('database unreachable'); return testDb.db; }, get analyticsDB() { return undefined; } }));
 const requestHeaders = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 vi.mock('next/headers', () => ({ headers: async () => new Headers(requestHeaders.value) }));
-vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger([]));
+const logs = vi.hoisted(() => [] as import('@/shared/test/log-recorder').LogLine[]);
+vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
 
 const U = '00000000-0000-4000-8000-0000000000aa';
 let n = 0;
@@ -137,5 +138,23 @@ describe('when the lookup fails', () => {
     const { token } = await turnPreviewOn('search', experience.id, U);
     dbDown.value = true;
     expect(await text(token)).toContain(UNAVAILABLE_TEXT);
+  });
+
+  it('logs that it failed without the token, which a failed query carries in its message', async () => {
+    const experience = await makeSearch();
+    const { token } = await turnPreviewOn('search', experience.id, U);
+    logs.length = 0;
+    // A real query failure: Drizzle's error says "Failed query: ... params: <token>"
+    await testDb.db.execute(sql`ALTER TABLE search_experiences RENAME COLUMN preview_token TO preview_token_gone`);
+    try {
+      expect(await text(token)).toContain(UNAVAILABLE_TEXT);
+    } finally {
+      await testDb.db.execute(sql`ALTER TABLE search_experiences RENAME COLUMN preview_token_gone TO preview_token`);
+    }
+    const failed = logs.filter((line) => line.level === 'error');
+    expect(failed).toHaveLength(1);
+    expect(failed[0].message).toBe('Preview page: the lookup failed');
+    expect(failed[0].context).toEqual({ code: 'INTERNAL_ERROR' });
+    expect(JSON.stringify(logs)).not.toContain(token);
   });
 });
