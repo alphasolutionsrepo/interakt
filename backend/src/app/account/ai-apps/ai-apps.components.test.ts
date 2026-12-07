@@ -283,6 +283,14 @@ describe('Connect an AI app', () => {
     expect(html).toContain('href="/docs/guides/connect-claude-or-chatgpt"');
   });
 
+  it('says nothing about the switch until access has loaded, so it never flashes "turned off"', async () => {
+    const { uiAccessLoading } = await import('@/shared/test/ui-access-stub');
+    uiAccessLoading();
+    const html = renderCard();
+    expect(html).toContain('https://i.example/api/v1/admin/mcp');
+    expect(html).not.toContain('turned off');
+  });
+
   it('the guide it links to exists', async () => {
     const { readHelpDoc } = await import('@/shared/help/help.server');
     const doc = await readHelpDoc(ADMIN_CONNECT_GUIDE_HREF.replace(/^\/docs\//, ''));
