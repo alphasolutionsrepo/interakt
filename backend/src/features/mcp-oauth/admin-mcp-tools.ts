@@ -60,6 +60,9 @@ function answerFor(error: unknown, kind: 'change' | 'read'): Answer {
 /** Whether the error was told as it is, so it is expected: not logged as a failure of ours */
 const expected = (error: unknown) => error instanceof AccessDeniedError || error instanceof ToolRefusal || (error instanceof AppError && error.status < 500);
 
+/** Whether the tool has a `preview` input (tool-types.ts previewInput), read from its own schema */
+const takesPreview = (tool: SetupTool): boolean => 'preview' in ((tool.inputSchema as unknown as { shape?: Record<string, unknown> } | undefined)?.shape ?? {});
+
 export function registerSetupTool(server: McpServer, connection: McpConnection, tool: SetupTool): void {
   const who = { userId: connection.access.userId, clientId: connection.clientId, grantId: connection.grantId, tool: tool.name };
   const note = async (outcome: 'done' | 'refused' | 'failed', summary: string, target?: Parameters<typeof recordChange>[0]['target']) =>
@@ -73,8 +76,11 @@ export function registerSetupTool(server: McpServer, connection: McpConnection, 
       annotations: { readOnlyHint: false, destructiveHint: tool.destructive ?? false, openWorldHint: false },
     },
     (async (args: Record<string, unknown> = {}) => {
+      // A preview makes nothing: it runs on a connection without write access too, and nothing about it is written to the change record.
+      // Only for a tool that itself takes `preview`: on any other tool the word means nothing and the call is a change like any other.
+      const preview = args.preview === true && takesPreview(tool);
       try {
-        if (!(await isPaired(connection.grantId))) {
+        if (!preview && !(await isPaired(connection.grantId))) {
           const message = await notAllowedYet(connection);
           await note('refused', `Refused: write access not granted (${tool.title.toLowerCase()})`);
           return text(message, true);
@@ -83,9 +89,11 @@ export function registerSetupTool(server: McpServer, connection: McpConnection, 
         if (result.record !== false) await note(result.outcome ?? 'done', result.summary, result.target);
         return { content: [{ type: 'text' as const, text: JSON.stringify(result.data) }], structuredContent: result.data, ...(result.outcome === 'failed' && { isError: true as const }) };
       } catch (error) {
-        const answer = answerFor(error, 'change');
-        if (expected(error)) logger.info('Admin MCP: a change was not made', { ...who, outcome: answer.outcome });
-        else logger.error('Admin MCP: a change failed', error instanceof Error ? error : new Error(String(error)), who);
+        // A preview changes nothing, so it is answered and logged as a look, not as a change
+        const answer = answerFor(error, preview ? 'read' : 'change');
+        if (expected(error)) logger.info(preview ? 'Admin MCP: a preview was not shown' : 'Admin MCP: a change was not made', { ...who, outcome: answer.outcome });
+        else logger.error(preview ? 'Admin MCP: a preview failed' : 'Admin MCP: a change failed', error instanceof Error ? error : new Error(String(error)), who);
+        if (preview) return text(answer.message, true);
         await note(answer.outcome, answer.outcome === 'refused'
           ? (error instanceof AccessDeniedError ? `Refused: your role can't ${tool.title.toLowerCase()}` : `Refused: ${tool.title.toLowerCase()}`)
           : `Failed: ${tool.title.toLowerCase()}`);

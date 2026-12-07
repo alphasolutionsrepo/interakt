@@ -8,7 +8,8 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { handleAdminMcp } from './admin-mcp';
+import { ADMIN_MCP_INSTRUCTIONS, handleAdminMcp } from './admin-mcp';
+import { READ_TOOLS, SETUP_TOOLS } from './setup-tools';
 import { RECIPES, renderRecipe } from './demo-recipes';
 import { MCP_RATE_LIMIT } from './oauth-config';
 
@@ -96,6 +97,29 @@ describe('the demo recipes as prompts', () => {
     expect(got.messages[0].content.text).toContain(renderRecipe(RECIPES[0]!));
     expect(got.messages[0].content.text).toContain('ask me where a step says ask');
     expect(requestLogs()).toEqual([{ userId: 'u1', clientId: 'app-1', method: 'prompts/get', tool: undefined, prompt: `recipe_${RECIPES[0]!.id}` }]);
+  });
+});
+
+describe('what every AI app is told when it connects', () => {
+  it('answers initialize with instructions to plan with the person first, naming only tools that exist', async () => {
+    const res = await call(rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } }));
+    const text = await res.text();
+    const json = text.trimStart().startsWith('{') ? text : text.split('\n').find((l) => l.startsWith('data:'))!.slice(5);
+    const { instructions } = JSON.parse(json).result as { instructions: string };
+
+    expect(instructions).toBe(ADMIN_MCP_INSTRUCTIONS);
+    expect(instructions).toContain('show the person a short plan and wait for their yes');
+    expect(instructions).toContain('preview: true');
+    // Every tool it names is a tool the server has, and each tool that makes something is named
+    const names = [...SETUP_TOOLS, ...READ_TOOLS].map((t) => t.name);
+    const named = instructions.match(/\b[a-z]+(?:_[a-z]+)+\b/g) ?? [];
+    expect(named.filter((n) => !names.includes(n))).toEqual([]);
+    // ...and loading data into an index asks first too
+    for (const maker of ['create_index', 'connect_external_index', 'load_documents', 'create_search_experience', 'create_chat_experience']) expect(named).toContain(maker);
+    // The tools it says take a preview do take one
+    for (const name of ['create_index', 'create_search_experience', 'create_chat_experience']) {
+      expect(Object.keys((SETUP_TOOLS.find((t) => t.name === name)!.inputSchema as unknown as { shape: Record<string, unknown> }).shape)).toContain('preview');
+    }
   });
 });
 

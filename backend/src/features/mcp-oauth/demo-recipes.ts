@@ -106,9 +106,13 @@ export const RECIPES: Recipe[] = [
   },
 ];
 
+/** The tools that take `preview`: a recipe step that makes something with one shows the plan first */
+export const TOOLS_WITH_PREVIEW: readonly string[] = ['create_index', 'create_search_experience', 'create_chat_experience'];
+const PLAN_FIRST = ' First call it with preview: true, show the person what it would make and what they can change, and wait for their yes.';
+
 /** The plan as the AI app reads it: the same words for the tool's answer and the prompt */
 export function renderRecipe(recipe: Recipe): string {
-  const steps = recipe.steps.map((s, i) => `${i + 1}. \`${s.tool}\`: ${s.do}${s.ask ? ` Ask the person: ${s.ask}` : ''}`);
+  const steps = recipe.steps.map((s, i) => `${i + 1}. \`${s.tool}\`: ${s.do}${TOOLS_WITH_PREVIEW.includes(s.tool) ? PLAN_FIRST : ''}${s.ask ? ` Ask the person: ${s.ask}` : ''}`);
   return `# ${recipe.title}\n\n${recipe.summary}\n\n${steps.join('\n')}`;
 }
 
@@ -156,7 +160,7 @@ export const demoRecipesTool = readTool({
     if (available.length === 0 && unavailable.every((u) => u.byRole)) throw new AccessDeniedError('Your role cannot follow any demo recipe');
     return {
       data: {
-        recipes: available.map((r) => ({ id: r.id, title: r.title, summary: r.summary, steps: r.steps.map((s, i) => ({ n: i + 1, tool: s.tool, do: s.do, ...(s.ask && { ask: s.ask }) })) })),
+        recipes: available.map((r) => ({ id: r.id, title: r.title, summary: r.summary, steps: r.steps.map((s, i) => ({ n: i + 1, tool: s.tool, do: s.do, ...(TOOLS_WITH_PREVIEW.includes(s.tool) && { first: PLAN_FIRST.trim() }), ...(s.ask && { ask: s.ask }) })) })),
         unavailable: unavailable.map(({ title, why }) => ({ title, why })),
       },
     };
