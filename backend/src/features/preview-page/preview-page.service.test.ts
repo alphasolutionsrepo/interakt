@@ -10,8 +10,9 @@ import { currentPreview, lookupPreview, PreviewRefusal, turnPreviewOff, turnPrev
 
 import { aiExperiences } from '@/db/schema/ai-experience.schema';
 import { searchExperiences } from '@/db/schema/search-experience.schema';
+import { regenerateAccessToken as rotateChatToken } from '@/features/ai-experience/ai-experience.service';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
-import { getSearchExperienceById } from '@/features/search-experience/search-experience.service';
+import { getSearchExperienceById, regenerateAccessToken as rotateSearchToken } from '@/features/search-experience/search-experience.service';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import type { LogLine } from '@/shared/test/log-recorder';
 
@@ -204,5 +205,19 @@ describe('looking a link up', () => {
     expect(await getSearchExperienceById(id)).toMatchObject({ previewToken: token });
     await turnPreviewOff('search', id, USER);
     expect(await getSearchExperienceById(id)).toMatchObject({ previewToken: null });
+  });
+
+  it.each(['search', 'chat'] as const)('ends an issued %s link when the access token is rotated', async (kind) => {
+    const id = await make(kind);
+    const { token } = await turnPreviewOn(kind, id, USER);
+    expect(await lookupPreview(token)).toMatchObject({ available: true });
+    const before = (await rowOf(kind, id)).accessToken;
+    if (kind === 'search') await rotateSearchToken(id, USER);
+    else await rotateChatToken(id, USER);
+    const row = await rowOf(kind, id);
+    expect(row.accessToken).not.toBe(before);
+    expect(row).toMatchObject({ previewToken: null, previewExpiresAt: null });
+    expect(await lookupPreview(token)).toEqual({ available: false, reason: 'not-found' });
+    expect(await currentPreview(kind, id)).toBeNull();
   });
 });

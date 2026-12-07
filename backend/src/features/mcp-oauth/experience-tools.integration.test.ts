@@ -610,6 +610,9 @@ describe('share_experience: the preview page link', () => {
     expect(out.data.aiApp).toBeDefined();
     expect(out.data.previewPage).toEqual({ on: false, problem: 'The AI-app link was turned on, but the preview page could not be changed. Call again with previewLink to try again.' });
     expect((await getSearchExperienceById(experienceId)).mcpAccess).toBe('open');
+    // The change record does not claim a preview change that was not made
+    expect(out.summary).toMatch(/; AI-app link on; preview page not changed$/);
+    expect(out.summary).not.toMatch(/preview page (on|off)/);
     expect(logs.some((l) => l.message === 'Sharing a search experience: the preview page could not be changed')).toBe(true);
   });
 

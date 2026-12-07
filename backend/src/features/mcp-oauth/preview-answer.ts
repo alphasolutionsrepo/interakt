@@ -47,6 +47,7 @@ export async function applyPreview(kind: PreviewKind, experience: Experience, pr
 }
 
 /** What the change record says (names and on/off only) */
-export function previewSummary(previewLink: boolean | undefined): string {
-  return previewLink === undefined ? '' : `; preview page ${previewLink ? 'on' : 'off'}`;
+export function previewSummary(previewLink: boolean | undefined, changed = true): string {
+  if (previewLink === undefined) return '';
+  return changed ? `; preview page ${previewLink ? 'on' : 'off'}` : '; preview page not changed';
 }

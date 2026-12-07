@@ -14,6 +14,7 @@ import type {
   AIExperienceWithTools,
 } from './ai-experience.types';
 
+import { turnPreviewOff } from '@/features/preview-page/preview-page.service';
 import { getGlobalTopicGateCache } from '@/features/guardrails/topic-gate.cache';
 import { setupTopicGateEmbeddings } from '@/features/guardrails/topic-gate.service';
 import { setExperienceTelemetryOverride } from '@/features/telemetry';
@@ -265,6 +266,9 @@ export async function deleteAIExperience(id: string, userId: string) {
 export async function regenerateAccessToken(id: string, userId: string) {
   const existing = await repository.getAIExperienceById(id);
   if (!existing) return null;
+
+  // A preview link hands out the access token, so a new token ends it (the preview page's own off switch)
+  await turnPreviewOff('chat', id, userId);
 
   const updated = await repository.updateAIExperience(id, {
     accessToken: crypto.randomUUID(),

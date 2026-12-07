@@ -368,8 +368,10 @@ const shareExperienceTool = setupTool({
       await updateSearchExperience(experienceId, { mcpAccess: aiAppLink ? 'open' : 'off' }, access.userId);
     }
     // The AI-app change is already made: a failed preview change is told in the answer rather than thrown, so the app knows what changed
+    let previewChanged = true;
     const previewPage = await applyPreview('search', experience, previewLink, base, access.userId).catch((error: unknown) => {
       if (aiAppLink === undefined) throw error;
+      previewChanged = false;
       logger.error('Sharing a search experience: the preview page could not be changed', error instanceof Error ? error : new Error(String(error)), { experienceId });
       return { on: false as const, problem: `The AI-app link was ${aiAppLink ? 'turned on' : 'turned off'}, but the preview page could not be changed. Call again with previewLink to try again.` };
     });
@@ -382,7 +384,7 @@ const shareExperienceTool = setupTool({
         ...(aiApp && { aiApp }),
         ...(previewPage && { previewPage }),
       },
-      summary: `Shared search experience "${experience.name}"${aiAppLink === undefined ? '' : `; AI-app link ${aiAppLink ? 'on' : 'off'}`}${previewSummary(previewLink)}`,
+      summary: `Shared search experience "${experience.name}"${aiAppLink === undefined ? '' : `; AI-app link ${aiAppLink ? 'on' : 'off'}`}${previewSummary(previewLink, previewChanged)}`,
       target: { type: 'search-experience', id: experienceId, name: experience.name },
     };
   },
