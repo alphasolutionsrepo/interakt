@@ -1267,6 +1267,20 @@ describe('the daily cap on AI summaries', () => {
     expect(await settle(await byToken())).toBe(200);
   });
 
+  it('does not count a summary the per-minute limit or a bad request refused on the per-experience address either', async () => {
+    const experience = capped(2);
+    experience.rateLimitConfig.summaryPerMinute = 1;
+    expect(await settle(await bySlug())).toBe(200);
+    expect(await settle(await bySlug())).toBe(429); // per minute
+    rateLimiter.clear();
+    expect(await settle(await summaryBySlug(req('/api/v1/search/catalog/summarize', 'POST', { 'X-Access-Token': 'search-token', Origin: SHOP }, { query: 'jeans', results: 'x' }), slugParams('catalog')))).toBe(400);
+    rateLimiter.clear();
+    expect(await settle(await bySlug())).toBe(200);
+    rateLimiter.clear();
+    expect(await settle(await bySlug())).toBe(429); // now the daily cap
+    expect(mocks.createSummaryStream).toHaveBeenCalledTimes(2);
+  });
+
   it('allows 5,000 a day when the experience sets no number', async () => {
     const { summariesPerDay } = await import('@/features/search-experience/summary-daily-cap');
     expect(summariesPerDay(capped())).toBe(5000);
