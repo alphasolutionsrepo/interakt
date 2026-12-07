@@ -6,10 +6,15 @@ import { inject } from 'vitest';
 
 import { snapshotKey, type SnapshotKind } from './pglite-snapshots';
 
-export function providedSnapshot(kind: SnapshotKind): string | undefined {
+/** Reads a kind's dump path through the given inject function; undefined when it throws or has no value. */
+export function readProvided(kind: SnapshotKind, injectFn: (key: ReturnType<typeof snapshotKey>) => string | undefined): string | undefined {
   try {
-    return inject(snapshotKey(kind));
+    return injectFn(snapshotKey(kind));
   } catch {
     return undefined;
   }
+}
+
+export function providedSnapshot(kind: SnapshotKind): string | undefined {
+  return readProvided(kind, inject);
 }
