@@ -287,7 +287,10 @@ describe('Connect an AI app', () => {
     uiAccess.asAdmin();
     uiAccess.areasOffBecause({ pinnedOff: ['ai-apps-admin'] });
     const html = renderCard();
+    // The note says why (the deployment) and what that means, and offers no way to turn it on
+    expect(html).toContain('AI apps: admin access: Turned off for this installation by its deployment settings.');
     expect(html).toContain('While it is off, the address answers &quot;not found&quot;.');
+    expect(html).not.toContain('href="/settings/features"');
     expect(html).not.toMatch(/until it is (on|turned on)/);
   });
 
