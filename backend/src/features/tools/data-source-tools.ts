@@ -11,7 +11,7 @@ import 'server-only';
 
 
 import { generateToolName, type DataSourceType } from './tools.registry';
-import { createToolsForDataSource, getToolsByDataSourceId, missingOperations, updateTool } from './tools.service';
+import { createToolsForDataSource, getToolsByDataSourceId, missingOperations, splitReadyToAssign, updateTool } from './tools.service';
 import type { Tool } from './tools.types';
 
 import type { ToolDisplayConfig } from '@/db/schema/tools.schema';
@@ -44,13 +44,18 @@ export async function ensureToolsForDataSource(dataSourceId: string, userId: str
 
 /**
  * What ensureToolsForDataSource would do, without doing it: the names of the tools it would make
- * and of the active tools already there. A data source not made yet (no id) has no tools.
+ * (one for each operation no active tool covers, so a switched-off tool is made again), and of the
+ * active tools already there, those an experience can use now (`uses`) and the reason for each
+ * that isn't set up yet (`notReady`, the same check as when it is added). A data source not made
+ * yet (no id) has no tools.
  */
-export async function plannedToolsFor(dataSource: { id?: string; name: string; type: DataSourceType }): Promise<{ adds: string[]; keeps: string[] }> {
+export async function plannedToolsFor(dataSource: { id?: string; name: string; type: DataSourceType }): Promise<{ adds: string[]; uses: string[]; notReady: string[] }> {
   const existing = dataSource.id ? await getToolsByDataSourceId(dataSource.id) : [];
+  const { ready, notReady } = await splitReadyToAssign(existing);
   return {
     adds: missingOperations(dataSource.type, existing).map((capability) => generateToolName(dataSource.name, capability.operation)),
-    keeps: existing.filter((t) => t.isActive).map((t) => t.name),
+    uses: ready.map((t) => t.name),
+    notReady,
   };
 }
 

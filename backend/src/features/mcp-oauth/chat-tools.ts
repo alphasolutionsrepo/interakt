@@ -138,19 +138,32 @@ async function checkBeforeCreating(access: UserAccess, input: CreateInput, slug:
   return { sources, reused, toMake, model };
 }
 
+/** A message without its closing full stop, so a sentence added after it does not double it */
+const plain = (message: string) => message.replace(/[.\s]+$/, '');
+
+/** The refusal when no tool the assistant would answer with can be set up: the same for the preview and the real call */
+const nothingToAnswerWith = (notReady: string[]) =>
+  new ToolRefusal(`None of the tools could be set up, so there is nothing for the assistant to answer with${notReady.length ? `: ${plain(notReady.join('; '))}` : ''}.`);
+
 /**
  * The tools of each data source the chat answers from, as create_chat_experience makes them: the
- * ones it adds (a new data source gets all of them) and the ones already there, used as they are.
+ * ones it adds (a new data source gets all of them) and the ones already there that it uses, and
+ * those left out because they aren't set up. Refused as the real call would be when no data source
+ * has a tool to add or one ready to use.
  */
 async function previewTools(reused: Map<string, { id: string; name: string; type: DataSourceType }>, toMake: Array<{ name: string }>, externals: Array<{ id: string; name: string }>) {
-  const plans = [
-    ...[...reused.values()].map((s) => ({ dataSource: s.name, plan: plannedToolsFor(s) })),
-    ...toMake.map((s) => ({ dataSource: s.name, plan: plannedToolsFor({ name: s.name, type: 'search_index' }) })),
-    ...externals.map((s) => ({ dataSource: s.name, plan: plannedToolsFor({ id: s.id, name: s.name, type: 'search_index_external' }) })),
+  const sources = [
+    ...[...reused.values()].map((s) => ({ dataSource: s.name, of: s })),
+    ...toMake.map((s) => ({ dataSource: s.name, of: { name: s.name, type: 'search_index' as const } })),
+    ...externals.map((s) => ({ dataSource: s.name, of: { id: s.id, name: s.name, type: 'search_index_external' as const } })),
   ];
-  return Promise.all(plans.map(async ({ dataSource, plan }) => {
-    const { adds, keeps } = await plan;
-    return { dataSource, ...(adds.length > 0 && { adds }), ...(keeps.length > 0 && { uses: keeps }) };
+  const plans = await Promise.all(sources.map(async ({ dataSource, of }) => ({ dataSource, ...(await plannedToolsFor(of)) })));
+  if (plans.every((p) => p.adds.length === 0 && p.uses.length === 0)) throw nothingToAnswerWith(plans.flatMap((p) => p.notReady));
+  return plans.map(({ dataSource, adds, uses, notReady }) => ({
+    dataSource,
+    ...(adds.length > 0 && { adds }),
+    ...(uses.length > 0 && { uses }),
+    ...(notReady.length > 0 && { leftOut: notReady }),
   }));
 }
 
@@ -222,9 +235,6 @@ async function untagQuietly(kind: DemoKind, id: string): Promise<void> {
   }
 }
 
-/** A message without its closing full stop, so a sentence added after it does not double it */
-const plain = (message: string) => message.replace(/[.\s]+$/, '');
-
 const createChatExperienceTool = setupTool({
   name: 'create_chat_experience',
   title: 'Create chat experience',
@@ -247,6 +257,7 @@ const createChatExperienceTool = setupTool({
           answersFrom: [...sources.indexes.map((s) => ({ kind: 'index', name: s.name })), ...sources.externals.map((s) => ({ kind: 'external index', name: s.name }))],
           ...(toMake.length > 0 && { dataSourcesMade: toMake.map((t) => t.name) }),
           tools: await previewTools(reused, toMake, sources.externals),
+          toolsNote: 'A tool made now that cannot be set up yet (for example Find Record when no name or code fields are found) is left out of the assistant, and the answer says why.',
           model: input.model ?? 'the system default chat model',
           persona: { ...(input.persona.assistantName && { name: input.persona.assistantName }), tone: input.persona.tone, instructions: input.persona.instructions ? 'yours' : 'written from the name, the description and the tools', ...(input.persona.focus?.length && { focus: input.persona.focus }) },
           topics: input.topics?.length ? input.topics : 'any question (no topic limit)',
@@ -297,7 +308,7 @@ const createChatExperienceTool = setupTool({
 
       const { ready, notReady } = await splitReadyToAssign(usable);
       if (ready.length === 0) {
-        throw new ToolRefusal(`None of the tools could be set up, so there is nothing for the assistant to answer with${notReady.length ? `: ${plain(notReady.join('; '))}` : ''}.`);
+        throw nothingToAnswerWith(notReady);
       }
 
       const guardrail = { enabled: false, rules: [] as unknown[], onBlock: { message: DEFAULT_BLOCK_MESSAGE } };
