@@ -11,6 +11,8 @@
  * No Node-only imports, so it stays usable from any code, the logger included.
  */
 
+import { withoutQueryValues } from './query-error';
+
 export interface ErrorDetail {
     message: string;
     name?: string;
@@ -102,7 +104,7 @@ function redact(value: unknown, cut: boolean, depth: number, seen: WeakSet<objec
 function textOf(err: Error, key: 'name' | 'message' | 'stack'): string | undefined {
     const value = read(err, key);
     if (value === undefined || value === null) return undefined;
-    if (typeof value === 'string') return scrubCredentials(value);
+    if (typeof value === 'string') return scrubCredentials(key === 'name' ? value : withoutQueryValues(err, value));
     try {
         return JSON.stringify(redactSecrets(value)) ?? UNREADABLE;
     } catch {
