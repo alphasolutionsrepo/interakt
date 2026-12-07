@@ -13,6 +13,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { registerReadTool, registerSetupTool, type McpConnection } from './admin-mcp-tools';
 import { demoInfo } from './demo-tag';
 import { publicBaseUrl } from './oauth-config';
+import { PREVIEW_LINK_DESCRIPTION } from './preview-answer';
 import { READ_TOOLS, SETUP_TOOLS } from './setup-tools';
 import type { ToolContext } from './tool-types';
 
@@ -624,6 +625,10 @@ describe('share_experience: the preview page link', () => {
 
   const previewOf = async (experienceId: string) => (await testDb.db.select({ token: searchExperiences.previewToken, expiresAt: searchExperiences.previewExpiresAt }).from(searchExperiences).where(eq(searchExperiences.id, experienceId)))[0];
   const DAY = 24 * 60 * 60 * 1000;
+
+  it('tells the AI app that turning the page off does not stop people who already opened it, and to say so', () => {
+    expect(PREVIEW_LINK_DESCRIPTION).toContain('someone who already opened the page keeps using the experience until its access token is regenerated: say so when you turn it off');
+  });
 
   it('turns the page on with previewLink true: the address on this Interakt, the end date 30 days out, and the setting saved', async () => {
     const experienceId = await makeExperience();

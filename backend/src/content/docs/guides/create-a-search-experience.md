@@ -109,7 +109,7 @@ See [Embed widgets](../concepts/embed-widgets) for the full set of configuration
 
 ### Or share a preview page
 
-To show the search working without pasting anything anywhere, open the **Preview page** card on the experience's page and choose **Turn on preview page**. Interakt makes a link to a page of its own that shows the search. Anyone with the link can use it for 30 days, without signing in; the card shows the date the link works until. **Turn off** ends the link at once, and **Make a new link** replaces it with a new one. You need permission to edit search experiences.
+To show the search working without pasting anything anywhere, open the **Preview page** card on the experience's page and choose **Turn on preview page**. Interakt makes a link to a page of its own that shows the search. Anyone with the link can use it for 30 days, without signing in; the card shows the date the link works until. **Turn off** ends the link at once, and **Make a new link** replaces it with a new one. Someone who already opened the page can keep using the experience until you choose **Regenerate Token** at the top of the experience's page; do that too when it must stop for everyone. You need permission to edit search experiences.
 
 ## 8. Calling the API from a custom frontend
 

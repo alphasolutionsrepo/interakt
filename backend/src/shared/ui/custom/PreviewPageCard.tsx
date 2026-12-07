@@ -7,7 +7,7 @@ import { useBrowserOrigin } from '@/shared/hooks';
 
 import { ConfirmationDialog } from '@/components/ui/confirmation-dialog';
 import { Badge } from '@/components/ui/badge';
-import { BUILT_IN_MESSAGE, formatPreviewEnd, isPreviewExpired, PREVIEW_LINK_DAYS, previewPath } from '@/features/preview-page/preview-link';
+import { BUILT_IN_MESSAGE, formatPreviewEnd, isPreviewExpired, PREVIEW_LINK_DAYS, previewPath, STILL_OPEN_NOTE } from '@/features/preview-page/preview-link';
 import { ActionButton } from '@/shared/access/ActionControls';
 import { AreaOffNote } from '@/shared/access/AreaOffNote';
 import { useAccess } from '@/shared/access/useAccess';
@@ -62,7 +62,7 @@ export function PreviewPageCard({ kind, experience, turnOn, turnOff, isChanging 
           {!isOn && (
             <p className="text-sm text-muted-foreground">
               Off. Turning it on makes a link to a page that shows this experience. Anyone with the link can {things} it for {PREVIEW_LINK_DAYS} days,
-              without signing in. The link stops working as soon as you turn it off.
+              without signing in. Turning it off ends the link at once. {STILL_OPEN_NOTE}
             </p>
           )}
           {working && (
@@ -75,6 +75,7 @@ export function PreviewPageCard({ kind, experience, turnOn, turnOff, isChanging 
               )}
               <p className="text-xs text-muted-foreground">
                 Link works until {formatPreviewEnd(expiresAt!)}. Anyone with the link can {things} this experience until then.
+                {' '}{STILL_OPEN_NOTE}
                 {!url && ' The link itself is shown to people who can edit this experience.'}
               </p>
             </div>
@@ -119,7 +120,7 @@ export function PreviewPageCard({ kind, experience, turnOn, turnOff, isChanging 
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
         title={`${isOn ? 'Make a new link' : 'Turn on the preview page'} for ${experience.name}?`}
-        description={`${isOn ? `This makes a new link that works for ${PREVIEW_LINK_DAYS} days. The link you have now stops working.` : `This makes a link that works for ${PREVIEW_LINK_DAYS} days. Anyone who has it can ${things} this experience without signing in, so share it only with people you trust.`} You can turn it off at any time; the link stops working at once.`}
+        description={`${isOn ? `This makes a new link that works for ${PREVIEW_LINK_DAYS} days. The link you have now stops working.` : `This makes a link that works for ${PREVIEW_LINK_DAYS} days. Anyone who has it can ${things} this experience without signing in, so share it only with people you trust.`} You can turn it off at any time; the link stops working at once. ${STILL_OPEN_NOTE}`}
         actionLabel={isOn ? 'Make a new link' : 'Turn on'}
         onConfirm={() => void turnOn()}
       />

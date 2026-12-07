@@ -56,3 +56,9 @@ export const UNAVAILABLE_TEXT = "This preview isn't available.";
 
 /** Said to the person changing an experience (the admin card, the AI-app tools) about a built-in one */
 export const BUILT_IN_MESSAGE = 'This is a built-in experience, which has no preview page.';
+
+/**
+ * What turning the preview off does not do: the page gave its visitors the experience's access
+ * token, which keeps working until it is regenerated. Said wherever turning it off is offered.
+ */
+export const STILL_OPEN_NOTE = 'Someone who already opened the page can keep using the experience until you choose Regenerate Token at the top of this page.';

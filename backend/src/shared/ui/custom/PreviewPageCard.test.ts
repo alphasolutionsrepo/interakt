@@ -11,6 +11,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { PreviewPageCard } from './PreviewPageCard';
 
+import { STILL_OPEN_NOTE } from '@/features/preview-page/preview-link';
+
 import { controlState, textOf } from '@/shared/test/rendered-controls';
 import { uiAccess } from '@/shared/test/ui-access-stub';
 
@@ -21,6 +23,9 @@ vi.mock('@/shared/ui/custom/CollapsibleCard', async () => {
   const { createElement: h } = await import('react');
   return { CollapsibleCard: ({ children, headerExtras }: { children?: unknown; headerExtras?: unknown }) => h('div', null, headerExtras as never, children as never) };
 });
+
+const dialog = vi.hoisted(() => ({ description: '' }));
+vi.mock('@/components/ui/confirmation-dialog', () => ({ ConfirmationDialog: (props: { description: string }) => ((dialog.description = props.description), null) }));
 
 const TOKEN = 'T'.repeat(43);
 const future = () => new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
@@ -36,13 +41,24 @@ const render = (experience: Partial<Experience> = {}, kind: 'search' | 'chat' = 
 const on = (extra: Partial<Experience> = {}) => ({ previewToken: TOKEN, previewExpiresAt: '2027-01-06T10:00:00.000Z', ...extra });
 
 describe('the Preview page card', () => {
+  it('says, wherever it offers to turn the page off, that people who opened it keep the experience until the token is regenerated', () => {
+    uiAccess.asAdmin();
+    expect(STILL_OPEN_NOTE).toContain('Regenerate Token');
+    // Off: before it is turned on, and in the confirmation
+    expect(textOf(render())).toContain(`Turning it off ends the link at once. ${STILL_OPEN_NOTE}`);
+    expect(dialog.description).toContain(`the link stops working at once. ${STILL_OPEN_NOTE}`);
+    // On: next to Turn off, and in the confirmation for a new link
+    expect(textOf(render(on({ previewExpiresAt: future() })))).toContain(STILL_OPEN_NOTE);
+    expect(dialog.description).toContain(STILL_OPEN_NOTE);
+  });
+
   it('says Off and what turning it on does, with no link', () => {
     uiAccess.hold('search-experiences:view', 'search-experiences:edit');
     const html = render();
     const text = textOf(html);
     expect(text).toContain('Off');
     expect(text).toContain('Anyone with the link can search it for 30 days, without signing in.');
-    expect(text).toContain('The link stops working as soon as you turn it off.');
+    expect(text).toContain('Turning it off ends the link at once.');
     expect(html).not.toContain('/preview/');
     expect(controlState(html, { text: 'Turn on preview page' })).toBe('open');
   });

@@ -14,7 +14,7 @@ import { BUILT_IN_MESSAGE, formatPreviewEnd, isPreviewExpired, previewPath } fro
 import { currentPreview, turnPreviewOff, turnPreviewOn, type PreviewKind } from '@/features/preview-page/preview-page.service';
 
 export const PREVIEW_LINK_DESCRIPTION =
-  'true: make a link to a page of Interakt that shows this experience working, which anyone with the link can use for 30 days (a new link each time; earlier links stop working). false: turn the page off, and the link stops working at once. Left out: unchanged, and the answer includes the link now in force';
+  'true: make a link to a page of Interakt that shows this experience working, which anyone with the link can use for 30 days (a new link each time; earlier links stop working). false: turn the page off, and the link stops working at once (someone who already opened the page keeps using the experience until its access token is regenerated: say so when you turn it off). Left out: unchanged, and the answer includes the link now in force';
 
 type Experience = { id: string; isActive: boolean; isBuiltIn: boolean };
 

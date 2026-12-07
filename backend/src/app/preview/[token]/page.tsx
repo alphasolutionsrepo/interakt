@@ -6,7 +6,7 @@
  * off, expiry, deactivating the experience or turning its area off all end it.
  *
  * Like pasted embed code, the page holds the experience's access token, and nothing else
- * private. The token in the address is never logged. Framing, caching and indexing are refused
+ * private. Interakt's own logs never record the token in the address (request traces and a proxy in front still see request paths, as for any shared link). Framing, caching and indexing are refused
  * by the headers in next.config.ts and by the robots tag below.
  */
 
