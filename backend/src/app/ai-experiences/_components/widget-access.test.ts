@@ -47,7 +47,16 @@ describe('the chat widget card', () => {
 
 // The detail page around the card: only whether the token and widget card show is under test
 let experience: Record<string, unknown> = {};
-vi.mock('../_lib/hooks/useAIExperiences', () => ({ useAIExperience: () => ({ experience, isLoading: false, isError: false }) }));
+const turnPreviewOn = () => {};
+const turnPreviewOff = () => {};
+vi.mock('../_lib/hooks/useAIExperiences', () => ({
+  useAIExperience: () => ({ experience, isLoading: false, isError: false, turnPreviewOn, turnPreviewOff, isChangingPreview: false }),
+}));
+// Stands in for the card (tested alone) and records what the page gives it
+const cardProps: Record<string, unknown>[] = [];
+vi.mock('@/shared/ui/custom/PreviewPageCard', () => ({
+  PreviewPageCard: (props: Record<string, unknown>) => { cardProps.push(props); return 'Preview page'; },
+}));
 vi.mock('./ChatTestPanel', () => ({ ChatTestPanel: () => null }));
 vi.mock('./PipelineStepsCard', () => ({ PipelineStepsCard: () => null }));
 
@@ -91,5 +100,13 @@ describe('the chat experience page: the preview page', () => {
     expect(page(false)).toContain('Preview page');
     uiAccess.asAdmin();
     expect(page(true)).toContain('Preview page');
+  });
+
+  it('gives the card the chat kind, this experience and the hooks\' turn on and turn off', () => {
+    uiAccess.hold('ai-experiences:view');
+    cardProps.length = 0;
+    page(false);
+    expect(cardProps).toHaveLength(1);
+    expect(cardProps[0]).toMatchObject({ kind: 'chat', experience, turnOn: turnPreviewOn, turnOff: turnPreviewOff, isChanging: false });
   });
 });
