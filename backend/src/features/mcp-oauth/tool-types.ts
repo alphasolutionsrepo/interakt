@@ -89,3 +89,6 @@ export function setupTool<S extends z.ZodObject>(spec: Omit<SetupTool, 'run' | '
 export function readTool<S extends z.ZodObject>(spec: Omit<ReadTool, 'run' | 'inputSchema'> & { inputSchema: S; run: (input: z.infer<S>, ctx: ToolContext) => Promise<{ data: Record<string, unknown> }> }): ReadTool {
   return { ...spec, run: (args: Record<string, unknown>, ctx: ToolContext) => spec.run(spec.inputSchema.parse(args), ctx) };
 }
+
+/** An AI app often sends "" for an input it leaves out: read as left out, not as a value */
+export const blankAsLeftOut = <T extends z.ZodTypeAny>(schema: T) => z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), schema);

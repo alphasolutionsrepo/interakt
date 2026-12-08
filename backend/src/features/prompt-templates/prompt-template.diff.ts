@@ -1,0 +1,49 @@
+// src/features/prompt-templates/prompt-template.diff.ts
+
+/**
+ * A short account of how one prompt text differs from another: how many lines were added and
+ * removed, and a few of each. Lines are compared as a set of lines with counts (a line moved
+ * to another place is not a change; one repeated more or fewer times is). No server imports.
+ */
+
+export interface PromptTextDiff {
+  linesAdded: number;
+  linesRemoved: number;
+  /** Up to `sample` of the added lines, cut short, in the order they appear */
+  addedExamples: string[];
+  removedExamples: string[];
+}
+
+const SAMPLE_LINES = 5;
+const MAX_LINE = 160;
+
+const cut = (line: string) => (line.length > MAX_LINE ? `${line.slice(0, MAX_LINE)}…` : line);
+
+/** The lines of `from` that `to` does not have (as many times), in order; blank lines do not count */
+function missingFrom(from: string[], to: string[]): string[] {
+  const left = new Map<string, number>();
+  for (const line of to) left.set(line, (left.get(line) ?? 0) + 1);
+  const missing: string[] = [];
+  for (const line of from) {
+    const n = left.get(line) ?? 0;
+    if (n > 0) left.set(line, n - 1);
+    else missing.push(line);
+  }
+  return missing;
+}
+
+const linesOf = (text: string) => text.split(/\r?\n/).map((l) => l.trimEnd()).filter((l) => l.trim() !== '');
+
+/** What changes when `after` replaces `before` */
+export function diffPromptText(before: string, after: string): PromptTextDiff {
+  const was = linesOf(before);
+  const now = linesOf(after);
+  const added = missingFrom(now, was);
+  const removed = missingFrom(was, now);
+  return {
+    linesAdded: added.length,
+    linesRemoved: removed.length,
+    addedExamples: added.slice(0, SAMPLE_LINES).map(cut),
+    removedExamples: removed.slice(0, SAMPLE_LINES).map(cut),
+  };
+}
