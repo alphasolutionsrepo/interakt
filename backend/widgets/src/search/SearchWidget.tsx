@@ -448,9 +448,14 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
   const submitSearch = () => {
     const q = query.value;
     if (!q.trim()) return;
-    if (debounceRef.current != null) {
-      window.clearTimeout(debounceRef.current);
+    const waiting = debounceRef.current != null;
+    if (waiting) {
+      window.clearTimeout(debounceRef.current!);
       debounceRef.current = null;
+    }
+    // A search still waiting out its delay, one that failed (so the visitor can try again), or
+    // results shown for another query: search now
+    if (waiting || errorMsg.value || lastQueryRef.current !== q) {
       lastChangeAtRef.current = 0; // the summary follows the results at once
       void runSearch(q, null);
     } else if (!summaryOnClick) {
@@ -564,7 +569,17 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
       {!isInline && <div class="ik-backdrop" onClick={close} />}
       <div class="ik-search-panel">
         <div class="ik-search-row">
-          <button type="button" class="ik-search-btn" aria-label="Search" onClick={submitSearch}>
+          <button
+            type="button"
+            class="ik-search-btn"
+            aria-label="Search"
+            // The search box keeps the focus, so typing, the arrow keys and Enter go on working
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              submitSearch();
+              inputRef.current?.focus();
+            }}
+          >
             <SearchIcon />
           </button>
           <input

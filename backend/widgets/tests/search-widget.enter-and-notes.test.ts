@@ -16,12 +16,14 @@ const hits = [1, 2, 3].map((n) => ({ id: `d${n}`, score: 1, source: { title: `Do
 type Summary = { status?: number; pieces?: Uint8Array[]; hang?: boolean };
 
 /** Searches answer three hits with links; summaries answer as `summary` says. */
-function stubServer(summary: Summary = { pieces: [sse({ type: 'content', text: 'Fine.' })] }) {
+function stubServer(summary: Summary = { pieces: [sse({ type: 'content', text: 'Fine.' })] }, failSearches = 0) {
   const counts = { searches: [] as string[], summaries: 0 };
+  let failsLeft = failSearches;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     const body = init?.body ? JSON.parse(String(init.body)) : {};
     if (url.endsWith('/api/v1/search')) {
       counts.searches.push(body.query);
+      if (failsLeft-- > 0) return new Response('{}', { status: 500 });
       return new Response(JSON.stringify({ success: true, data: { results: hits, total: { value: 3 } } }), { status: 200 });
     }
     if (url.endsWith('/api/v1/autocomplete')) return new Response('{}', { status: 200 });
@@ -332,5 +334,34 @@ describe('search widget: empty summaries and stale selection', () => {
 
     expect(open).not.toHaveBeenCalled();
     expect(counts.searches).toEqual(['shoes', 'shoes red']);
+  });
+});
+
+describe('search widget: trying again, and the focus', () => {
+  it.each(['Enter', 'the search button'])('after a failed search, %s searches again', async (how) => {
+    const counts = stubServer(undefined, 1);
+    await mount();
+    setValue('shoes');
+    await flush(500);
+    expect(counts.searches).toEqual(['shoes']);
+    if (how === 'Enter') press('Enter');
+    else (root().querySelector('button[aria-label="Search"]') as HTMLButtonElement).click();
+    await flush(100);
+    expect(counts.searches).toEqual(['shoes', 'shoes']);
+    expect(root().querySelectorAll('.ik-result').length).toBeGreaterThan(0);
+  });
+
+  it('the search button leaves the focus in the search box', async () => {
+    stubServer();
+    await mount();
+    input().focus();
+    setValue('shoes');
+    const btn = root().querySelector('button[aria-label="Search"]') as HTMLButtonElement;
+    const down = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+    btn.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    btn.click();
+    await flush(100);
+    expect(root().activeElement).toBe(input());
   });
 });
