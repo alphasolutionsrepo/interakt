@@ -61,7 +61,7 @@ export const BUILT_IN_MESSAGE = 'This is a built-in experience, which has no pre
  * What turning the preview off does not do: the page gave its visitors the experience's access
  * token, which keeps working until it is regenerated. Said wherever turning it off is offered.
  */
-export const STILL_OPEN_NOTE = 'Someone who already opened the page can keep using the experience until its access token is replaced: while the link is on, Turn off and make a new access token on this card ends the link and replaces the token together.';
+export const STILL_OPEN_NOTE = 'Someone who already opened the page can keep using the experience until its access token is replaced. While the link is on, this card offers Turn off and make a new access token, which ends the link and replaces the token together.';
 
 /** The same, for a preview that is already off: the card's one action is gone, so the header's button replaces the token */
 export const STILL_OPEN_WHEN_OFF_NOTE = 'Someone who opened the page while it was on can keep using the experience until its access token is replaced: choose Regenerate Token at the top of this page.';
