@@ -11,8 +11,8 @@ afterEach(() => {
 });
 
 describe('the settings', () => {
-  it('default to 20 at once and a 10 second wait', () => {
-    expect(summaryMaxInFlight()).toBe(20);
+  it('default to 100 at once and a 10 second wait', () => {
+    expect(summaryMaxInFlight()).toBe(100);
     expect(summaryWaitForSlotMs()).toBe(10_000);
   });
 
@@ -26,7 +26,7 @@ describe('the settings', () => {
   it('fall back to the defaults for a value that is not a usable number', () => {
     process.env.SUMMARY_MAX_IN_FLIGHT = '0';
     process.env.SUMMARY_WAIT_FOR_SLOT_MS = 'soon';
-    expect(summaryMaxInFlight()).toBe(20);
+    expect(summaryMaxInFlight()).toBe(100);
     expect(summaryWaitForSlotMs()).toBe(10_000);
   });
 });

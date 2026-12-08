@@ -380,24 +380,25 @@ describe('the admin playground (fresh)', () => {
   });
 });
 
-describe('at most 20 summaries run at once', () => {
+describe('at most 100 summaries run at once', () => {
+  const FULL = 100;
   const start = (query: string) => {
     const stream = prepareSummary(experience(), request({ query })).stream();
     return { text: readAll(stream), query };
   };
 
-  it('makes the 21st call wait, and starts it when one finishes', async () => {
-    const runs = Array.from({ length: 21 }, (_, i) => start(`q${i}`));
+  it('makes the 101st call wait, and starts it when one finishes', async () => {
+    const runs = Array.from({ length: FULL + 1 }, (_, i) => start(`q${i}`));
     await settle();
-    expect(calls()).toHaveLength(20);
-    expect(summarySlotsInUse()).toEqual({ active: 20, waiting: 1 });
+    expect(calls()).toHaveLength(FULL);
+    expect(summarySlotsInUse()).toEqual({ active: FULL, waiting: 1 });
 
     calls()[0].say('ok');
     calls()[0].finish();
     await runs[0].text;
     await settle();
-    expect(calls()).toHaveLength(21);
-    expect(summarySlotsInUse()).toEqual({ active: 20, waiting: 0 });
+    expect(calls()).toHaveLength(FULL + 1);
+    expect(summarySlotsInUse()).toEqual({ active: FULL, waiting: 0 });
 
     for (const call of calls().slice(1)) { call.say('ok'); call.finish(); }
     await Promise.all(runs.map((r) => r.text));
@@ -405,31 +406,31 @@ describe('at most 20 summaries run at once', () => {
   });
 
   it('is joined and reused without a place', async () => {
-    const runs = Array.from({ length: 20 }, (_, i) => start(`q${i}`));
+    const runs = Array.from({ length: FULL }, (_, i) => start(`q${i}`));
     await settle();
     const joiner = prepareSummary(experience(), request({ query: 'q3' }));
     expect(joiner.needsNewCall).toBe(false);
     const joined = readAll(joiner.stream());
-    expect(summarySlotsInUse()).toEqual({ active: 20, waiting: 0 });
+    expect(summarySlotsInUse()).toEqual({ active: FULL, waiting: 0 });
     for (const call of calls()) { call.say('ok'); call.finish(); }
     await Promise.all([...runs.map((r) => r.text), joined]);
   });
 
   it('gives up after 10 seconds with a SUMMARY_BUSY error, leaving the places as they were', async () => {
     vi.useFakeTimers();
-    const runs = Array.from({ length: 20 }, (_, i) => start(`q${i}`));
+    const runs = Array.from({ length: FULL }, (_, i) => start(`q${i}`));
     await vi.advanceTimersByTimeAsync(0);
     const waiting = start('late');
     await vi.advanceTimersByTimeAsync(9_000);
-    expect(summarySlotsInUse()).toEqual({ active: 20, waiting: 1 });
+    expect(summarySlotsInUse()).toEqual({ active: FULL, waiting: 1 });
     await vi.advanceTimersByTimeAsync(1_100);
 
     const text = await waiting.text;
     const event = JSON.parse(text.split('\n\n').find((p) => p.includes('"type":"error"'))!.slice(6));
     expect(event).toEqual({ type: 'error', error: "The AI summary isn't available right now.", code: SUMMARY_BUSY_CODE });
     expect(text.includes('"type":"content"')).toBe(false);
-    expect(calls()).toHaveLength(20);
-    expect(summarySlotsInUse()).toEqual({ active: 20, waiting: 0 });
+    expect(calls()).toHaveLength(FULL);
+    expect(summarySlotsInUse()).toEqual({ active: FULL, waiting: 0 });
     // Nothing is stored for it
     expect(prepareSummary(experience(), request({ query: 'late' })).needsNewCall).toBe(true);
     for (const call of calls()) { call.say('ok'); call.finish(); }

@@ -2,14 +2,14 @@
 
 /**
  * How many AI summaries this app copy writes at once. A summary that needs a new model call takes
- * a place (SUMMARY_MAX_IN_FLIGHT, default 20) from the call's start to its end. When all places are
+ * a place (SUMMARY_MAX_IN_FLIGHT, default 100) from the call's start to its end. When all places are
  * taken it waits its turn (first come, first served) for up to SUMMARY_WAIT_FOR_SLOT_MS (default
  * 10 seconds), then gives up. Summaries that join a running one or reuse a stored answer take none.
  *
  * Kept on globalThis so every bundled copy of this module (Next.js can load one per route) shares one count.
  */
 
-const DEFAULT_MAX_IN_FLIGHT = 20;
+const DEFAULT_MAX_IN_FLIGHT = 100;
 const DEFAULT_WAIT_MS = 10_000;
 
 /** A whole number of at least `min` from an environment setting; the default when it is unset or not a number */
