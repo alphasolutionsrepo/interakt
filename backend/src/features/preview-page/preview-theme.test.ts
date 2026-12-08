@@ -17,8 +17,11 @@ describe('readableOn', () => {
 });
 
 describe('previewTheme', () => {
-  it('uses the app defaults when nothing is set (a search experience keeps no appearance settings)', () => {
-    expect(previewTheme({})).toEqual({ band: null, page: null, tint: null, panel: null, logoUrl: null, tagline: null });
+  it('uses a plain light look when nothing is set (a search experience keeps no appearance settings)', () => {
+    expect(previewTheme({})).toEqual({
+      band: { background: '#0f172a', color: '#ffffff' }, page: { background: '#ffffff', color: '#0f172a' }, tint: null,
+      panel: { backgroundColor: '#ffffff', color: '#0f172a' }, logoUrl: null, tagline: null,
+    });
     expect(previewTheme()).toEqual(previewTheme({}));
   });
 
@@ -29,10 +32,12 @@ describe('previewTheme', () => {
     expect(previewTheme({ primaryColor: '#FFD400' }).band).toEqual({ background: '#ffd400', color: '#0f172a' });
   });
 
-  it('follows the widget theme: light and dark are fixed, auto follows the app', () => {
+  it('follows the widget theme: dark only when the experience says dark; light, auto and unset are light', () => {
     expect(previewTheme({ widgetTheme: 'dark' }).page).toEqual({ background: '#0b1220', color: '#f1f5f9' });
     expect(previewTheme({ widgetTheme: 'light' }).page).toEqual({ background: '#ffffff', color: '#0f172a' });
-    expect(previewTheme({ widgetTheme: 'auto' }).page).toBeNull();
+    expect(previewTheme({ widgetTheme: 'auto' }).page).toEqual({ background: '#ffffff', color: '#0f172a' });
+    expect(previewTheme({ widgetTheme: 'dark' }).panel).toEqual({ backgroundColor: '#111a2e', color: '#f1f5f9' });
+    expect(previewTheme({ widgetTheme: 'dark' }).band).toEqual({ background: '#1e293b', color: '#f1f5f9' });
   });
 
   it('takes the logo and the welcome text, and the panel background', () => {
@@ -46,7 +51,7 @@ describe('previewTheme', () => {
 
   it('drops anything that is not a plain hex colour or an http(s) address, so no stored value reaches a style or a src', () => {
     const theme = previewTheme({ primaryColor: 'red; background:url(x)', backgroundColor: 'url(javascript:1)', logoUrl: 'javascript:alert(1)' });
-    expect(theme).toEqual({ band: null, page: null, tint: null, panel: null, logoUrl: null, tagline: null });
+    expect(theme).toEqual({ ...previewTheme({}), logoUrl: null });
     expect(previewTheme({ logoUrl: 'not a url' }).logoUrl).toBeNull();
   });
 });

@@ -66,6 +66,9 @@ export const STILL_OPEN_NOTE = 'Someone who already opened the page can keep usi
 /** The same, for a preview that is already off: the card's one action is gone, so the header's button replaces the token */
 export const STILL_OPEN_WHEN_OFF_NOTE = 'Someone who opened the page while it was on can keep using the experience until its access token is replaced: choose Regenerate Token at the top of this page.';
 
+/** The same, for a link that has expired: it no longer works, but the access token people opened the page with still does */
+export const STILL_OPEN_WHEN_EXPIRED_NOTE = 'Someone who opened the page while the link worked can keep using the experience until its access token is replaced: choose Turn off and make a new access token below.';
+
 /** The one action that turns the preview off and makes a new access token (the server does it with the Regenerate Token route) */
 export const RENEW_LABEL = 'Turn off and make a new access token';
 export const RENEW_WARNING =

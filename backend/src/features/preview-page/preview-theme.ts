@@ -4,6 +4,8 @@
  * How the preview page looks, worked out from the appearance settings the experience already
  * has (a chat experience's embed settings: theme, colours, logo, welcome text). Nothing new is
  * stored. A search experience keeps no appearance settings, so it gets the plain defaults.
+ * The page follows the same rule as the widget: light unless the experience's theme says dark
+ * (an 'auto' or unset theme is light too), whatever the visitor's own system is set to.
  * Pure: every value is checked here, because the settings are stored JSON and end up in styles.
  */
 
@@ -12,14 +14,14 @@ import type { EmbedBrandingConfig } from '@/features/embed/build-snippet';
 export type PreviewAppearance = EmbedBrandingConfig & { welcomeDescription?: string; welcomeMessage?: string };
 
 export interface PreviewTheme {
-  /** The header band colour with the text colour that reads on it; null: the app's own primary */
-  band: { background: string; color: string } | null;
-  /** The page's own colours; null: follow the app's light/dark setting */
-  page: { background: string; color: string } | null;
+  /** The header band colour with the text colour that reads on it (the experience's primary colour, or a plain default) */
+  band: { background: string; color: string };
+  /** The page's own colours: dark only when the experience's theme is dark, light otherwise */
+  page: { background: string; color: string };
   /** A faint wash of the primary colour over the page, or null */
   tint: string | null;
-  /** The widget's panel surround with the text colour that reads on it, or null */
-  panel: { backgroundColor: string; color: string } | null;
+  /** The widget's panel surround with the text colour that reads on it (the experience's background colour, or a plain default) */
+  panel: { backgroundColor: string; color: string };
   /** An https or http address of the logo, or null */
   logoUrl: string | null;
   /** The line under the name, or null */
@@ -29,6 +31,10 @@ export interface PreviewTheme {
 const HEX = /^#[0-9a-fA-F]{6}$/;
 const LIGHT_PAGE = { background: '#ffffff', color: '#0f172a' };
 const DARK_PAGE = { background: '#0b1220', color: '#f1f5f9' };
+const LIGHT_BAND = { background: '#0f172a', color: '#ffffff' };
+const DARK_BAND = { background: '#1e293b', color: '#f1f5f9' };
+const LIGHT_PANEL = { backgroundColor: '#ffffff', color: '#0f172a' };
+const DARK_PANEL = { backgroundColor: '#111a2e', color: '#f1f5f9' };
 
 const hexOrNull = (value: unknown): string | null => (typeof value === 'string' && HEX.test(value) ? value.toLowerCase() : null);
 
@@ -65,10 +71,10 @@ export function previewTheme(appearance: PreviewAppearance = {}): PreviewTheme {
   const dark = appearance.widgetTheme === 'dark';
   const explicitBackground = hexOrNull(appearance.backgroundColor);
   return {
-    band: primary ? { background: primary, color: readableOn(primary) } : null,
-    page: appearance.widgetTheme === 'dark' || appearance.widgetTheme === 'light' ? (dark ? DARK_PAGE : LIGHT_PAGE) : null,
+    band: primary ? { background: primary, color: readableOn(primary) } : dark ? DARK_BAND : LIGHT_BAND,
+    page: dark ? DARK_PAGE : LIGHT_PAGE,
     tint: primary ? `color-mix(in srgb, ${primary} 7%, transparent)` : null,
-    panel: explicitBackground ? { backgroundColor: explicitBackground, color: readableOn(explicitBackground) } : null,
+    panel: explicitBackground ? { backgroundColor: explicitBackground, color: readableOn(explicitBackground) } : dark ? DARK_PANEL : LIGHT_PANEL,
     logoUrl: safeUrl(appearance.logoUrl),
     tagline: text(appearance.welcomeDescription, 500) ?? text(appearance.welcomeMessage, 500),
   };

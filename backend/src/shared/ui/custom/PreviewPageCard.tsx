@@ -7,7 +7,7 @@ import { useBrowserOrigin } from '@/shared/hooks';
 
 import { ConfirmationDialog } from '@/components/ui/confirmation-dialog';
 import { Badge } from '@/components/ui/badge';
-import { BUILT_IN_MESSAGE, formatPreviewEnd, isPreviewExpired, PREVIEW_LINK_DAYS, previewPath, RENEW_LABEL, RENEW_WARNING, STILL_OPEN_NOTE, STILL_OPEN_WHEN_OFF_NOTE } from '@/features/preview-page/preview-link';
+import { BUILT_IN_MESSAGE, formatPreviewEnd, isPreviewExpired, PREVIEW_LINK_DAYS, previewPath, RENEW_LABEL, RENEW_WARNING, STILL_OPEN_NOTE, STILL_OPEN_WHEN_EXPIRED_NOTE, STILL_OPEN_WHEN_OFF_NOTE } from '@/features/preview-page/preview-link';
 import { ActionButton } from '@/shared/access/ActionControls';
 import { AreaOffNote } from '@/shared/access/AreaOffNote';
 import { useAccess } from '@/shared/access/useAccess';
@@ -86,7 +86,7 @@ export function PreviewPageCard({ kind, experience, turnOn, turnOff, turnOffAndR
           )}
           {expired && (
             <p className="text-sm text-muted-foreground">
-              The link expired on {formatPreviewEnd(expiresAt!)} and no longer works. Turn it on again for a new link.
+              The link expired on {formatPreviewEnd(expiresAt!)} and no longer works. Turn it on again for a new link. {STILL_OPEN_WHEN_EXPIRED_NOTE}
             </p>
           )}
 

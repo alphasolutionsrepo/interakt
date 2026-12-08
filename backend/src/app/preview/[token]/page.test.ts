@@ -99,12 +99,41 @@ describe('the preview page of a valid link', () => {
     expect(html).toContain('src="https://example.com/l.png"');
   });
 
-  it('uses the default look for a search experience, which keeps no appearance settings', async () => {
+  it('gives a search experience the plain light look, with no colour of its own', async () => {
     const experience = await makeSearch();
     const { token } = await turnPreviewOn('search', experience.id, U);
     const html = renderToStaticMarkup((await page(token)) as ReactElement);
-    expect(html).toContain('bg-primary');
-    expect(html).not.toContain('background:#');
+    expect(html).toContain('background-color:#ffffff');
+    expect(html).toContain('background:#0f172a;color:#ffffff');
+  });
+
+  // The page and the widget follow one rule, so a visitor's dark system changes neither: no class on the
+  // page may take its colours from the app's own light/dark setting
+  it.each([
+    ['unset', {} as Record<string, string>, '#ffffff'],
+    ['auto', { widgetTheme: 'auto' }, '#ffffff'],
+    ['light', { widgetTheme: 'light' }, '#ffffff'],
+    ['dark', { widgetTheme: 'dark' }, '#0b1220'],
+  ])('paints the page and the panel itself, the same as the widget, when the theme is %s', async (_name, embedConfig, pageColour) => {
+    const experience = await makeChat();
+    await testDb.db.update(aiExperiences).set({ accessConfig: { embedConfig } as never }).where(eq(aiExperiences.id, experience.id));
+    const { token } = await turnPreviewOn('chat', experience.id, U);
+    const rendered = (await page(token)) as ReactElement;
+    const html = renderToStaticMarkup(rendered);
+    expect(html).toContain(`background-color:${pageColour}`);
+    for (const themed of ['bg-background', 'bg-card', 'bg-primary', 'text-foreground', 'border-border', 'from-primary']) expect(html).not.toContain(themed);
+    expect((propsOf(rendered, PreviewWidget)!.config as Record<string, string>).theme).toBe(embedConfig.widgetTheme === 'dark' ? 'dark' : 'light');
+    expect(html).toContain(embedConfig.widgetTheme === 'dark' ? 'background-color:#111a2e' : 'background-color:#ffffff;color:#0f172a');
+  });
+
+  it("uses the experience's background colour for the panel with readable text, and a wash of its primary colour over the page", async () => {
+    const experience = await makeChat();
+    await testDb.db.update(aiExperiences).set({ accessConfig: { embedConfig: { primaryColor: '#123456', backgroundColor: '#fafafa', widgetTheme: 'dark' } } as never }).where(eq(aiExperiences.id, experience.id));
+    const { token } = await turnPreviewOn('chat', experience.id, U);
+    const html = renderToStaticMarkup((await page(token)) as ReactElement);
+    expect(html).toContain('background-color:#fafafa;color:#0f172a');
+    expect(html).toContain('color-mix(in srgb, #123456 7%, transparent)');
+    expect(html).toContain('background-color:#0b1220');
   });
 
   it('gives every page a header with the name and a Live demo label; a search page also a Powered by Interakt footer (the chat widget says it itself)', async () => {
@@ -135,7 +164,7 @@ describe('the preview page of a valid link', () => {
     const search = await makeSearch();
     const searchHtml = renderToStaticMarkup((await page((await turnPreviewOn('search', search.id, U)).token)) as ReactElement);
     expect(searchHtml).toContain('max-w-5xl');
-    expect(searchHtml).toContain('from-primary/10');
+    expect(searchHtml).toContain('linear-gradient(to bottom');
     const chat = await makeChat();
     const chatHtml = renderToStaticMarkup((await page((await turnPreviewOn('chat', chat.id, U)).token)) as ReactElement);
     expect(chatHtml).toContain('max-w-3xl');
@@ -163,6 +192,8 @@ describe('the preview page of a link that does not work', () => {
     expect(await text(token)).toBe(EXPIRED_TEXT);
     expect(EXPIRED_TEXT).toBe('This preview link has expired. Ask the person who shared it for a new one.');
     expect(propsOf(await page(token), PreviewWidget)).toBeUndefined();
+    // Only the notice: no demo header, no panel
+    expect(renderToStaticMarkup((await page(token)) as ReactElement)).not.toContain('Live demo');
   });
 
   it.each([
