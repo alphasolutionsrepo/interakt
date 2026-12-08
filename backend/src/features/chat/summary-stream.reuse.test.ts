@@ -315,9 +315,9 @@ describe('a finished summary', () => {
   it('a failed run started by an admin or MCP caller tells joiners and replays only the plain error, and the starter its own', async () => {
     const SECRET = 'Incorrect API key provided: provider-secret-detail-not-for-visitors';
     // Not a public request: the starter is told the explanation
-    const starter = readAll(prepareSummary(experience(), request()).stream());
+    const starter = readAll((await prepareSummary(experience(), request())).stream());
     await settle();
-    const live = prepareSummary(experience(), request());
+    const live = await prepareSummary(experience(), request());
     expect(live.needsNewCall).toBe(false);
     const liveJoiner = readAll(live.stream());
     calls()[0].fail(Object.assign(new Error(SECRET), { name: 'AdapterError', providerKey: 'openai', statusCode: 401 }));
@@ -539,8 +539,8 @@ describe('at most 100 summaries run at once', () => {
   });
 
   it('gives the count back for a request counted as new that joins a summary that started meanwhile', async () => {
-    const first = prepareSummary(experience(), request());
-    const second = prepareSummary(experience(), request());
+    const first = await prepareSummary(experience(), request());
+    const second = await prepareSummary(experience(), request());
     expect(second.needsNewCall).toBe(true); // decided before the first started: counted as new
     const given = vi.fn();
     second.whenNoModelCall = given;
@@ -554,8 +554,8 @@ describe('at most 100 summaries run at once', () => {
   });
 
   it('gives the count back for a request counted as new that replays a stored answer', async () => {
-    const first = prepareSummary(experience(), request());
-    const second = prepareSummary(experience(), request());
+    const first = await prepareSummary(experience(), request());
+    const second = await prepareSummary(experience(), request());
     const given = vi.fn();
     second.whenNoModelCall = given;
     const a = readAll(first.stream());
