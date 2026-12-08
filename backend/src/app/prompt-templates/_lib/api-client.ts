@@ -2,7 +2,10 @@
 
 import { ApiError, handleApiResponse } from '@/shared/api/api-error';
 
+import type { PromptResults, VersionResults } from '@/features/prompt-templates/prompt-template.results.types';
+
 export { ApiError };
+export type { PromptResults, VersionResults };
 
 
 // ============================================================================
@@ -120,6 +123,11 @@ export const promptTemplatesApi = {
   getHistory: async (id: string): Promise<PromptTemplate[]> => {
     const response = await fetch(`/api/prompt-templates/${id}/history`);
     return handleApiResponse<PromptTemplate[]>(response);
+  },
+
+  getResults: async (id: string, days: number): Promise<PromptResults> => {
+    const response = await fetch(`/api/prompt-templates/${id}/results?days=${days}`);
+    return handleApiResponse<PromptResults>(response);
   },
 
   createVersion: async (data: CreateVersionPayload): Promise<PromptTemplate> => {

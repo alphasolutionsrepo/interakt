@@ -343,6 +343,14 @@ describe('a new live version of the query rewrite prompt template', () => {
         expect(vi.mocked(aiService.chat).mock.calls[0][0][0].content).not.toContain('Never drop the word');
     });
 
+    it('names the template version on the model call, to be stored on its usage row', async () => {
+        live('tpl-5', 5);
+        await rewrite(aiConfig(), QUESTION, freshExperience());
+        expect(vi.mocked(aiService.chat).mock.calls[0][1]?.prompts).toEqual([
+            { step: 'query_rewrite', templateId: 'tpl-5', version: 5, source: 'system_default' },
+        ]);
+    });
+
     it('notes the template id and version on the step\'s span, from the cache or not', async () => {
         live('tpl-9', 9);
         spanAttributes.mockClear();

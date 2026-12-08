@@ -2,6 +2,7 @@
 
 import { z } from '@/shared/validation/zod';
 
+import { DEFAULT_RESULT_DAYS, RESULT_PERIOD_DAYS } from './prompt-template.results.constants';
 import { MAX_TEMPLATE_LENGTH } from './prompt-template.syntax';
 import { SEARCH_PROMPT_STEPS } from './prompt-template.types';
 
@@ -74,4 +75,13 @@ export type SetExperienceOverrideDTO = z.infer<typeof setExperienceOverrideSchem
 
 export const removeExperienceOverrideParamsSchema = z.object({
   step: z.enum(CHAT_PROMPT_STEPS),
+});
+
+// ============================================================================
+// RESULTS QUERY
+// ============================================================================
+
+export const resultsQuerySchema = z.object({
+  days: z.coerce.number().int().refine((d) => (RESULT_PERIOD_DAYS as readonly number[]).includes(d), 'days must be 7, 30 or 90').default(DEFAULT_RESULT_DAYS),
+  includeTests: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
 });

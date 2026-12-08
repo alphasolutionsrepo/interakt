@@ -9,7 +9,7 @@
  * NOTE: Provider/Model configuration types come from ai-providers feature.
  */
 
-import type { AIFeature, AnalyticsSource } from '@/features/analytics/analytics.types';
+import type { AIFeature, AIPromptUse, AnalyticsSource } from '@/features/analytics/analytics.types';
 
 // ============================================================================
 // OPERATION TYPES (Enum-like constants)
@@ -45,6 +45,8 @@ export interface AIServiceOptions {
     sessionId?: string;
     /** What the call is for, stored on its AI usage row */
     feature?: AIFeature;
+    /** The prompt templates the call used, stored on its usage row (results per prompt version) */
+    prompts?: AIPromptUse[];
     /** Experience ID for per-experience telemetry detail level resolution */
     experienceId?: string;
 }
@@ -434,6 +436,7 @@ export interface AIUsageMetrics {
     userId?: string;
     sessionId?: string;
     feature?: AIFeature;
+    prompts?: AIPromptUse[];
     metadata?: Record<string, unknown>;
     /** Where the call came from (live traffic, an admin test chat, the playground) */
     source?: AnalyticsSource;

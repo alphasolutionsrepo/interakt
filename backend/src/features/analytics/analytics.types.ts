@@ -45,6 +45,17 @@ export type AIOperation = 'text' | 'chat' | 'embedding';
  * view matches some of these names, so existing ones keep their spelling). Every embedding call
  * names one.
  */
+/**
+ * Which prompt template a model call used: stored on the call's usage row so results can be
+ * compared per prompt version. templateId and version are null for the shipped fallback text.
+ */
+export interface AIPromptUse {
+  step: string; // a PromptTemplateStep, e.g. 'turn_planner' or 'search_summary'
+  templateId: string | null;
+  version: number | null;
+  source: 'override' | 'system_default' | 'inline_fallback';
+}
+
 export type AIFeature =
   // Search
   | 'search_query' // a search query's embedding
@@ -200,7 +211,10 @@ export interface AIEventData {
 
   // Performance
   durationMs: number;
-  timeToFirstToken?: number; // For streaming
+  timeToFirstToken?: number; // For streaming: ms from the request start to the first text
+
+  // Prompt templates the call used (one per template; the AI summary uses two)
+  prompts?: AIPromptUse[];
 
   // Status
   success: boolean;

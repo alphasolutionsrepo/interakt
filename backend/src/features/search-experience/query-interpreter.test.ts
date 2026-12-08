@@ -666,6 +666,14 @@ describe('a new live version of the query understanding prompt template', () => 
     const interpret = (searchIndexId: string) =>
         applyQueryInterpretation({ query: QUERY, clientFilters: undefined, searchIndexId, aiConfig: aiConfig(), experienceId: 'exp-1' });
 
+    it('names the template version on the model call, to be stored on its usage row', async () => {
+        live('tpl-5', 5);
+        await interpret(freshIndexId());
+        expect(vi.mocked(aiService.chat).mock.calls[0][1]?.prompts).toEqual([
+            { step: 'query_interpretation', templateId: 'tpl-5', version: 5, source: 'system_default' },
+        ]);
+    });
+
     it('is not answered from the interpretation the old version made', async () => {
         const searchIndexId = freshIndexId();
         live('tpl-1', 1);

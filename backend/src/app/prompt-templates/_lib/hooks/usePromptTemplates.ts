@@ -23,6 +23,7 @@ export const promptTemplateKeys = {
   detail: (id: string) => [...promptTemplateKeys.details(), id] as const,
   history: (id: string) => [...promptTemplateKeys.all, 'history', id] as const,
   defaults: () => [...promptTemplateKeys.all, 'defaults'] as const,
+  results: (id: string, days: number) => [...promptTemplateKeys.all, 'results', id, days] as const,
 };
 
 // ============================================================================
@@ -118,6 +119,20 @@ export function usePromptTemplate(id: string | undefined) {
     rollback: rollbackMutation.mutateAsync,
     isRollingBack: rollbackMutation.isPending,
   };
+}
+
+// ============================================================================
+// RESULTS BY VERSION HOOK
+// ============================================================================
+
+export function usePromptResults(id: string, days: number) {
+  const query = useQuery({
+    queryKey: promptTemplateKeys.results(id, days),
+    queryFn: () => promptTemplatesApi.getResults(id, days),
+    enabled: !!id,
+  });
+
+  return { results: query.data, isLoading: query.isLoading, isError: query.isError };
 }
 
 // ============================================================================

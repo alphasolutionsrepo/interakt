@@ -8,12 +8,15 @@ import { use, useState } from 'react';
 
 import { PromptContentViewer } from '../../_components/PromptContentViewer';
 import { PromptEditor } from '../../_components/PromptEditor';
+import { ResultsByVersion } from '../../_components/ResultsByVersion';
 import { SectionsList } from '../../_components/SectionsList';
 import { VariableLegend } from '../../_components/VariableLegend';
 import { VersionHistory } from '../../_components/VersionHistory';
 import { usePromptTemplate } from '../../_lib/hooks/usePromptTemplates';
 import { createVersionBody } from '../../_lib/save-input';
 import { STATUS_CONFIG, STEP_LABELS } from '../../_lib/template-display';
+
+import { DEFAULT_RESULT_DAYS } from '@/features/prompt-templates/prompt-template.results.constants';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -44,6 +47,7 @@ export default function PromptTemplateDetailPage({
   } = usePromptTemplate(id);
 
   const [isEditing, setIsEditing] = useState(false);
+  const [resultDays, setResultDays] = useState(DEFAULT_RESULT_DAYS);
 
   if (isLoading) {
     return (
@@ -157,6 +161,7 @@ export default function PromptTemplateDetailPage({
               />
             </>
           )}
+          <ResultsByVersion templateId={id} days={resultDays} onDaysChange={setResultDays} />
         </div>
 
         {/* Sidebar */}

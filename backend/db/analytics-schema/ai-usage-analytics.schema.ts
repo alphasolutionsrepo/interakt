@@ -16,6 +16,7 @@ import {
   varchar,
   timestamp,
   json,
+  jsonb,
   uuid,
   boolean,
   integer,
@@ -76,6 +77,17 @@ export const aiUsageEvents = pgTable('ai_usage_events', {
   userId: varchar('user_id', { length: 255 }),
   sessionId: varchar('session_id', { length: 255 }),
   feature: varchar('feature', { length: 100 }), // 'search_indexing', 'chat', 'api'
+
+  // --- Prompt templates the call used ---
+  // [{ step, templateId, version, source }]: one entry per template (the AI summary uses two).
+  // A jsonb array rather than columns because one call can use several templates; a GIN index
+  // (containment on step + version) serves "results per prompt version" without a join table.
+  prompts: jsonb('prompts').$type<Array<{
+    step: string;
+    templateId: string | null;
+    version: number | null;
+    source: 'override' | 'system_default' | 'inline_fallback';
+  }>>(),
   
   // --- Request Details (for debugging) ---
   requestMetadata: json('request_metadata').$type<{
@@ -106,6 +118,7 @@ export const aiUsageEvents = pgTable('ai_usage_events', {
   featureIdx: index('idx_ai_usage_feature').on(table.feature),
   sourceIdx: index('idx_ai_usage_source').on(table.source),
   successIdx: index('idx_ai_usage_success').on(table.success),
+  promptsIdx: index('idx_ai_usage_prompts').using('gin', table.prompts),
   
   // Composite indexes for common queries
   providerTimestampIdx: index('idx_ai_usage_provider_timestamp').on(table.providerKey, table.timestamp),

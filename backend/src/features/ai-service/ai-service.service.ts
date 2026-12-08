@@ -50,6 +50,18 @@ import {
 
 const logger = createLogger('ai-service');
 
+/** The caller context every usage row carries, taken from the call's options */
+function usageContext(
+    options?: Pick<AIUsageMetrics, 'userId' | 'sessionId' | 'feature' | 'prompts'>,
+): Pick<AIUsageMetrics, 'userId' | 'sessionId' | 'feature' | 'prompts'> {
+    return {
+        userId: options?.userId,
+        sessionId: options?.sessionId,
+        feature: options?.feature,
+        prompts: options?.prompts,
+    };
+}
+
 // ============================================================================
 // PROVIDER RESOLUTION
 // ============================================================================
@@ -282,9 +294,7 @@ export async function generateText(
             totalTokens: response.usage.totalTokens,
             durationMs,
             success: true,
-            userId: options?.userId,
-            sessionId: options?.sessionId,
-            feature: options?.feature,
+            ...usageContext(options),
             metadata: {
                 maxTokens: options?.maxTokens,
                 temperature: options?.temperature,
@@ -327,9 +337,7 @@ export async function generateText(
                 success: false,
                 errorCode: err.code,
                 errorMessage: storedErrorText(err, error, options?.experienceId),
-                userId: options?.userId,
-                sessionId: options?.sessionId,
-                feature: options?.feature,
+                ...usageContext(options),
             };
             // Fire-and-forget tracking - no await to avoid blocking
             void trackUsage(metrics);
@@ -438,9 +446,7 @@ export async function chat(
             totalTokens: response.usage.totalTokens,
             durationMs,
             success: true,
-            userId: options?.userId,
-            sessionId: options?.sessionId,
-            feature: options?.feature,
+            ...usageContext(options),
             metadata: {
                 messageCount: messages.length,
                 maxTokens: options?.maxTokens,
@@ -483,9 +489,7 @@ export async function chat(
                 totalTokens: usage.inputTokens,
                 durationMs,
                 success: true,
-                userId: options?.userId,
-                sessionId: options?.sessionId,
-                feature: options?.feature,
+                ...usageContext(options),
                 metadata: { messageCount: messages.length, cancelled: true, usageEstimated: true },
             };
             void trackUsage(metrics);
@@ -509,9 +513,7 @@ export async function chat(
                 success: false,
                 errorCode: err.code,
                 errorMessage: storedErrorText(err, error, options?.experienceId),
-                userId: options?.userId,
-                sessionId: options?.sessionId,
-                feature: options?.feature,
+                ...usageContext(options),
                 ...(stopped && { metadata: { messageCount: messages.length, usageEstimated: true } }),
             };
             void trackUsage(metrics);
@@ -684,9 +686,7 @@ export async function* streamChat(
                 success: false,
                 errorCode: err.code,
                 errorMessage: storedErrorText(err, error, options?.experienceId),
-                userId: options?.userId,
-                sessionId: options?.sessionId,
-                feature: options?.feature,
+                ...usageContext(options),
                 metadata: { streaming: true },
             };
             void trackUsage(metrics);
@@ -720,9 +720,7 @@ export async function* streamChat(
                 // None when no text arrived (e.g. cancelled while the model read the prompt)
                 timeToFirstToken: firstChunkTime.value || undefined,
                 success: true,
-                userId: options?.userId,
-                sessionId: options?.sessionId,
-                feature: options?.feature,
+                ...usageContext(options),
                 metadata: {
                     ...options?.usageMetadata?.(),
                     streaming: true,
@@ -860,9 +858,7 @@ export async function generateEmbeddings(
             totalTokens: estimatedTokens,
             durationMs,
             success: true,
-            userId: options?.userId,
-            sessionId: options?.sessionId,
-            feature: options?.feature,
+            ...usageContext(options),
             metadata: {
                 batchSize,
                 textCount: texts.length,
@@ -915,9 +911,7 @@ export async function generateEmbeddings(
                 success: false,
                 errorCode: err.code,
                 errorMessage: storedErrorText(err, error, options?.experienceId),
-                userId: options?.userId,
-                sessionId: options?.sessionId,
-                feature: options?.feature,
+                ...usageContext(options),
             };
             void trackUsage(metrics);
             updateRealtimeMetrics(metrics);

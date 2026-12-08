@@ -20,10 +20,11 @@ let testDb: AppTestDb;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; } }));
 vi.mock('@/shared/logger/logger', () => ({ createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }) }));
 
-const model = vi.hoisted(() => ({ sent: [] as Array<Array<{ role: string; content: string }>> }));
+const model = vi.hoisted(() => ({ sent: [] as Array<Array<{ role: string; content: string }>>, options: [] as Array<{ prompts?: unknown }> }));
 vi.mock('@/features/ai-service/ai-service.service', () => ({
-  async *streamChat(messages: Array<{ role: string; content: string }>) {
+  async *streamChat(messages: Array<{ role: string; content: string }>, options: { prompts?: unknown }) {
     model.sent.push(messages);
+    model.options.push(options);
     yield { content: 'Opening hours are 9 to 5 [1].' };
     yield { content: '', done: true, usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 } };
   },
@@ -64,6 +65,7 @@ beforeEach(async () => {
   invalidateTemplateCache();
   await seedSystemDefaults();
   model.sent.length = 0;
+  model.options.length = 0;
   spans.list.length = 0;
 });
 
@@ -156,5 +158,33 @@ describe('the summary span', () => {
     const { sent } = await summarize(experience());
     expect(sent![0].content).toContain('You are generating a summary of search results for the user.');
     expect(spans.list.at(-1)!.attributes).toMatchObject({ [ATTR.PROMPT_SOURCE]: 'inline_fallback', [ATTR.PROMPT_TEMPLATE_VERSION]: 0, [ATTR.PROMPT_REQUEST_SOURCE]: 'inline_fallback' });
+  });
+});
+
+describe('the summary model call', () => {
+  it('carries both template versions that wrote the prompt, to be stored on its usage row', async () => {
+    const [system, requestTemplate] = await Promise.all(['search_summary', 'search_summary_request'].map((s) => repo.getSystemDefault(s as never)));
+    await summarize(experience());
+    expect(model.options.at(-1)?.prompts).toEqual([
+      { step: 'search_summary', templateId: system!.id, version: 1, source: 'system_default' },
+      { step: 'search_summary_request', templateId: requestTemplate!.id, version: 1, source: 'system_default' },
+    ]);
+
+    const v2 = await makeLive('search_summary_request', (text) => `${text}\nExtra.`);
+    await summarize(experience());
+    expect(model.options.at(-1)?.prompts).toEqual([
+      { step: 'search_summary', templateId: system!.id, version: 1, source: 'system_default' },
+      { step: 'search_summary_request', templateId: v2.id, version: 2, source: 'system_default' },
+    ]);
+  });
+
+  it('says the shipped text was used when the database has no template', async () => {
+    await testDb.db.delete(promptTemplates);
+    invalidateTemplateCache();
+    await summarize(experience());
+    expect(model.options.at(-1)?.prompts).toEqual([
+      { step: 'search_summary', templateId: null, version: null, source: 'inline_fallback' },
+      { step: 'search_summary_request', templateId: null, version: null, source: 'inline_fallback' },
+    ]);
   });
 });

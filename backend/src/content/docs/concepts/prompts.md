@@ -94,6 +94,10 @@ Every version of this template:
 
 You can also click any version to view it. The system default is the one chat experiences use unless they've been pinned to a specific version.
 
+### Results by version card *(below the prompt content)*
+
+Shows how each version of this prompt did with real visitors, so you can tell which one performed better. Pick the last 7, 30 or 90 days. Each row is one version, with the live one marked: how many answers it gave, how long the first words took to appear (for the AI summary, which streams), how long it took to finish, the average words read and written, how often it failed and, for the AI summary, how often it could not answer from the results. Compare versions over the same period, and wait for a few dozen answers before drawing a conclusion. Admin test chats and the playground are not counted, and neither are answers a visitor left unfinished. Answers recorded before this card existed have no version and do not appear.
+
 ## Editing a prompt
 
 Prompts are pure text — the editing workflow is:

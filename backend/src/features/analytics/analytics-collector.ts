@@ -541,6 +541,7 @@ async function flushAIEvents(): Promise<void> {
           userId: undefined, // TODO: Add user tracking if needed
           sessionId: e.sessionId,
           feature: e.feature,
+          prompts: e.prompts?.length ? e.prompts : undefined,
           embeddingDimensions: e.embeddingDimensions,
           batchSize: e.batchSize,
           estimatedCostUsd,
