@@ -1,0 +1,48 @@
+// src/features/search-experience/summary-daily-cap.ts
+
+/**
+ * The daily cap on a search experience's AI summaries: requestsPerDay (default 5,000), for the
+ * whole experience and every caller (visitors with its token, the admin playground, AI apps trying
+ * it), counted per calendar day in UTC. The search itself is never capped.
+ *
+ * Every path that makes a summary calls refuseOverDailyCap before it starts the model call. The count is
+ * kept in memory and synced in the background (dailyCounter), so this adds no database step.
+ */
+
+import { DEFAULT_RATE_LIMIT_CONFIG } from './search-experience.types';
+
+import { dailyCounter } from '@/shared/cache/daily-counter';
+
+type CappedExperience = { id: string; rateLimitConfig?: { requestsPerDay?: number } | null };
+
+/** The counter's name for an experience's summaries */
+export const summaryScope = (experienceId: string): string => `summary:${experienceId}`;
+
+/** The experience's daily cap */
+export function summariesPerDay(experience: CappedExperience): number {
+  return experience.rateLimitConfig?.requestsPerDay ?? DEFAULT_RATE_LIMIT_CONFIG.requestsPerDay;
+}
+
+/** The answer when the cap is reached: says what happened, when it starts again and where to change it */
+export function dailyCapMessage(perDay: number): string {
+  return `This search experience made its ${perDay.toLocaleString('en-US')} AI ${perDay === 1 ? 'summary' : 'summaries'} for today. Summaries start again at midnight UTC; searches keep working. An admin can raise the limit on the search experience's page.`;
+}
+
+export interface DailyCapRefusal {
+  /** Seconds until midnight UTC, for Retry-After */
+  retryAfter: number;
+  message: string;
+}
+
+/** Counts one summary for today; once the cap is reached it counts nothing and returns why */
+export async function refuseOverDailyCap(experience: CappedExperience): Promise<DailyCapRefusal | null> {
+  const perDay = summariesPerDay(experience);
+  const taken = await dailyCounter().take(summaryScope(experience.id), perDay);
+  if (taken.allowed) return null;
+  return { retryAfter: (taken as { retryAfter: number }).retryAfter, message: dailyCapMessage(perDay) };
+}
+
+/** Today's count for an experience, as far as this app copy knows it (the admin page) */
+export async function summariesToday(experienceId: string): Promise<number> {
+  return dailyCounter().today(summaryScope(experienceId));
+}

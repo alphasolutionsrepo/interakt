@@ -30,6 +30,7 @@ vi.mock('@/shared/ui/custom/CollapsibleCard', async () => {
 
 const detailQu = vi.hoisted(() => ({ value: undefined as Record<string, unknown> | undefined }));
 vi.mock('../_lib/hooks', () => ({
+  useSummariesToday: () => ({ data: undefined, isError: false }),
   useSearchExperience: () => ({
     experience: {
       id: 'e1', name: 'Site', slug: 'site', description: '', isActive: true, isBuiltIn: false, allowedOrigins: [],

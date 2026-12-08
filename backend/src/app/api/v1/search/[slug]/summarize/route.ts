@@ -21,6 +21,7 @@ import { createSummaryStream } from '@/features/chat/summary-stream';
 import { publicApiRoute } from '@/features/feature-switches/gate';
 import * as repository from '@/features/search-experience/search-experience.repository';
 import { summarizeAPIRequestSchema } from '@/features/search-experience/search-experience.schemas';
+import { refuseOverDailyCap } from '@/features/search-experience/summary-daily-cap';
 import type { SummarizeAPIRequest } from '@/features/search-experience/search-experience.types';
 import { runWithTelemetryLevel } from '@/features/telemetry';
 import { readJsonBody } from '@/shared/api/read-json-body';
@@ -69,6 +70,10 @@ async function post(
     const body = await readJsonBody(request);
     const validated = summarizeAPIRequestSchema.parse(body);
     const trace = (body as { trace?: unknown })?.trace === true;
+
+    // The daily cap counts every summary, the admin playground's too; the admin is told where to raise it
+    const overCap = await refuseOverDailyCap(experience);
+    if (overCap) return apiResponse.tooManyRequests(overCap.retryAfter, overCap.message);
 
     // 5. Same summary stream as the public summarize API
     // The summary's model call records where it came from (the stream starts inside this)

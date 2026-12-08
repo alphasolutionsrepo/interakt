@@ -19,6 +19,11 @@ export function shutdownSteps(): ShutdownStep[] {
       run: async () => (await import('@/features/jobs')).stopJobs(10_000),
     },
     {
+      // Counts this copy made since its last sync (the daily AI-summary cap) are saved, so a deploy loses none
+      name: 'daily-counts',
+      run: async () => (await import('@/shared/cache/daily-counter')).stopDailyCounter(),
+    },
+    {
       name: 'ai-usage',
       run: async () => {
         const ai = await import('@/features/ai-service');

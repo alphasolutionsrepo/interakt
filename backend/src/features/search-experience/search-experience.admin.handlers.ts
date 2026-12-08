@@ -10,10 +10,12 @@
 import { tokensFor } from '@/features/access/access-tokens';
 import { NextRequest } from 'next/server';
 import { apiResponse } from '@/shared/api/response';
+import { nextUtcMidnight } from '@/shared/cache/daily-counter';
 import { createLogger } from '@/shared/logger/logger';
 import { getCurrentUserId } from '@/shared/utils/auth-utils';
 
 import * as service from './search-experience.service';
+import { summariesPerDay, summariesToday } from './summary-daily-cap';
 import {
   createSearchExperienceSchema,
   updateSearchExperienceSchema,
@@ -489,5 +491,27 @@ export async function handleRemoveExternalSource(
     if (err instanceof service.NotFoundError) return apiResponse.refused(error, 'NOT_FOUND', { operation: 'removeExternalSource' });
     if (err instanceof service.ValidationError) return apiResponse.refused(error, 'BAD_REQUEST', { operation: 'removeExternalSource' });
     return apiResponse.error(err, undefined, { operation: 'removeExternalSource' });
+  }
+}
+
+/**
+ * GET /api/search-experiences/:id/summaries-today: how many AI summaries the experience made today
+ * (UTC), its daily cap and when the count starts again, for its page. Every app copy's count
+ * as of the last sync (at most 30 seconds old), plus this copy's.
+ */
+export async function handleGetSummariesToday(
+  _request: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const { id } = await context.params;
+    const experience = await service.getSearchExperienceById(id);
+    const today = await summariesToday(experience.id);
+    return apiResponse.success({ today, perDay: summariesPerDay(experience), resetsAt: nextUtcMidnight(Date.now()).toISOString() });
+  } catch (error) {
+    if (error instanceof service.NotFoundError) {
+      return apiResponse.refused(error, 'NOT_FOUND', { operation: 'getSummariesToday' });
+    }
+    return apiResponse.error(error as Error, undefined, { operation: 'getSummariesToday' });
   }
 }

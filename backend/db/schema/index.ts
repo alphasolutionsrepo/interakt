@@ -141,6 +141,10 @@ import { oauthRecords } from './oauth-records.schema';
 import { aiAppActivity } from './ai-app-activity.schema';
 import { demoItems } from './demo-items.schema';
 
+// Daily caps (AI summaries per search experience)
+export * from './daily-counts.schema';
+import { dailyCounts } from './daily-counts.schema';
+
 // Prompt Templates
 export * from './prompt-templates.schema';
 import {
@@ -344,6 +348,9 @@ export const schema = {
   oauthRecords,
   aiAppActivity,
   demoItems,
+
+  // Daily caps
+  dailyCounts,
 
   // Prompt Templates
   promptTemplates,

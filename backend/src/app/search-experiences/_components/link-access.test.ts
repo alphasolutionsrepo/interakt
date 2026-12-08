@@ -21,6 +21,7 @@ vi.mock('@/shared/ui/custom/CollapsibleCard', async () => {
   return { CollapsibleCard: ({ children }: { children?: unknown }) => h('div', null, children as never) };
 });
 vi.mock('../_lib/hooks', () => ({
+  useSummariesToday: () => ({ data: undefined, isError: false }),
   useSearchExperience: () => ({
     experience: {
       id: 'x', name: 'Catalog search', slug: 'catalog', description: null, isActive: true, isBuiltIn: false,

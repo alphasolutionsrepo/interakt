@@ -41,6 +41,14 @@ export interface GenerateInstructionsRequest {
   type: 'chat' | 'summary';
 }
 
+/** GET /api/search-experiences/:id/summaries-today */
+export interface SummariesToday {
+  today: number;
+  perDay: number;
+  /** ISO time of the next midnight UTC */
+  resetsAt: string;
+}
+
 export const searchExperiencesApi = {
   // ==========================================================================
   // CRUD
@@ -64,6 +72,12 @@ export const searchExperiencesApi = {
   getById: async (id: string): Promise<SearchExperienceWithIndexes> => {
     const response = await fetch(`/api/search-experiences/${id}`);
     return handleApiResponse<SearchExperienceWithIndexes>(response);
+  },
+
+  /** AI summaries made today (UTC), the daily cap and when the count starts again */
+  summariesToday: async (id: string): Promise<SummariesToday> => {
+    const response = await fetch(`/api/search-experiences/${id}/summaries-today`);
+    return handleApiResponse<SummariesToday>(response);
   },
 
   /**

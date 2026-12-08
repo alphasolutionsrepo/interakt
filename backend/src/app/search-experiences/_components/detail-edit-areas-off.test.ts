@@ -37,6 +37,7 @@ const shop = {
   aiConfig: { enabled: true, summary: { enabled: true, maxResultsForContext: 12, maxTokens: 700 } },
 };
 vi.mock('../_lib/hooks', () => ({
+  useSummariesToday: () => ({ data: undefined, isError: false }),
   useSearchExperience: () => ({
     turnPreviewOn, turnPreviewOff, isChangingPreview: false,
     experience: shop,

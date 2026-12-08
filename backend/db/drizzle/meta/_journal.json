@@ -379,6 +379,13 @@
       "when": 1796670144877,
       "tag": "0053_preview_page",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1796681428872,
+      "tag": "0054_daily_counts",
+      "breakpoints": true
     }
   ]
 }
