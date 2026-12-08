@@ -396,16 +396,22 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
         // Summarize not enabled for this experience — stop trying.
         summaryEnabled.current = false;
       }
+      const notOffered = err instanceof ApiError && (err.status === 403 || err.status === 404);
       // A summary that stopped partway is taken away rather than left looking finished: the
       // results stay, and the visitor can ask again. A short note says why there is no summary
-      // (nothing is shown when the visitor typed on and the request was cancelled).
+      // (nothing when the visitor typed on and the request was cancelled, or when this experience
+      // doesn't offer summaries at all).
       if (summaryAbortRef.current === ac && !ac.signal.aborted) {
         summary.value = '';
-        summaryNote.value = err instanceof ApiError && err.status === 429 ? SUMMARY_NOTES.paused : SUMMARY_NOTES.failed;
+        if (!notOffered) summaryNote.value = err instanceof ApiError && err.status === 429 ? SUMMARY_NOTES.paused : SUMMARY_NOTES.failed;
       }
     } finally {
       if (summaryAbortRef.current === ac) {
         summaryStreaming.value = false;
+        // The stream ended with no text and no outcome: say so rather than vanish
+        if (!ac.signal.aborted && summary.value === '' && summaryNote.value === null && summaryDeclinedFor.value !== q && summaryEnabled.current) {
+          summaryNote.value = SUMMARY_NOTES.failed;
+        }
         // Nothing came back (an error or an empty answer): the visitor can ask again
         if (!ac.signal.aborted && summary.value === '' && summaryForRef.current === q && summaryDeclinedFor.value !== q) summaryForRef.current = null;
       }
@@ -414,6 +420,9 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
 
   const onInput = (raw: string) => {
     query.value = raw;
+    // What was selected or hovered belonged to the old text: Enter must not open it
+    selected.value = -1;
+    hovered.value = -1;
     // New queries reset the chip so the full facet set gets reloaded.
     activeChip.value = null;
     lastChangeAtRef.current = Date.now();

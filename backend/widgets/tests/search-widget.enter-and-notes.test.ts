@@ -180,12 +180,13 @@ describe('search widget: a summary that does not appear says why', () => {
     expect(note()).toBe('AI summaries are paused for now. Please try again later.');
   });
 
-  it('403 and 404: the note shows and no more summaries are tried', async () => {
-    const counts = stubServer({ status: 403 });
+  it.each([403, 404])('%i: summaries are not offered, so no note, and no more summaries are tried', async (status) => {
+    const counts = stubServer({ status });
     await mount();
     setValue('shoes');
     await flush(SUMMARY_STARTS);
-    expect(note()).toBe("The AI summary isn't available right now.");
+    expect(note()).toBeNull();
+    expect(root().querySelector('.ik-summary')).toBeNull();
 
     setValue('boots');
     await flush(SUMMARY_STARTS);
@@ -292,5 +293,44 @@ describe('search widget: the pointer and the search button', () => {
     (root().querySelector('button[aria-label="Search"]') as HTMLButtonElement).click();
     await flush(SUMMARY_STARTS);
     expect(counts.summaries).toBe(0);
+  });
+});
+
+describe('search widget: empty summaries and stale selection', () => {
+  it('a stream that ends with no text and no outcome shows the note', async () => {
+    stubServer({ pieces: [] });
+    await mount();
+    setValue('shoes');
+    await flush(SUMMARY_STARTS);
+
+    expect(note()).toBe("The AI summary isn't available right now.");
+  });
+
+  it('after no_answer the empty-stream note does not replace the no-answer note', async () => {
+    stubServer({ pieces: [sse({ type: 'outcome', outcome: 'no_answer' })] });
+    await mount();
+    setValue('shoes');
+    await flush(SUMMARY_STARTS);
+
+    expect(note()).toBe("No AI summary for this search: the results don't answer it directly.");
+  });
+
+  it('ArrowDown, then typing, then Enter opens nothing and runs the new search', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const counts = stubServer();
+    await mount({ aiSummary: false });
+    setValue('shoes');
+    await flush(500);
+    press('ArrowDown');
+    await flush();
+    expect(root().querySelector('.ik-result--selected')).not.toBeNull();
+    setValue('shoes red');
+    await flush();
+    expect(root().querySelector('.ik-result--selected')).toBeNull();
+    press('Enter');
+    await flush(100);
+
+    expect(open).not.toHaveBeenCalled();
+    expect(counts.searches).toEqual(['shoes', 'shoes red']);
   });
 });
