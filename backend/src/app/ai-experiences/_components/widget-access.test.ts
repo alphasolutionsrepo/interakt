@@ -49,8 +49,9 @@ describe('the chat widget card', () => {
 let experience: Record<string, unknown> = {};
 const turnPreviewOn = () => {};
 const turnPreviewOff = () => {};
+const regenerateToken = async () => {};
 vi.mock('../_lib/hooks/useAIExperiences', () => ({
-  useAIExperience: () => ({ experience, isLoading: false, isError: false, turnPreviewOn, turnPreviewOff, isChangingPreview: false }),
+  useAIExperience: () => ({ experience, isLoading: false, isError: false, turnPreviewOn, turnPreviewOff, isChangingPreview: false, regenerateToken, isRegeneratingToken: false }),
 }));
 // Stands in for the card (tested alone) and records what the page gives it
 const cardProps: Record<string, unknown>[] = [];
@@ -107,6 +108,6 @@ describe('the chat experience page: the preview page', () => {
     cardProps.length = 0;
     page(false);
     expect(cardProps).toHaveLength(1);
-    expect(cardProps[0]).toMatchObject({ kind: 'chat', experience, turnOn: turnPreviewOn, turnOff: turnPreviewOff, isChanging: false });
+    expect(cardProps[0]).toMatchObject({ kind: 'chat', experience, turnOn: turnPreviewOn, turnOff: turnPreviewOff, turnOffAndRenewToken: regenerateToken, isChanging: false });
   });
 });

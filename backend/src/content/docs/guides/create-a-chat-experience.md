@@ -115,7 +115,7 @@ See [Embed widgets](../concepts/embed-widgets) for every option.
 
 ### Or share a preview page
 
-To show the chat working without pasting anything anywhere, open the **Preview page** card on the experience's page and choose **Turn on preview page**. Interakt makes a link to a page of its own that shows the chat. Anyone with the link can chat with the experience for 30 days, without signing in (their questions use AI tokens); the card shows the date the link works until. **Turn off** ends the link at once, and **Make a new link** replaces it with a new one. Someone who already opened the page can keep using the experience until you choose **Regenerate Token** at the top of the experience's page; do that too when it must stop for everyone. You need permission to edit chat experiences.
+To show the chat working without pasting anything anywhere, open the **Preview page** card on the experience's page and choose **Turn on preview page**. Interakt makes a link to a page of its own that shows the chat. Anyone with the link can chat with the experience for 30 days, without signing in (their questions use AI tokens); the card shows the date the link works until. **Turn off** ends the link at once, and **Make a new link** replaces it with a new one. Someone who already opened the page can keep using the experience until its access token is replaced, so choose **Turn off and make a new access token** when it must stop for everyone: it ends the link and replaces the token in one step, and every site using the current embed code must then be updated with the new token. You need permission to edit chat experiences.
 
 ## 10. Calling the chat API from a custom frontend
 

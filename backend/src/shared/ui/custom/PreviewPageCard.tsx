@@ -7,7 +7,7 @@ import { useBrowserOrigin } from '@/shared/hooks';
 
 import { ConfirmationDialog } from '@/components/ui/confirmation-dialog';
 import { Badge } from '@/components/ui/badge';
-import { BUILT_IN_MESSAGE, formatPreviewEnd, isPreviewExpired, PREVIEW_LINK_DAYS, previewPath, STILL_OPEN_NOTE } from '@/features/preview-page/preview-link';
+import { BUILT_IN_MESSAGE, formatPreviewEnd, isPreviewExpired, PREVIEW_LINK_DAYS, previewPath, RENEW_LABEL, RENEW_WARNING, STILL_OPEN_NOTE } from '@/features/preview-page/preview-link';
 import { ActionButton } from '@/shared/access/ActionControls';
 import { AreaOffNote } from '@/shared/access/AreaOffNote';
 import { useAccess } from '@/shared/access/useAccess';
@@ -15,6 +15,7 @@ import { CollapsibleCard } from '@/shared/ui/custom/CollapsibleCard';
 import { CopyButton } from '@/shared/ui/custom/CopyButton';
 
 const ACTION = { search: 'search-experiences.preview', chat: 'ai-experiences.preview' } as const;
+const TOKEN_ACTION = { search: 'search-experiences.token', chat: 'ai-experiences.token' } as const;
 
 interface PreviewPageCardProps {
   kind: 'search' | 'chat';
@@ -28,6 +29,8 @@ interface PreviewPageCardProps {
   };
   turnOn: () => Promise<unknown>;
   turnOff: () => Promise<unknown>;
+  /** Regenerates the access token, which also turns the preview off (the server does both in one step) */
+  turnOffAndRenewToken: () => Promise<unknown>;
   isChanging: boolean;
 }
 
@@ -36,9 +39,10 @@ interface PreviewPageCardProps {
  * anyone with the link. Off by default. Turning it on (or making a new link) asks first, since
  * anyone with the link can then use the experience; Off takes effect at once.
  */
-export function PreviewPageCard({ kind, experience, turnOn, turnOff, isChanging }: PreviewPageCardProps) {
-  const { areaOn, isLoading } = useAccess();
+export function PreviewPageCard({ kind, experience, turnOn, turnOff, turnOffAndRenewToken, isChanging }: PreviewPageCardProps) {
+  const { areaOn, isLoading, canDo } = useAccess();
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [renewOpen, setRenewOpen] = useState(false);
   const origin = useBrowserOrigin();
 
   const area = kind === 'search' ? 'search' : 'chat';
@@ -110,6 +114,10 @@ export function PreviewPageCard({ kind, experience, turnOn, turnOff, isChanging 
                 <ActionButton action={ACTION[kind]} builtIn={experience.isBuiltIn} size="sm" variant="outline" disabled={isChanging || experience.isBuiltIn} onClick={() => setConfirmOpen(true)}>
                   {expired ? 'Turn on again' : 'Make a new link'}
                 </ActionButton>
+                {/* Needs both permissions (they are the same today): the token's and the preview page's */}
+                <ActionButton action={TOKEN_ACTION[kind]} builtIn={experience.isBuiltIn} size="sm" variant="outline" disabled={isChanging || !canDo(ACTION[kind])} onClick={() => setRenewOpen(true)}>
+                  {RENEW_LABEL}
+                </ActionButton>
               </>
             )}
           </div>
@@ -123,6 +131,14 @@ export function PreviewPageCard({ kind, experience, turnOn, turnOff, isChanging 
         description={`${isOn ? `This makes a new link that works for ${PREVIEW_LINK_DAYS} days. The link you have now stops working.` : `This makes a link that works for ${PREVIEW_LINK_DAYS} days. Anyone who has it can ${things} this experience without signing in, so share it only with people you trust.`} You can turn it off at any time; the link stops working at once. ${STILL_OPEN_NOTE}`}
         actionLabel={isOn ? 'Make a new link' : 'Turn on'}
         onConfirm={() => void turnOn()}
+      />
+      <ConfirmationDialog
+        open={renewOpen}
+        onOpenChange={setRenewOpen}
+        title={`${RENEW_LABEL} for ${experience.name}?`}
+        description={RENEW_WARNING}
+        actionLabel={RENEW_LABEL}
+        onConfirm={() => void turnOffAndRenewToken()}
       />
     </>
   );

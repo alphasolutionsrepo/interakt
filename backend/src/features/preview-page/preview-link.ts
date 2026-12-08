@@ -61,4 +61,9 @@ export const BUILT_IN_MESSAGE = 'This is a built-in experience, which has no pre
  * What turning the preview off does not do: the page gave its visitors the experience's access
  * token, which keeps working until it is regenerated. Said wherever turning it off is offered.
  */
-export const STILL_OPEN_NOTE = 'Someone who already opened the page can keep using the experience until you choose Regenerate Token at the top of this page.';
+export const STILL_OPEN_NOTE = 'Someone who already opened the page can keep using the experience until its access token is replaced: choose the Turn off and make a new access token button to end the link and replace the token together.';
+
+/** The one action that turns the preview off and makes a new access token (the server does it with the Regenerate Token route) */
+export const RENEW_LABEL = 'Turn off and make a new access token';
+export const RENEW_WARNING =
+  'The preview link stops working at once, and the access token is replaced, so people who already opened the page lose access too. Every website or app that uses this experience\'s current embed code must be updated with the new token, or it stops working.';

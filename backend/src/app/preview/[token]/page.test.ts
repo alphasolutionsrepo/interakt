@@ -87,6 +87,25 @@ describe('the preview page of a valid link', () => {
     expect(await text(token)).toContain(experience.name);
   });
 
+  it('themes the page from the chat experience\'s own appearance settings: a header band in its colour, its name and welcome text', async () => {
+    const experience = await makeChat();
+    await testDb.db.update(aiExperiences).set({ accessConfig: { embedConfig: { primaryColor: '#123456', welcomeDescription: 'Ask us anything', logoUrl: 'https://example.com/l.png' } } as never }).where(eq(aiExperiences.id, experience.id));
+    const { token } = await turnPreviewOn('chat', experience.id, U);
+    const html = renderToStaticMarkup((await page(token)) as ReactElement);
+    expect(html).toContain('background:#123456');
+    expect(html).toContain('color:#ffffff');
+    expect(html).toContain('Ask us anything');
+    expect(html).toContain('src="https://example.com/l.png"');
+  });
+
+  it('uses the default look for a search experience, which keeps no appearance settings', async () => {
+    const experience = await makeSearch();
+    const { token } = await turnPreviewOn('search', experience.id, U);
+    const html = renderToStaticMarkup((await page(token)) as ReactElement);
+    expect(html).toContain('bg-primary');
+    expect(html).not.toContain('background:#');
+  });
+
   it('holds the experience access token and no other secret', async () => {
     const experience = await makeSearch();
     const { token } = await turnPreviewOn('search', experience.id, U);

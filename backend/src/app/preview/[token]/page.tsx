@@ -16,6 +16,7 @@ import { PreviewWidget } from './_components/PreviewWidget';
 
 import { EXPIRED_TEXT, UNAVAILABLE_TEXT } from '@/features/preview-page/preview-link';
 import { lookupPreview } from '@/features/preview-page/preview-page.service';
+import { previewTheme } from '@/features/preview-page/preview-theme';
 import { previewWidgetProps } from '@/features/preview-page/preview-widget-config';
 import { toAppError } from '@/shared/errors/to-app-error';
 import { createLogger } from '@/shared/logger/logger';
@@ -58,13 +59,32 @@ export default async function PreviewPage({ params }: { params: Promise<{ token:
     embedConfig: found.embedConfig,
   });
 
+  const theme = previewTheme(found.embedConfig);
+
   return (
-    <div className="mx-auto min-h-screen max-w-3xl px-4 py-6">
-      <header className="border-b border-border pb-3">
-        <h1 className="text-lg font-semibold">{found.name}</h1>
+    <div
+      className={`min-h-screen ${theme.page ? '' : 'bg-background text-foreground'}`}
+      style={{ ...(theme.page ?? {}), ...(theme.tint ? { backgroundImage: `linear-gradient(${theme.tint}, ${theme.tint})` } : {}) }}
+    >
+      <header
+        className={`border-b border-border/60 ${theme.band ? '' : 'bg-primary text-primary-foreground'}`}
+        style={theme.band ?? undefined}
+      >
+        <div className="mx-auto flex max-w-3xl items-center gap-4 px-4 py-6">
+          {theme.logoUrl && (
+            // eslint-disable-next-line @next/next/no-img-element -- the experience's own logo address, which may be any site
+            <img src={theme.logoUrl} alt="" referrerPolicy="no-referrer" className="h-10 w-auto max-w-[8rem] rounded object-contain" />
+          )}
+          <div className="min-w-0">
+            <h1 className="text-xl font-semibold tracking-tight">{found.name}</h1>
+            {theme.tagline && <p className="mt-1 text-sm opacity-90">{theme.tagline}</p>}
+          </div>
+        </div>
       </header>
-      <main className="py-6">
-        <PreviewWidget {...widgetProps} />
+      <main className="mx-auto max-w-3xl px-4 py-8">
+        <div className="rounded-2xl border border-border/60 p-4 shadow-sm" style={theme.panelBackground ? { backgroundColor: theme.panelBackground } : undefined}>
+          <PreviewWidget {...widgetProps} />
+        </div>
       </main>
     </div>
   );

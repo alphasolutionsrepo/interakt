@@ -274,7 +274,8 @@ export function AIExperienceDetail({ id, basePath = '/ai-experiences', listPath 
           experience={experience}
           turnOn={turnPreviewOn}
           turnOff={turnPreviewOff}
-          isChanging={isChangingPreview}
+          turnOffAndRenewToken={regenerateToken}
+          isChanging={isChangingPreview || isRegeneratingToken}
         />
       </div>
 
