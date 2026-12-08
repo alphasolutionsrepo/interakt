@@ -16,22 +16,21 @@ import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ADMIN_ROLE_ID } from '@/features/access/permissions';
-import * as overrideRoute from '@/app/api/ai-experiences/[id]/prompt-overrides/route';
+import { SYSTEM_DEFAULT_TEMPLATES, shippedDefaultFor } from './prompt-template.defaults';
+import * as repo from './prompt-template.repository';
+import { invalidateTemplateCache, resolveTemplate } from './prompt-template.resolver';
+import { seedSystemDefaults } from './prompt-template.service';
+
 import * as overrideStepRoute from '@/app/api/ai-experiences/[id]/prompt-overrides/[step]/route';
-import * as promptsRoute from '@/app/api/prompt-templates/route';
+import * as overrideRoute from '@/app/api/ai-experiences/[id]/prompt-overrides/route';
 import * as rollbackRoute from '@/app/api/prompt-templates/[id]/rollback/route';
+import * as promptsRoute from '@/app/api/prompt-templates/route';
 import { aiExperiences } from '@/db/schema/ai-experience.schema';
 import { aiExperiencePromptOverrides, promptTemplates } from '@/db/schema/prompt-templates.schema';
 import { roles } from '@/db/schema/roles.schema';
 import { user } from '@/db/schema/users.schema';
+import { ADMIN_ROLE_ID } from '@/features/access/permissions';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
-
-import { SYSTEM_DEFAULT_TEMPLATES, shippedDefaultFor } from './prompt-template.defaults';
-import { invalidateTemplateCache, resolveTemplate } from './prompt-template.resolver';
-import * as repo from './prompt-template.repository';
-import { seedSystemDefaults } from './prompt-template.service';
-
 import { type LogLine } from '@/shared/test/log-recorder';
 
 let testDb: AppTestDb;

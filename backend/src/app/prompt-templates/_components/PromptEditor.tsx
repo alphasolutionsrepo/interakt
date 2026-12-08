@@ -22,8 +22,12 @@
  *   save is just a version, and the editor says an Admin makes it live.
  */
 
-import { useState } from 'react';
 import { AlertTriangle, Loader2, Save, X } from 'lucide-react';
+import { useState } from 'react';
+
+import type { PromptTemplate } from '../_lib/api-client';
+import { editorSaveInput, wantsMakeLive } from '../_lib/save-input';
+import { MAX_TEMPLATE_LENGTH, validateTemplateContent } from '../_lib/template-variables';
 
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -31,14 +35,9 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-
-import { editorSaveInput, wantsMakeLive } from '../_lib/save-input';
-import { MAX_TEMPLATE_LENGTH, validateTemplateContent } from '../_lib/template-variables';
-
 import { contentProblems } from '@/features/prompt-templates/prompt-template.content-check';
 import { useAdminActionGate } from '@/shared/access/ActionControls';
 
-import type { PromptTemplate } from '../_lib/api-client';
 
 interface Props {
   template: PromptTemplate;

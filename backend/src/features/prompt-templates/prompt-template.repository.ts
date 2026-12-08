@@ -5,6 +5,7 @@
  */
 
 import { eq, and, desc, max } from 'drizzle-orm';
+
 import { db } from '@/db/index';
 import { promptTemplates, aiExperiencePromptOverrides } from '@/db/schema/prompt-templates.schema';
 import type { NewPromptTemplate } from '@/db/schema/prompt-templates.schema';

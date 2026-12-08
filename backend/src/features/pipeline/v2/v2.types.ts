@@ -8,8 +8,9 @@
  */
 
 import type { PipelineStreamEvent, TokenUsage, ResultMemoryStore, ResultMemoryEntry } from '../pipeline.types';
-import type { ToolParameterSchema } from '@/features/ai-service/ai-service.types';
+
 import type { ToolDisplayConfig } from '@/db/schema/tools.schema';
+import type { ToolParameterSchema } from '@/features/ai-service/ai-service.types';
 
 // ============================================================================
 // S2: CONTEXT ASSEMBLY

@@ -24,11 +24,12 @@ vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({
 // IMPORTS
 // ============================================================================
 
-import { resolveTemplate } from '@/features/prompt-templates/prompt-template.resolver';
 import { planTurn, _validatePlan, _buildSystemPrompt, _buildUserPrompt } from './turn-planner';
 import type { TurnPlannerDeps, ChatFn } from './turn-planner';
 import type { TurnPlannerInput, ToolSummary } from './v2.types';
+
 import type { ChatResult } from '@/features/ai-service/ai-service.types';
+import { resolveTemplate } from '@/features/prompt-templates/prompt-template.resolver';
 
 // ============================================================================
 // FIXTURES

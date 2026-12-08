@@ -6,16 +6,17 @@
  * Handles template CRUD, versioning, seeding, and cache management.
  */
 
+import { contentProblems, liveCheck } from './prompt-template.content-check';
+import { SYSTEM_DEFAULT_TEMPLATES } from './prompt-template.defaults';
+import { isOperatorChosen } from './prompt-template.operator-chosen';
+import * as repo from './prompt-template.repository';
+import { invalidateTemplateCache, invalidateTemplateCacheForStep } from './prompt-template.resolver';
+import type { PromptTemplateStep } from './prompt-template.types';
+
 import { AccessDeniedError } from '@/features/access/access-policy';
 import { PROMPT_DEFAULT_REFUSAL } from '@/features/access/permissions';
 import { ConflictError, NotFoundError, ValidationError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
-import { contentProblems, liveCheck } from './prompt-template.content-check';
-import { isOperatorChosen } from './prompt-template.operator-chosen';
-import * as repo from './prompt-template.repository';
-import { invalidateTemplateCache, invalidateTemplateCacheForStep } from './prompt-template.resolver';
-import { SYSTEM_DEFAULT_TEMPLATES } from './prompt-template.defaults';
-import type { PromptTemplateStep } from './prompt-template.types';
 
 const logger = createLogger('prompt-template-service');
 

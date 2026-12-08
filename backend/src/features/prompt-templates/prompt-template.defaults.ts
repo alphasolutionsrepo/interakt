@@ -14,8 +14,9 @@
  * The full text (scaffolding + placeholders + editable sections) is the versioned artifact.
  */
 
-import type { PromptTemplateMetadata } from '@/db/schema/prompt-templates.schema';
 import type { PromptTemplateStep } from './prompt-template.types';
+
+import type { PromptTemplateMetadata } from '@/db/schema/prompt-templates.schema';
 
 export interface SystemDefaultTemplate {
   step: PromptTemplateStep;

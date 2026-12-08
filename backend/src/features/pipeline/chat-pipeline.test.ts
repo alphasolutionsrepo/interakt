@@ -52,15 +52,15 @@ vi.mock('@/features/sessions/summarization.service', () => ({ summarizeSession: 
 vi.mock('@/features/feature-switches/feature-switches.service', async () => (await import('@/shared/test/feature-switches-stub')).featureSwitchesService);
 vi.mock('@/features/user-memories/memory-extraction.service', () => ({ extractMemoriesFromSession: mocks.extractMemoriesFromSession }));
 
-import { currentVisitorInputs } from '@/features/telemetry/redact-visitor-text';
-import { getAnalyticsSourceContext } from '@/features/analytics/analytics-source-context';
 
 import { runChatPipeline } from './chat-pipeline';
 
-import { featureSwitchesStub } from '@/shared/test/feature-switches-stub';
 
 import type { AIExperienceWithTools } from '@/features/ai-experience/ai-experience.types';
 import type { ChatResult } from '@/features/ai-service/ai-service.types';
+import { getAnalyticsSourceContext } from '@/features/analytics/analytics-source-context';
+import { currentVisitorInputs } from '@/features/telemetry/redact-visitor-text';
+import { featureSwitchesStub } from '@/shared/test/feature-switches-stub';
 
 // ============================================================================
 // FIXTURES

@@ -16,13 +16,14 @@
  * tests that never reach a database can load it.
  */
 
+import { shippedDefaultFor } from './prompt-template.defaults';
+import { renderTemplate } from './prompt-template.renderer';
+import type { PromptTemplateStep } from './prompt-template.types';
+
 import { ATTR } from '@/features/telemetry/attribute-keys';
 import { addSpanAttributes } from '@/features/telemetry/tracing-utils';
 import { createLogger } from '@/shared/logger/logger';
 
-import { shippedDefaultFor } from './prompt-template.defaults';
-import { renderTemplate } from './prompt-template.renderer';
-import type { PromptTemplateStep } from './prompt-template.types';
 
 const logger = createLogger('prompt-template:step-prompt');
 

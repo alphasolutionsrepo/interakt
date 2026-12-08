@@ -11,17 +11,24 @@
  *  - failures: a lookup that fails is a logged warning, and the shipped text is used.
  */
 
-import { eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
+
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { ParamExtractionStep } from './action-steps/param-extraction.step';
+import { extractParameters, _buildSystemPrompt as extractionPrompt } from './param-extraction';
+import { synthesizeLightweightResponse, synthesizeResponse } from './response-synthesis';
+import { _buildSystemPrompt as plannerPrompt } from './turn-planner';
+import type { ActionResult, ParamExtractionInput, SynthesisInput, TurnPlannerInput } from './v2.types';
 
 import { aiExperiences } from '@/db/schema/ai-experience.schema';
 import { aiExperiencePromptOverrides, promptTemplates } from '@/db/schema/prompt-templates.schema';
-import { ADMIN_ROLE_ID } from '@/features/access/permissions';
 import { user } from '@/db/schema/users.schema';
+import { ADMIN_ROLE_ID } from '@/features/access/permissions';
+import { renderTemplate } from '@/features/prompt-templates/prompt-template.renderer';
 import { invalidateTemplateCache } from '@/features/prompt-templates/prompt-template.resolver';
 import { seedSystemDefaults, createVersion, setExperienceOverride } from '@/features/prompt-templates/prompt-template.service';
-import { renderTemplate } from '@/features/prompt-templates/prompt-template.renderer';
 import type { PromptTemplateStep } from '@/features/prompt-templates/prompt-template.types';
 import { ATTR } from '@/features/telemetry/attribute-keys';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
@@ -40,11 +47,6 @@ vi.mock('@/features/prompt-templates/prompt-template.renderer', async (importOri
 const spanAttributes = vi.hoisted(() => vi.fn());
 vi.mock('@/features/telemetry/tracing-utils', () => ({ addSpanAttributes: spanAttributes }));
 
-import { ParamExtractionStep } from './action-steps/param-extraction.step';
-import { extractParameters, _buildSystemPrompt as extractionPrompt } from './param-extraction';
-import { synthesizeLightweightResponse, synthesizeResponse } from './response-synthesis';
-import { _buildSystemPrompt as plannerPrompt } from './turn-planner';
-import type { ActionResult, ParamExtractionInput, SynthesisInput, TurnPlannerInput } from './v2.types';
 
 let adminId: string;
 beforeAll(async () => {

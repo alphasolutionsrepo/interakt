@@ -9,10 +9,11 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { shippedDefaultFor } from './prompt-template.defaults';
+
 import { promptTemplates } from '@/db/schema/prompt-templates.schema';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 
-import { shippedDefaultFor } from './prompt-template.defaults';
 
 let testDb: AppTestDb;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; } }));

@@ -2,12 +2,13 @@
 
 import { Variable } from 'lucide-react';
 
+import type { PromptVariable } from '../_lib/api-client';
+import { SOURCE_COLORS } from '../_lib/template-display';
+
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 
-import { SOURCE_COLORS } from '../_lib/template-display';
 
-import type { PromptVariable } from '../_lib/api-client';
 
 // ============================================================================
 // VARIABLE LEGEND

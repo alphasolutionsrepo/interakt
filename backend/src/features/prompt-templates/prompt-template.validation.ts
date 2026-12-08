@@ -1,8 +1,9 @@
 // src/features/prompt-templates/prompt-template.validation.ts
 
+import { MAX_TEMPLATE_LENGTH } from './prompt-template.syntax';
+
 import { z } from '@/shared/validation/zod';
 
-import { MAX_TEMPLATE_LENGTH } from './prompt-template.syntax';
 
 // ============================================================================
 // CONSTANTS

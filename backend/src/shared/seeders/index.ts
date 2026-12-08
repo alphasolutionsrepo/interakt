@@ -7,10 +7,11 @@
  * Called from instrumentation.ts on server startup (if enabled).
  */
 
-import { createLogger } from '@/shared/logger/logger';
 import { seedAIProviders, verifySeededProviders } from './ai-providers/index';
-import { seedSystemDefaults as seedPromptTemplates } from '@/features/prompt-templates/prompt-template.service';
 import type { SeedingResult, SeedOptions, SeedOperationResult } from './seeder.types';
+
+import { seedSystemDefaults as seedPromptTemplates } from '@/features/prompt-templates/prompt-template.service';
+import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('seeder');
 

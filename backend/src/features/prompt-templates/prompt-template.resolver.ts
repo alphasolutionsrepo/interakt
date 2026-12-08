@@ -14,13 +14,14 @@
 
 import { and, eq } from 'drizzle-orm';
 
+import type { PromptTemplateStep, ResolvedTemplate } from './prompt-template.types';
+
 import { db } from '@/db/index';
 import { aiExperiencePromptOverrides, promptTemplates } from '@/db/schema/prompt-templates.schema';
+import type { PromptTemplate } from '@/db/schema/prompt-templates.schema';
 import { CacheManager } from '@/shared/cache/cache-manager';
 import { createLogger } from '@/shared/logger/logger';
 
-import type { PromptTemplateStep, ResolvedTemplate } from './prompt-template.types';
-import type { PromptTemplate } from '@/db/schema/prompt-templates.schema';
 
 const logger = createLogger('prompt-template:resolver');
 
