@@ -11,8 +11,9 @@ import { UserMenu } from './user-menu';
 import { uiAccess } from '@/shared/test/ui-access-stub';
 
 vi.mock('@/shared/access/useAccess', async () => (await import('@/shared/test/ui-access-stub')).useAccessModule);
+const sessionUser = vi.hoisted(() => ({ value: { id: 'me', firstName: 'Ann', lastName: 'Lee', email: 'ann@x.test' } as Record<string, string> }));
 vi.mock('next-auth/react', () => ({
-  useSession: () => ({ status: 'authenticated', data: { user: { id: 'me', firstName: 'Ann', lastName: 'Lee', email: 'ann@x.test' } } }),
+  useSession: () => ({ status: 'authenticated', data: { user: sessionUser.value } }),
   signOut: () => {},
 }));
 vi.mock('next/navigation', () => ({ usePathname: () => '/dashboard' }));
@@ -20,7 +21,7 @@ vi.mock('next/navigation', () => ({ usePathname: () => '/dashboard' }));
 vi.mock('@/components/ui/dropdown-menu', () => {
   const pass = ({ children }: { children?: unknown }) => children ?? null;
   return {
-    DropdownMenu: pass, DropdownMenuTrigger: () => null, DropdownMenuContent: pass, DropdownMenuLabel: pass,
+    DropdownMenu: pass, DropdownMenuTrigger: pass, DropdownMenuContent: pass, DropdownMenuLabel: pass,
     DropdownMenuSeparator: () => null, DropdownMenuItem: pass,
   };
 });
@@ -28,7 +29,10 @@ vi.mock('@/components/ui/dropdown-menu', () => {
 const render = () => renderToStaticMarkup(createElement(UserMenu));
 
 describe('the user menu', () => {
-  beforeEach(() => uiAccess.hold());
+  beforeEach(() => {
+    uiAccess.hold();
+    sessionUser.value = { id: 'me', firstName: 'Ann', lastName: 'Lee', email: 'ann@x.test' };
+  });
 
   it('links to Connected AI apps with "AI apps: admin access" on', () => {
     const html = render();
@@ -41,5 +45,11 @@ describe('the user menu', () => {
     const html = render();
     expect(html).toContain('Connected AI apps');
     expect(html).toContain('href="/account/ai-apps"');
+  });
+
+  it('shows initials to click at the top right, from the email address when the person has no name', () => {
+    expect(render()).toMatch(/>AL</);
+    sessionUser.value = { id: 'me', firstName: '', lastName: '', email: 'zoe@x.test' };
+    expect(render()).toMatch(/>Z</);
   });
 });

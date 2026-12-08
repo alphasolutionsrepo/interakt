@@ -21,6 +21,7 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { CONNECTED_AI_APPS_HREF } from '@/features/mcp-oauth/oauth-config'
 import { activityStore } from '@/shared/activity/activity-store'
 import { handleApiResponse } from '@/shared/api/api-error'
 
@@ -75,7 +76,8 @@ export function UserMenu() {
     }
 
     const { user } = session
-    const initials = `${user.firstName?.charAt(0) || ''}${user.lastName?.charAt(0) || ''}`.toUpperCase()
+    // Never empty: the AI apps' code message sends people to "your initials at the top right"
+    const initials = (`${user.firstName?.charAt(0) || ''}${user.lastName?.charAt(0) || ''}` || user.email?.charAt(0) || '?').toUpperCase()
 
     return (
         <>
@@ -105,7 +107,7 @@ export function UserMenu() {
                 </DropdownMenuItem>
                 {/* Always there, switch or not: apps stay connected when "AI apps: admin access" is switched off, and this is where they are removed */}
                 <DropdownMenuItem asChild>
-                    <Link href="/account/ai-apps">
+                    <Link href={CONNECTED_AI_APPS_HREF}>
                         <Bot className="mr-2 h-4 w-4" />
                         <span>Connected AI apps</span>
                     </Link>
