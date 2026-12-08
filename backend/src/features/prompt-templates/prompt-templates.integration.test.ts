@@ -106,6 +106,36 @@ const PLANNER = 'turn_planner';
 const plannerText = (extra = 'Extra line.') => `${shippedDefaultFor(PLANNER)!.content}\n${extra}`;
 
 /** A version stored before the content checks existed: uses a variable the step does not have */
+async function storeText(parent: typeof promptTemplates.$inferSelect, content: string) {
+  const version = Math.max(...(await rows(PLANNER)).map((r) => r.version)) + 1;
+  const [row] = await testDb.db.insert(promptTemplates).values({
+    step: PLANNER, version, parentId: parent.id, content,
+    metadata: parent.metadata, status: 'active', isSystemDefault: false,
+  }).returning();
+  return row;
+}
+
+/** The previous release's turn planner v1 text (from the first commit of the defaults file) */
+const OLD_PLANNER_V1 = `You are a turn planner for an AI assistant.
+
+## Your job
+Analyze the user's message in the context of the conversation and decide
+what actions to take using the available tools.
+
+## Available tools
+{{toolList}}
+
+<!-- section:rules -->
+## Rules
+1. Select tool(s) from the available list. Use exact tool slugs.
+2. Order actions logically — if action 2 needs results from action 1, mark dependsOnPrevious=true.
+<!-- /section:rules -->
+
+{{#if businessDomain}}
+## Business domain
+{{businessDomain}}
+{{/if}}`;
+
 async function storeBadVersion(parent: typeof promptTemplates.$inferSelect, status: 'active' | 'archived' = 'active') {
   const [bad] = await testDb.db.insert(promptTemplates).values({
     step: PLANNER, version: 2, parentId: parent.id, content: `${parent.content}\n{{notAVariable}}`,
@@ -496,15 +526,56 @@ describe('who may change prompts', () => {
     expect(logs.filter((l) => l.level === 'info')).toHaveLength(1);
   });
 
-  it('refuses to make a stored version live when it fails the content checks, with the same message as a save', async () => {
+  it('makes a stored version with an unknown variable live, with a warning', async () => {
     await seedSystemDefaults();
     const [v1] = await rows(PLANNER);
-    const bad = await storeBadVersion(v1);
+    const old = await storeBadVersion(v1);
     as(admin);
-    const res = await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: bad.id }, { id: v1.id });
+    const res = await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: old.id }, { id: v1.id });
+    expect(res.status).toBe(200);
+    expect(JSON.stringify(res.body)).toContain('notAVariable');
+    expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([old.id]);
+  });
+
+  it('makes the previous release\'s shipped v1 live again', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const old = await storeText(v1, OLD_PLANNER_V1);
+    as(admin);
+    const res = await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: old.id }, { id: v1.id });
+    expect(res.status).toBe(200);
+    expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([old.id]);
+  });
+
+  it('refuses to make a stored version live when it misses a required variable, naming it', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const old = await storeText(v1, 'No tools here.');
+    as(admin);
+    const res = await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: old.id }, { id: v1.id });
     expect(res.status).toBe(400);
-    expect(JSON.stringify(res.body)).toContain('These variables do not exist for this step: notAVariable');
+    expect(JSON.stringify(res.body)).toContain('The prompt must use: toolList');
     expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([v1.id]);
+  });
+
+  it('refuses to make a stored version live when it has an unclosed {{#if}}', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const old = await storeText(v1, '{{toolList}}\n{{#if businessDomain}}open');
+    as(admin);
+    const res = await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: old.id }, { id: v1.id });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).toContain('{{#if');
+    expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([v1.id]);
+  });
+
+  it('makes a stored version over the save length limit live (the limit is for saves)', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const old = await storeText(v1, `{{toolList}}\n${'x'.repeat(60_000)}`);
+    as(admin);
+    const res = await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: old.id }, { id: v1.id });
+    expect(res.status).toBe(200);
   });
 
   it('answers 409 (try again), not 500, when making a version live collides with another change', async () => {
@@ -617,20 +688,38 @@ describe('experience overrides', () => {
     expect((await call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step: PLANNER, templateId: ghost }, { id: exp })).status).toBe(404);
   });
 
-  it('refuses an override to a stored version that fails the content checks, and to one that is not active', async () => {
+  it('sets an override to a stored version with an unknown variable (with a warning), and to the previous release\'s v1', async () => {
     await seedSystemDefaults();
     const [v1] = await rows(PLANNER);
     const bad = await storeBadVersion(v1);
     const exp = await experience();
     as(admin);
     const put = (templateId: string) => call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step: PLANNER, templateId }, { id: exp });
+    const withUnknown = await put(bad.id);
+    expect(withUnknown.status).toBe(200);
+    expect(JSON.stringify(withUnknown.body)).toContain('notAVariable');
+    const old = await storeText(v1, OLD_PLANNER_V1);
+    expect((await put(old.id)).status).toBe(200);
+  });
 
-    const unchecked = await put(bad.id);
-    expect(unchecked.status).toBe(400);
-    expect(JSON.stringify(unchecked.body)).toContain('These variables do not exist for this step: notAVariable');
+  it('refuses an override to a stored version that would break the step, naming the problem, and to one that is not active', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const exp = await experience();
+    as(admin);
+    const put = (templateId: string) => call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step: PLANNER, templateId }, { id: exp });
 
-    await testDb.db.update(promptTemplates).set({ status: 'archived', content: v1.content }).where(eq(promptTemplates.id, bad.id));
-    const archived = await put(bad.id);
+    const missing = await put((await storeText(v1, 'No tools here.')).id);
+    expect(missing.status).toBe(400);
+    expect(JSON.stringify(missing.body)).toContain('The prompt must use: toolList');
+
+    const unclosedRow = await storeText(v1, '{{toolList}}\n{{#if businessDomain}}open');
+    const unclosed = await put(unclosedRow.id);
+    expect(unclosed.status).toBe(400);
+    expect(JSON.stringify(unclosed.body)).toContain('{{#if');
+
+    await testDb.db.update(promptTemplates).set({ status: 'archived' }).where(eq(promptTemplates.id, unclosedRow.id));
+    const archived = await put(unclosedRow.id);
     expect(archived.status).toBe(400);
     expect(JSON.stringify(archived.body)).toContain('not an active version of this step');
 

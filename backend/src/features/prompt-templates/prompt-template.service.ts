@@ -10,7 +10,7 @@ import { AccessDeniedError } from '@/features/access/access-policy';
 import { PROMPT_DEFAULT_REFUSAL } from '@/features/access/permissions';
 import { ConflictError, NotFoundError, ValidationError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
-import { contentProblems } from './prompt-template.content-check';
+import { contentProblems, liveCheck } from './prompt-template.content-check';
 import { isOperatorChosen } from './prompt-template.operator-chosen';
 import * as repo from './prompt-template.repository';
 import { invalidateTemplateCache, invalidateTemplateCacheForStep } from './prompt-template.resolver';
@@ -29,10 +29,22 @@ async function saveOrConflict<T>(save: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Text stored before the checks existed must pass them too before it goes live. */
+/** New text must pass every check before it is saved. */
 function assertContentOk(step: string, content: string) {
   const problems = contentProblems(step, content);
   if (problems.length > 0) throw new ValidationError(problems.join(' '));
+}
+
+/**
+ * An existing version made live is refused only for what would break the step. Text stored
+ * before the checks existed may name variables the step no longer fills; those render empty,
+ * so they come back as warnings.
+ */
+function assertLiveOk(step: string, content: string, context: Record<string, unknown>): string[] {
+  const { problems, warnings } = liveCheck(step, content);
+  if (problems.length > 0) throw new ValidationError(problems.join(' '));
+  if (warnings.length > 0) logger.warn('Version made live uses variables the step does not fill', { step, ...context, warnings });
+  return warnings;
 }
 
 // ============================================================================
@@ -142,7 +154,7 @@ export async function rollbackSystemDefault(targetVersionId: string, promotedBy?
   const target = await repo.getById(targetVersionId);
   if (!target) throw new NotFoundError('Target template not found');
   if (target.status !== 'active') throw new ValidationError('Only an active version can be made the default.');
-  assertContentOk(target.step, target.content);
+  const warnings = assertLiveOk(target.step, target.content, { versionId: target.id });
 
   const promoted = await saveOrConflict(() => repo.setSystemDefault(target.id, target.step, promotedBy));
   invalidateTemplateCacheForStep(target.step as PromptTemplateStep);
@@ -154,7 +166,7 @@ export async function rollbackSystemDefault(targetVersionId: string, promotedBy?
     promotedBy,
   });
 
-  return promoted;
+  return warnings.length > 0 ? { ...promoted, warnings } : promoted;
 }
 
 // ============================================================================
@@ -177,11 +189,11 @@ export async function setExperienceOverride(
     throw new ValidationError(`That template is for ${template.step}, not ${step}.`);
   }
   if (template.status !== 'active') throw new ValidationError('That version is not an active version of this step.');
-  assertContentOk(template.step, template.content);
+  const warnings = assertLiveOk(template.step, template.content, { versionId: template.id, experienceId });
 
   const result = await repo.setExperienceOverride(experienceId, step, templateId, setBy);
   invalidateTemplateCache();
-  return result;
+  return warnings.length > 0 ? { ...result, warnings } : result;
 }
 
 export async function removeExperienceOverride(experienceId: string, step: PromptTemplateStep) {
