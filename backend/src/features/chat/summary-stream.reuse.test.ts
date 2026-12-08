@@ -73,7 +73,7 @@ vi.mock('@/features/telemetry', () => ({
 vi.mock('@/features/chat/prompt-builder', () => ({ buildSummarySystemPrompt: () => 'system', formatFieldsForContext: () => '' }));
 vi.mock('@/features/telemetry/redact-visitor-text', async (importOriginal) => importOriginal());
 
-import { prepareSummary, createSummaryStream, SUMMARY_BUSY_CODE } from './summary-stream';
+import { prepareSummary, createSummaryStream, SUMMARY_BUSY_CODE, SUMMARY_FAILED_CODE } from './summary-stream';
 import { summarySlotsInUse } from './summary-slots';
 import { clearStoredSummaries, SUMMARY_REUSE_MAX_ENTRIES, SUMMARY_REUSE_MS } from './summary-reuse';
 
@@ -282,7 +282,7 @@ describe('a finished summary', () => {
     expect(prepareSummary(experience(), request({ query: 'q0' })).needsNewCall).toBe(true);
     expect(prepareSummary(experience(), request({ query: 'q1' })).needsNewCall).toBe(false);
     expect(prepareSummary(experience(), request({ query: `q${SUMMARY_REUSE_MAX_ENTRIES}` })).needsNewCall).toBe(false);
-  });
+  }, 30_000); // 501 whole summaries: about 3 s here, past the 5 s default on a slower machine
 
   it('is not stored when the model fails, and the next request asks the model again', async () => {
     const read = readAll(prepareSummary(experience(), request()).stream());
@@ -326,7 +326,9 @@ describe('a finished summary', () => {
       return JSON.parse(line.slice(line.indexOf('{')));
     };
     expect(errorOf(await starter)).toMatchObject({ code: 'UPSTREAM_AUTH', error: 'OpenAI rejected the credentials.' });
-    const plain = { type: 'error', error: "The AI summary isn't available right now.", code: SUMMARY_BUSY_CODE };
+    // Its own code: SUMMARY_BUSY means only that no place came free
+    const plain = { type: 'error', error: "The AI summary isn't available right now.", code: SUMMARY_FAILED_CODE };
+    expect(SUMMARY_FAILED_CODE).not.toBe(SUMMARY_BUSY_CODE);
     const joined = await liveJoiner;
     expect(errorOf(joined)).toEqual(plain);
     expect(joined).not.toMatch(/OpenAI|provider-secret-detail/);
