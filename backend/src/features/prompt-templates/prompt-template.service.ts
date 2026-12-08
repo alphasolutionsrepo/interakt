@@ -99,6 +99,7 @@ export async function createVersion(input: {
 
   const parent = await repo.getById(input.parentId);
   if (!parent) throw new NotFoundError('Parent template not found');
+  if (parent.status !== 'active') throw new ValidationError('That version is not an active version of this step.');
 
   assertContentOk(parent.step, input.content);
 
@@ -215,93 +216,31 @@ export async function removeExperienceOverride(experienceId: string, step: Promp
  * (step, version) or a second default, and that refusal means another copy already did it.
  */
 export async function seedSystemDefaults() {
-  let created = 0;
-  let upgraded = 0;
-  let skipped = 0;
+  const counts = { created: 0, upgraded: 0, skipped: 0 };
   const operatorOwned: string[] = [];
   const failed: string[] = [];
 
   for (const def of SYSTEM_DEFAULT_TEMPLATES) {
-    const existing = await repo.getSystemDefault(def.step);
-
-    if (!existing) {
-      try {
-        await repo.insertFirstDefault({
-          step: def.step as any,
-          parentId: null,
-          label: def.label,
-          content: def.content,
-          metadata: def.metadata,
-          status: 'active',
-        });
-        created++;
-      } catch (error) {
-        // Another app copy seeded this step first
-        if (repo.isDuplicateError(error)) {
-          skipped++;
-        } else {
-          // One step failing must not leave the others unseeded; it is reported once all have run
-          logger.error('Could not seed the system default prompt template', { step: def.step, error });
-          failed.push(def.step);
-        }
+    try {
+      const outcome = await seedStep(def);
+      if (outcome === 'operatorOwned') {
+        operatorOwned.push(def.step);
+        counts.skipped++;
+      } else {
+        counts[outcome]++;
       }
-      continue;
-    }
-
-    const operatorChosen = isOperatorChosen(existing);
-
-    // Already current. A label-only difference is corrected in place rather than by
-    // versioning: the label is not part of the versioned artifact, and a row whose label
-    // disagrees with its own version number misleads anyone choosing between templates.
-    if (existing.content === def.content) {
-      if (existing.label !== def.label && !operatorChosen) {
-        await repo.updateLabel(existing.id, def.label);
-        invalidateTemplateCacheForStep(def.step);
-        logger.info('Refreshed system default prompt template label', {
-          step: def.step,
-          version: existing.version,
-          label: def.label,
-        });
+    } catch (error) {
+      if (repo.isDuplicateError(error)) {
+        // Another app copy seeded or upgraded this step first
+        counts.skipped++;
+      } else {
+        // One step failing must not leave the others unseeded; it is reported once all have run
+        logger.error('Could not seed the system default prompt template', { step: def.step, error });
+        failed.push(def.step);
       }
-      skipped++;
-      continue;
     }
-
-    // A person chose this version — leave it alone and let the upgrade preflight
-    // tell them a newer shipped default exists.
-    if (operatorChosen) {
-      operatorOwned.push(def.step);
-      skipped++;
-      continue;
-    }
-
-    // Saved and promoted together, and only while the default is still the one read above:
-    // an app copy that got there first has already upgraded this step.
-    const next = await repo.createNextVersion(
-      {
-        step: def.step as any,
-        parentId: existing.id,
-        label: def.label,
-        content: def.content,
-        metadata: def.metadata,
-        status: 'active',
-      },
-      { promote: {}, onlyIfDefaultIs: existing.id },
-    );
-    if (!next) {
-      skipped++;
-      continue;
-    }
-    invalidateTemplateCacheForStep(def.step);
-
-    logger.info('Upgraded system default prompt template', {
-      step: def.step,
-      fromVersion: existing.version,
-      toVersion: next.version,
-      previousVersionId: existing.id,
-    });
-    upgraded++;
   }
+  const { created, upgraded, skipped } = counts;
 
   if (created > 0 || upgraded > 0) {
     // Resolved templates are cached; a promoted new version would otherwise keep serving the
@@ -320,4 +259,69 @@ export async function seedSystemDefaults() {
   }
 
   if (failed.length > 0) throw new Error(`Could not seed the prompt templates for: ${failed.join(', ')}`);
+}
+
+type SeedOutcome = 'created' | 'upgraded' | 'skipped' | 'operatorOwned';
+
+/** Seeds, upgrades or leaves alone one step's system default. Throws on failure; the caller decides what that means. */
+async function seedStep(def: (typeof SYSTEM_DEFAULT_TEMPLATES)[number]): Promise<SeedOutcome> {
+  const existing = await repo.getSystemDefault(def.step);
+
+  if (!existing) {
+    await repo.insertFirstDefault({
+      step: def.step as any,
+      parentId: null,
+      label: def.label,
+      content: def.content,
+      metadata: def.metadata,
+      status: 'active',
+    });
+    return 'created';
+  }
+
+  const operatorChosen = isOperatorChosen(existing);
+
+  // Already current. A label-only difference is corrected in place rather than by
+  // versioning: the label is not part of the versioned artifact, and a row whose label
+  // disagrees with its own version number misleads anyone choosing between templates.
+  if (existing.content === def.content) {
+    if (existing.label !== def.label && !operatorChosen) {
+      await repo.updateLabel(existing.id, def.label);
+      invalidateTemplateCacheForStep(def.step);
+      logger.info('Refreshed system default prompt template label', {
+        step: def.step,
+        version: existing.version,
+        label: def.label,
+      });
+    }
+    return 'skipped';
+  }
+
+  // A person chose this version — leave it alone and let the upgrade preflight
+  // tell them a newer shipped default exists.
+  if (operatorChosen) return 'operatorOwned';
+
+  // Saved and promoted together, and only while the default is still the one read above:
+  // an app copy that got there first has already upgraded this step.
+  const next = await repo.createNextVersion(
+    {
+      step: def.step as any,
+      parentId: existing.id,
+      label: def.label,
+      content: def.content,
+      metadata: def.metadata,
+      status: 'active',
+    },
+    { promote: {}, onlyIfDefaultIs: existing.id },
+  );
+  if (!next) return 'skipped';
+  invalidateTemplateCacheForStep(def.step);
+
+  logger.info('Upgraded system default prompt template', {
+    step: def.step,
+    fromVersion: existing.version,
+    toVersion: next.version,
+    previousVersionId: existing.id,
+  });
+  return 'upgraded';
 }

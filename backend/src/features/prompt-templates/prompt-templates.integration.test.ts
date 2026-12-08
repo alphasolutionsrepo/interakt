@@ -248,6 +248,26 @@ describe('seeding', () => {
     expect(await defaultOf(PLANNER)).toHaveLength(1);
   });
 
+  it('on an upgrade, a failure other than a duplicate does not stop the other steps either; one error names the failed step', async () => {
+    await seedSystemDefaults();
+    const [first, ...others] = SYSTEM_DEFAULT_TEMPLATES;
+    const originals = SYSTEM_DEFAULT_TEMPLATES.map((t) => t.content);
+    for (const t of SYSTEM_DEFAULT_TEMPLATES) t.content = `${t.content}\nA new shipped line.`;
+    const real = repo.createNextVersion;
+    const spy = vi.spyOn(repo, 'createNextVersion').mockImplementation(async (input, opts) => {
+      if (input.step === first.step) throw new Error('connection lost');
+      return real(input, opts);
+    });
+    try {
+      await expect(seedSystemDefaults()).rejects.toThrow(new RegExp(first.step));
+    } finally {
+      spy.mockRestore();
+      SYSTEM_DEFAULT_TEMPLATES.forEach((t, i) => { t.content = originals[i]; });
+    }
+    expect((await rows(first.step)).map((r) => r.version)).toEqual([1]);
+    for (const t of others) expect((await rows(t.step)).map((r) => [r.version, r.isSystemDefault])).toEqual([[1, false], [2, true]]);
+  });
+
   it('does not add a second upgrade when another app copy has already upgraded the step', async () => {
     await seedSystemDefaults();
     const [v1] = await rows(PLANNER);
@@ -317,6 +337,17 @@ describe('new versions', () => {
     const base = shippedDefaultFor(PLANNER)!.content;
     const res = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: base + 'x'.repeat(50_000 - base.length) });
     expect(res.status).toBe(201);
+  });
+
+  it('refuse to save from an archived version with a plain 400', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const archived = await storeBadVersion(v1, 'archived');
+    as(admin);
+    const res = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: archived.id, content: plannerText() });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).toContain('not an active version');
+    expect(await rows(PLANNER)).toHaveLength(2);
   });
 
   it('answer 404 for a parent that does not exist', async () => {

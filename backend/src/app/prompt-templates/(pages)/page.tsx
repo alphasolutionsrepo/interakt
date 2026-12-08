@@ -7,9 +7,6 @@ import {
   RefreshCw,
   Search,
   ChevronRight,
-  CheckCircle2,
-  Clock,
-  Archive,
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { Button } from '@/components/ui/button';
@@ -25,50 +22,8 @@ import {
 import { PageHeader } from '@/shared/ui/custom/PageHeader';
 import { PageHeaderSkeleton, TableSkeleton } from '@/shared/ui/custom/skeletons';
 import { usePromptTemplates } from '../_lib/hooks/usePromptTemplates';
+import { STATUS_CONFIG, STEP_LABELS } from '../_lib/template-display';
 import type { PromptTemplateStep, PromptTemplate } from '../_lib/api-client';
-
-// ============================================================================
-// STEP DISPLAY CONFIG
-// ============================================================================
-
-const STEP_LABELS: Record<PromptTemplateStep, { label: string; description: string; color: string }> = {
-  turn_planner: {
-    label: 'Turn Planner',
-    description: 'Plans which tools to call for each user message',
-    color: 'bg-blue-500/10 text-blue-600',
-  },
-  param_extraction: {
-    label: 'Param Extraction',
-    description: 'Extracts structured parameters for tool calls',
-    color: 'bg-amber-500/10 text-amber-600',
-  },
-  response_synthesis: {
-    label: 'Response Synthesis',
-    description: 'Generates responses from tool results',
-    color: 'bg-green-500/10 text-green-600',
-  },
-  response_synthesis_direct: {
-    label: 'Direct Response',
-    description: 'Handles clarifications and direct responses without tools',
-    color: 'bg-purple-500/10 text-purple-600',
-  },
-  response_synthesis_lightweight: {
-    label: 'Lightweight Response',
-    description: 'Quick responses for greetings and off-topic messages',
-    color: 'bg-pink-500/10 text-pink-600',
-  },
-  agentic_loop: {
-    label: 'Agentic Loop',
-    description: 'Orchestrates multi-step agentic workflows',
-    color: 'bg-cyan-500/10 text-cyan-600',
-  },
-};
-
-const STATUS_CONFIG: Record<string, { icon: typeof CheckCircle2; color: string; label: string }> = {
-  active: { icon: CheckCircle2, color: 'text-green-500', label: 'Active' },
-  draft: { icon: Clock, color: 'text-amber-500', label: 'Draft' },
-  archived: { icon: Archive, color: 'text-muted-foreground', label: 'Archived' },
-};
 
 // ============================================================================
 // TEMPLATE ROW
@@ -130,9 +85,7 @@ function StepGroup({
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-3">
-        <Badge className={`${config.color} border-0 text-xs font-medium`}>
-          {config.label}
-        </Badge>
+        <h2 className="text-sm font-semibold">{config.label}</h2>
         <span className="text-xs text-muted-foreground">{config.description}</span>
         <span className="text-xs text-muted-foreground ml-auto">{templates.length} version{templates.length !== 1 ? 's' : ''}</span>
       </div>

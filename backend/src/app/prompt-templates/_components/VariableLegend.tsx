@@ -32,7 +32,7 @@ export function VariableLegend({ variables }: { variables: PromptVariable[] }) {
                 {`{{${v.name}}}`}
               </code>
               <div className="min-w-0">
-                <p className="text-sm">{v.description}</p>
+                <p className="text-sm break-words [overflow-wrap:anywhere]">{v.description}</p>
                 <Badge variant="outline" className={`text-[10px] mt-1 ${SOURCE_COLORS[v.source] ?? ''}`}>
                   {v.source.replace(/_/g, ' ')}
                 </Badge>

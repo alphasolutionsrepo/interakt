@@ -65,7 +65,7 @@ export default function PromptTemplateDetailPage({
     );
   }
 
-  const stepConfig = STEP_LABELS[template.step] ?? { label: template.step, color: '' };
+  const stepConfig = STEP_LABELS[template.step] ?? { label: template.step };
   const status = STATUS_CONFIG[template.status] ?? STATUS_CONFIG.active;
   const StatusIcon = status.icon;
 
@@ -116,7 +116,7 @@ export default function PromptTemplateDetailPage({
         }
         badge={
           <div className="flex items-center gap-2">
-            <Badge className={`${stepConfig.color} border-0 text-xs`}>
+            <Badge variant="outline" className="text-xs">
               {stepConfig.label}
             </Badge>
             <span className={`flex items-center gap-1 text-xs ${status.color}`}>

@@ -63,7 +63,7 @@ async function seedPromptTemplatesOperation(): Promise<SeedOperationResult> {
       duration: 0,
     };
   } catch (error) {
-    logger.error('Failed to seed prompt templates', error as Error);
+    // Not logged here: the seeder has already logged the cause, and the caller reports the result
     return {
       seedType: 'prompt_templates',
       success: false,
@@ -165,8 +165,7 @@ export async function runStartupSeeding(): Promise<void> {
   // seeded whether or not auto-seeding is on. (With it on, runAllSeeding below does it.)
   if (!isAutoSeedingEnabled()) {
     logger.debug('Auto-seeding is disabled; seeding prompt templates only');
-    const result = await seedPromptTemplatesOperation();
-    if (!result.success) logger.error('❌ Seeding prompt templates failed', { errorDetails: result.items });
+    await seedPromptTemplatesOperation(); // never throws; the seeder logs its own failures
     return;
   }
 
