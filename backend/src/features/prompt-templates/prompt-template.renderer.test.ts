@@ -215,6 +215,31 @@ B`;
     });
   });
 
+  describe('inserted values are left as given', () => {
+    const value = '\n\n  lead\n\n\n\nmid <!-- section:rules -->\nrules <!-- /section:rules -->\n\n\n\ntrail  \n\n';
+
+    it('does not tidy a value (blank lines, edge whitespace, section markers)', () => {
+      expect(renderTemplate('Before\n\n{{q}}\n\nAfter', { q: value })).toBe(`Before\n\n${value}\n\nAfter`);
+    });
+
+    it('keeps a value that is the whole template untouched', () => {
+      expect(renderTemplate('{{q}}', { q: value })).toBe(value);
+    });
+
+    it('still tidies the template around a value, and never expands placeholders in it', () => {
+      const out = renderTemplate('A\n\n\n\n{{q}}\n\n\n\nB <!-- section:x -->', { q: '{{r}} {{#if r}}x{{/if}}', r: 'no' });
+      expect(out).toBe('A\n\n{{r}} {{#if r}}x{{/if}}\n\nB');
+    });
+
+    it('still closes the gap for empty variables', () => {
+      expect(renderTemplate('A\n\n{{a}}\n\n{{b}}\n\nB', { a: '', b: undefined })).toBe('A\n\nB');
+    });
+
+    it('is not fooled by private-use characters already in the template', () => {
+      expect(renderTemplate('\uE000 {{q}} \uE001', { q: 'v' })).toBe('\uE000 v \uE001');
+    });
+  });
+
   // ==========================================================================
   // Verify defaults render to match original hardcoded output
   // ==========================================================================

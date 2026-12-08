@@ -26,13 +26,20 @@ export function renderTemplate(
   content: string,
   variables: Record<string, string | undefined>,
 ): string {
-  let result = content;
-
   // 1. Evaluate {{#if variable}}...{{/if}} conditional blocks
-  result = evaluateConditionals(result, variables);
+  let result = evaluateConditionals(content, variables);
 
-  // 2. Replace {{variable}} placeholders
-  result = replaceVariables(result, variables);
+  // 2. Replace {{variable}} placeholders. Empty values vanish now (so the clean-up below closes
+  //    the gap); non-empty values become sentinels, so the clean-up edits only the template's
+  //    own text and the inserted text comes out byte for byte as given.
+  const inserted: string[] = [];
+  const [open, end] = pickSentinels(content);
+  result = result.replace(/\{\{(\w+)\}\}/g, (_match, varName: string) => {
+    const value = variables[varName] ?? '';
+    if (value === '') return '';
+    inserted.push(value);
+    return `${open}${inserted.length - 1}${end}`;
+  });
 
   // 3. Strip section markers (they're metadata for the admin UI, not prompt content)
   result = stripSectionMarkers(result);
@@ -40,7 +47,19 @@ export function renderTemplate(
   // 4. Clean up any double blank lines left by conditional removal
   result = result.replace(/\n{3,}/g, '\n\n').trim();
 
+  // 5. Put the inserted values back, in one pass (a value is never read as a placeholder)
+  if (inserted.length > 0) {
+    result = result.replace(new RegExp(`${open}(\\d+)${end}`, 'g'), (_m, i: string) => inserted[Number(i)]);
+  }
+
   return result;
+}
+
+/** Two private-use characters the template itself does not contain, to wrap an inserted value's index */
+function pickSentinels(content: string): [string, string] {
+  let code = 0xe000;
+  while ((content.includes(String.fromCharCode(code)) || content.includes(String.fromCharCode(code + 1))) && code < 0xf8fe) code++;
+  return [String.fromCharCode(code), String.fromCharCode(code + 1)];
 }
 
 // ============================================================================

@@ -456,7 +456,10 @@ export async function interpretQuery(
 
     const timeoutMs = resolveTimeoutMs(config);
     try {
-        // The live prompt template, read first: its version is part of the cache key
+        // The live prompt template, read first: its id is part of the shared-call id the time limit
+        // below is keyed on, so the read cannot move inside it. It stays outside the limit on purpose:
+        // loadStepTemplate never throws, and the resolver caches it (a hit is in memory), so only a
+        // cold read waits. A slow read is waited for, not timed out (query-interpreter.templates.integration.test.ts)
         const template = await loadSearchStepTemplate('query_interpretation');
         // Field loading counts toward the limit too: the search waits for all of it
         const result = await waitForSharedCall(interpretationCallId(options, config, template), timeoutMs, () => interpretWithModel(options, config, template));
@@ -644,8 +647,9 @@ export async function rewriteQueryForExternalSearch(options: {
         if (!(await queryUnderstandingAreaOn())) {
             return done('skipped');
         }
-        // The live prompt template, read first: its version is part of the cache key, so a new live
-        // version is never answered from what the old one wrote
+        // The live prompt template, read first: its id is part of the cache key, so a new live
+        // version is never answered from what the old one wrote. Outside the time limit for the
+        // same reason as in interpretQuery (the limit wraps a call id that includes the template)
         const template = await loadSearchStepTemplate('query_rewrite');
         const cacheKey = `${experienceId ?? 'no-exp'}:${aiConfig.providerId ?? 'default'}:${aiConfig.modelId ?? 'default'}:${fingerprint(config.customInstructions)}:${templateKeyPart(template)}:${queryKeyPart(query)}`;
 
