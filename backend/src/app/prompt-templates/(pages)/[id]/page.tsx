@@ -12,6 +12,7 @@ import { SectionsList } from '../../_components/SectionsList';
 import { VariableLegend } from '../../_components/VariableLegend';
 import { VersionHistory } from '../../_components/VersionHistory';
 import { usePromptTemplate } from '../../_lib/hooks/usePromptTemplates';
+import { createVersionBody } from '../../_lib/save-input';
 import { STATUS_CONFIG, STEP_LABELS } from '../../_lib/template-display';
 
 import { Badge } from '@/components/ui/badge';
@@ -74,12 +75,7 @@ export default function PromptTemplateDetailPage({
    */
   const handleSave = async (input: { content: string; label?: string; makeActive: boolean }) => {
     try {
-      const created = await createVersion({
-        parentId: id,
-        content: input.content,
-        label: input.label,
-        makeDefault: input.makeActive || undefined,
-      });
+      const created = await createVersion(createVersionBody(id, input));
       setIsEditing(false);
       // The new version is a different row, so stay useful by going to it.
       router.push(`/prompt-templates/${created.id}`);

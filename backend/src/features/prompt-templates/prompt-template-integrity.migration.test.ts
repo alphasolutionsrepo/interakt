@@ -50,10 +50,12 @@ describe('migration 0055: one number per version and one default per step', () =
   let production: PGlite;
   let raced: PGlite;
   let rolledBack: PGlite;
+  let renumbered: PGlite;
   beforeAll(async () => {
     production = await before();
     raced = await before();
     rolledBack = await before();
+    renumbered = await before();
     // What production holds: v1 of every step, with v2 as the default for two of them
     await production.exec([
       row(`${A}01`, 'turn_planner', 1, false, '2026-11-01'),
@@ -84,11 +86,18 @@ describe('migration 0055: one number per version and one default per step', () =
       row(`${A}27`, 'response_synthesis_direct', 2, false, '2026-11-03'),
       `UPDATE prompt_templates SET created_by = '${A}99' WHERE id = '${A}27';`,
     ].join('\n'));
+    // A default seeded twice at once: the second copy of v1 (created later, so it gets renumbered to v2) is no
+    // "newer shipped version" of the first, and nobody rolled back to anything
+    await renumbered.exec([
+      row(`${A}31`, 'turn_planner', 1, true, '2026-11-01'),
+      row(`${A}32`, 'turn_planner', 1, false, '2026-11-02'),
+    ].join('\n'));
     await production.exec(sqlOf(MIGRATION));
+    await renumbered.exec(sqlOf(MIGRATION));
     await rolledBack.exec(sqlOf(MIGRATION));
     await raced.exec(sqlOf(MIGRATION));
   }, 120_000);
-  afterAll(async () => { await production.close(); await raced.close(); await rolledBack.close(); });
+  afterAll(async () => { await production.close(); await raced.close(); await rolledBack.close(); await renumbered.close(); });
 
   it('leaves production-shaped data as it is', async () => {
     expect(await summary(production, 'turn_planner')).toEqual([['01', 1, false], ['02', 2, true]]);
@@ -127,6 +136,12 @@ describe('migration 0055: one number per version and one default per step', () =
     const byId = Object.fromEntries(rows.map((r) => [r.id.slice(-2), r]));
     expect(byId['21'].promoted_at).toEqual(byId['21'].updated_at);
     for (const id of ['22', '23', '24', '25', '26', '27']) expect(byId[id].promoted_at).toBeNull();
+  });
+
+  it('does not mark a default as chosen when its only newer row was renumbered by this migration', async () => {
+    expect(await summary(renumbered, 'turn_planner')).toEqual([['31', 1, true], ['32', 2, false]]); // the repeat was renumbered
+    const { rows } = await renumbered.query<{ promoted_at: Date | null }>(`SELECT promoted_at FROM prompt_templates`);
+    expect(rows.map((r) => r.promoted_at)).toEqual([null, null]);
   });
 
   it('keeps that rolled-back default when the seeder runs with newer shipped text, and upgrades an untouched one', async () => {

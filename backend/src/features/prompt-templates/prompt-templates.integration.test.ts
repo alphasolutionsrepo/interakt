@@ -100,6 +100,15 @@ const PLANNER = 'turn_planner';
 /** The shipped planner text, with a changed line: valid for the step */
 const plannerText = (extra = 'Extra line.') => `${shippedDefaultFor(PLANNER)!.content}\n${extra}`;
 
+/** A version stored before the content checks existed: uses a variable the step does not have */
+async function storeBadVersion(parent: typeof promptTemplates.$inferSelect, status: 'active' | 'archived' = 'active') {
+  const [bad] = await testDb.db.insert(promptTemplates).values({
+    step: PLANNER, version: 2, parentId: parent.id, content: `${parent.content}\n{{notAVariable}}`,
+    metadata: parent.metadata, status, isSystemDefault: false,
+  }).returning();
+  return bad;
+}
+
 describe('seeding', () => {
   it('seeds one default version 1 for every shipped step on first run', async () => {
     await seedSystemDefaults();
@@ -220,6 +229,23 @@ describe('seeding', () => {
       spy.mockRestore();
     }
     for (const step of SHIPPED_STEPS) expect(await rows(step)).toHaveLength(1);
+  });
+
+  it('on first run, a failure other than a duplicate does not stop the other steps; it is reported at the end and nothing is half-made', async () => {
+    const real = repo.insertFirstDefault;
+    const spy = vi.spyOn(repo, 'insertFirstDefault').mockImplementation(async (input) => {
+      if (input.step === PLANNER) throw new Error('connection lost');
+      return real(input);
+    });
+    try {
+      await expect(seedSystemDefaults()).rejects.toThrow(/turn_planner/);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await rows(PLANNER)).toEqual([]);
+    for (const step of SHIPPED_STEPS.filter((s) => s !== PLANNER)) expect(await defaultOf(step)).toHaveLength(1);
+    await seedSystemDefaults(); // the next start finishes the job
+    expect(await defaultOf(PLANNER)).toHaveLength(1);
   });
 
   it('does not add a second upgrade when another app copy has already upgraded the step', async () => {
@@ -398,6 +424,31 @@ describe('who may change prompts', () => {
     expect((await resolveTemplate(PLANNER))?.content).toBe(text);
   });
 
+  it('refuses to make a stored version live when it fails the content checks, with the same message as a save', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const bad = await storeBadVersion(v1);
+    as(admin);
+    const res = await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: bad.id }, { id: v1.id });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).toContain('These variables do not exist for this step: notAVariable');
+    expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([v1.id]);
+  });
+
+  it('answers 409 (try again), not 500, when making a version live collides with another change', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    const v2 = (await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText() })).body!.data;
+    const spy = vi.spyOn(repo, 'setSystemDefault').mockRejectedValue(Object.assign(new Error('duplicate key'), { code: '23505' }));
+    try {
+      const res = await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: v2.id }, { id: v1.id });
+      expect(res.status).toBe(409);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('answers 400 for a target in another step', async () => {
     await seedSystemDefaults();
     const [planner] = await rows(PLANNER);
@@ -477,6 +528,26 @@ describe('experience overrides', () => {
     expect((await call(overrideStepRoute.DELETE, 'DELETE', `/api/ai-experiences/nope/prompt-overrides/${PLANNER}`, undefined, { id: 'nope', step: PLANNER })).status).toBe(400);
     expect((await call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step: PLANNER, templateId: extraction.id }, { id: exp })).status).toBe(400);
     expect((await call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step: PLANNER, templateId: ghost }, { id: exp })).status).toBe(404);
+  });
+
+  it('refuses an override to a stored version that fails the content checks, and to one that is not active', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const bad = await storeBadVersion(v1);
+    const exp = await experience();
+    as(admin);
+    const put = (templateId: string) => call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step: PLANNER, templateId }, { id: exp });
+
+    const unchecked = await put(bad.id);
+    expect(unchecked.status).toBe(400);
+    expect(JSON.stringify(unchecked.body)).toContain('These variables do not exist for this step: notAVariable');
+
+    await testDb.db.update(promptTemplates).set({ status: 'archived', content: v1.content }).where(eq(promptTemplates.id, bad.id));
+    const archived = await put(bad.id);
+    expect(archived.status).toBe(400);
+    expect(JSON.stringify(archived.body)).toContain('not an active version of this step');
+
+    expect(await testDb.db.select().from(aiExperiencePromptOverrides)).toEqual([]);
   });
 
   it('names what was not found: the experience for a missing experience, the template when it is deleted after being read', async () => {

@@ -32,6 +32,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 
+import { editorSaveInput, wantsMakeLive } from '../_lib/save-input';
 import { MAX_TEMPLATE_LENGTH, validateTemplateContent } from '../_lib/template-variables';
 
 import { contentProblems } from '@/features/prompt-templates/prompt-template.content-check';
@@ -51,7 +52,7 @@ export function PromptEditor({ template, onCancel, onSave, isSaving }: Props) {
   const [label, setLabel] = useState('');
   const [wantsLive, setWantsLive] = useState(true);
   const liveGate = useAdminActionGate('prompts.make-default', 'make a prompt version live');
-  const makeActive = liveGate.state === 'allowed' && wantsLive;
+  const makeActive = wantsMakeLive(liveGate, wantsLive);
 
   const declared = template.metadata?.variables ?? [];
   const { unused } = validateTemplateContent(content, declared);
@@ -66,11 +67,7 @@ export function PromptEditor({ template, onCancel, onSave, isSaving }: Props) {
 
   async function handleSave() {
     if (blocked) return;
-    await onSave({
-      content,
-      label: label.trim() || undefined,
-      makeActive,
-    });
+    await onSave(editorSaveInput(content, label, makeActive));
   }
 
   return (

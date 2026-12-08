@@ -29,6 +29,12 @@ async function saveOrConflict<T>(save: () => Promise<T>): Promise<T> {
   }
 }
 
+/** Text stored before the checks existed must pass them too before it goes live. */
+function assertContentOk(step: string, content: string) {
+  const problems = contentProblems(step, content);
+  if (problems.length > 0) throw new ValidationError(problems.join(' '));
+}
+
 // ============================================================================
 // READ
 // ============================================================================
@@ -94,8 +100,7 @@ export async function createVersion(input: {
   const parent = await repo.getById(input.parentId);
   if (!parent) throw new NotFoundError('Parent template not found');
 
-  const problems = contentProblems(parent.step, input.content);
-  if (problems.length > 0) throw new ValidationError(problems.join(' '));
+  assertContentOk(parent.step, input.content);
 
   const newVersion = (await saveOrConflict(() => repo.createNextVersion(
     {
@@ -135,8 +140,9 @@ export async function rollbackSystemDefault(targetVersionId: string, promotedBy?
   const target = await repo.getById(targetVersionId);
   if (!target) throw new NotFoundError('Target template not found');
   if (target.status !== 'active') throw new ValidationError('Only an active version can be made the default.');
+  assertContentOk(target.step, target.content);
 
-  const promoted = await repo.setSystemDefault(target.id, target.step, promotedBy);
+  const promoted = await saveOrConflict(() => repo.setSystemDefault(target.id, target.step, promotedBy));
   invalidateTemplateCacheForStep(target.step as PromptTemplateStep);
 
   logger.info('System default changed', {
@@ -167,6 +173,8 @@ export async function setExperienceOverride(
   if (template.step !== step) {
     throw new ValidationError(`That template is for ${template.step}, not ${step}.`);
   }
+  if (template.status !== 'active') throw new ValidationError('That version is not an active version of this step.');
+  assertContentOk(template.step, template.content);
 
   const result = await repo.setExperienceOverride(experienceId, step, templateId, setBy);
   invalidateTemplateCache();
@@ -211,6 +219,7 @@ export async function seedSystemDefaults() {
   let upgraded = 0;
   let skipped = 0;
   const operatorOwned: string[] = [];
+  const failed: string[] = [];
 
   for (const def of SYSTEM_DEFAULT_TEMPLATES) {
     const existing = await repo.getSystemDefault(def.step);
@@ -228,8 +237,13 @@ export async function seedSystemDefaults() {
         created++;
       } catch (error) {
         // Another app copy seeded this step first
-        if (!repo.isDuplicateError(error)) throw error;
-        skipped++;
+        if (repo.isDuplicateError(error)) {
+          skipped++;
+        } else {
+          // One step failing must not leave the others unseeded; it is reported once all have run
+          logger.error('Could not seed the system default prompt template', { step: def.step, error });
+          failed.push(def.step);
+        }
       }
       continue;
     }
@@ -304,4 +318,6 @@ export async function seedSystemDefaults() {
       { steps: operatorOwned },
     );
   }
+
+  if (failed.length > 0) throw new Error(`Could not seed the prompt templates for: ${failed.join(', ')}`);
 }
