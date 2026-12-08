@@ -16,12 +16,14 @@ vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({
   resolveTemplate: vi.fn().mockResolvedValue(null),
 }));
 
+import type { PipelineStreamEvent } from '../pipeline.types';
+
 import { synthesizeResponse, _selectPreset } from './response-synthesis';
 import type { SynthesisDeps } from './response-synthesis';
 import type { SynthesisInput, ActionResult } from './v2.types';
-import type { PipelineStreamEvent } from '../pipeline.types';
-import type { ChatResult } from '@/features/ai-service/ai-service.types';
+
 import type { ToolDisplayConfig } from '@/db/schema/tools.schema';
+import type { ChatResult } from '@/features/ai-service/ai-service.types';
 
 // ============================================================================
 // FIXTURES

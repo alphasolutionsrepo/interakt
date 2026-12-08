@@ -18,7 +18,7 @@ import {
  * Problems that would break the step when the text is used: bad syntax, a missing required
  * variable. Applies to making an existing version live as well as to saving.
  */
-function breakingProblems(step: string, content: string, shipped: NonNullable<ReturnType<typeof shippedDefaultFor>>): string[] {
+function breakingProblems(step: string, content: string): string[] {
   const problems: string[] = [];
   const bad = malformedPlaceholders(content);
   if (bad.length > 0) problems.push(`These placeholders are not written as {{name}}: ${bad.join(', ')}.`);
@@ -45,7 +45,7 @@ export function contentProblems(step: string, content: string): string[] {
     problems.push(`The prompt is too long (${content.length} characters; the limit is ${MAX_TEMPLATE_LENGTH}).`);
   }
   // Same order as before: placeholders, blocks, unknown variables, required
-  const breaking = breakingProblems(step, content, shipped);
+  const breaking = breakingProblems(step, content);
   const unknown = unknownVariableProblems(content, shipped);
   const required = breaking.filter((m) => m.startsWith('The prompt must use'));
   problems.push(...breaking.filter((m) => !required.includes(m)), ...unknown, ...required);
@@ -59,5 +59,5 @@ export function contentProblems(step: string, content: string): string[] {
 export function liveCheck(step: string, content: string): { problems: string[]; warnings: string[] } {
   const shipped = shippedDefaultFor(step);
   if (!shipped) return { problems: ["Prompts for this step can't be edited."], warnings: [] };
-  return { problems: breakingProblems(step, content, shipped), warnings: unknownVariableProblems(content, shipped) };
+  return { problems: breakingProblems(step, content), warnings: unknownVariableProblems(content, shipped) };
 }

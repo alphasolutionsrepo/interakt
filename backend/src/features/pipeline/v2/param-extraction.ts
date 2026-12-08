@@ -16,21 +16,25 @@
  * See: docs/platform-evolution/DETERMINISTIC-PIPELINE-V2.md § D2a
  */
 
-import { renderStepPrompt } from '@/features/prompt-templates/prompt-template.step-prompt';
-import { createLogger } from '@/shared/logger/logger';
+import { stepFailure } from '../turn-abandoned';
+
+import type { ChatFn } from './turn-planner';
 import type {
   ParamExtractionInput,
   ParamExtractionResult,
   ModuleResult,
 } from './v2.types';
+
 import type {
   ChatMessage,
   ResponseFormat,
   ToolParameterSchema,
   ToolParameterProperty,
 } from '@/features/ai-service/ai-service.types';
-import type { ChatFn } from './turn-planner';
-import { stepFailure } from '../turn-abandoned';
+import { renderStepPrompt } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { createLogger } from '@/shared/logger/logger';
+
+
 
 const logger = createLogger('v2:param-extraction');
 

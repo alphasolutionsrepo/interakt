@@ -107,6 +107,10 @@ Prompts are pure text — the editing workflow is:
 
 You don't get a destructive edit. Every version is saved forever; rollback is non-destructive.
 
+### When an upgrade ships new prompt text
+
+If nobody chose a step's default, an upgrade makes the new shipped text the default. If a person chose it (made a version the default, or wrote it), that version stays the default. The new shipped text is saved as a new version of the step, not the default, and the startup log names the step and the version. Compare the two versions, and make the new one the system default when you are ready.
+
 ### What to change
 
 A few common cases:

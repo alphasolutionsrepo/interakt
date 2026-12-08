@@ -18,6 +18,7 @@
  * - Junction table for experience overrides (same pattern as tool assignments)
  */
 
+import { relations, sql } from 'drizzle-orm';
 import {
   pgTable,
   uuid,
@@ -31,12 +32,12 @@ import {
   unique,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import { relations, sql } from 'drizzle-orm';
+
+import { aiExperiences } from './ai-experience.schema';
 import {
   promptTemplateStepEnum,
   promptTemplateStatusEnum,
 } from './enums.schema';
-import { aiExperiences } from './ai-experience.schema';
 import { user } from './users.schema';
 
 // ============================================================================

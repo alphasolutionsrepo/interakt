@@ -16,13 +16,14 @@
  * tests that never reach a database can load it.
  */
 
+import { shippedDefaultFor } from './prompt-template.defaults';
+import { renderTemplate } from './prompt-template.renderer';
+import type { PromptTemplateStep } from './prompt-template.types';
+
 import { ATTR } from '@/features/telemetry/attribute-keys';
 import { addSpanAttributes } from '@/features/telemetry/tracing-utils';
 import { createLogger } from '@/shared/logger/logger';
 
-import { shippedDefaultFor } from './prompt-template.defaults';
-import { renderTemplate } from './prompt-template.renderer';
-import type { PromptTemplateStep } from './prompt-template.types';
 
 const logger = createLogger('prompt-template:step-prompt');
 
@@ -57,7 +58,7 @@ export async function loadStepTemplate(step: PromptTemplateStep, experienceId?: 
         source: { templateId: template.id, version: template.version, source: template.source },
       };
     }
-    // A failed lookup was already logged (once, as a warning) by the resolver
+    // A failed lookup was already logged (once, as an error) by the resolver
     logger.debug('No prompt template stored for step, using the shipped default', { step, experienceId });
   } catch (error) {
     logger.warn('Could not load the prompt template, using the shipped default', {

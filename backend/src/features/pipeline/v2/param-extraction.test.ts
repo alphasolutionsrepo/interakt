@@ -25,6 +25,7 @@ import {
 } from './param-extraction';
 import type { ParamExtractionDeps } from './param-extraction';
 import type { ParamExtractionInput } from './v2.types';
+
 import type { ChatResult, ToolParameterSchema } from '@/features/ai-service/ai-service.types';
 
 // ============================================================================

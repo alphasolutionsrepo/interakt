@@ -16,22 +16,21 @@ import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ADMIN_ROLE_ID } from '@/features/access/permissions';
-import * as overrideRoute from '@/app/api/ai-experiences/[id]/prompt-overrides/route';
+import { SYSTEM_DEFAULT_TEMPLATES, shippedDefaultFor } from './prompt-template.defaults';
+import * as repo from './prompt-template.repository';
+import { invalidateTemplateCache, resolveTemplate } from './prompt-template.resolver';
+import { seedSystemDefaults } from './prompt-template.service';
+
 import * as overrideStepRoute from '@/app/api/ai-experiences/[id]/prompt-overrides/[step]/route';
-import * as promptsRoute from '@/app/api/prompt-templates/route';
+import * as overrideRoute from '@/app/api/ai-experiences/[id]/prompt-overrides/route';
 import * as rollbackRoute from '@/app/api/prompt-templates/[id]/rollback/route';
+import * as promptsRoute from '@/app/api/prompt-templates/route';
 import { aiExperiences } from '@/db/schema/ai-experience.schema';
 import { aiExperiencePromptOverrides, promptTemplates } from '@/db/schema/prompt-templates.schema';
 import { roles } from '@/db/schema/roles.schema';
 import { user } from '@/db/schema/users.schema';
+import { ADMIN_ROLE_ID } from '@/features/access/permissions';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
-
-import { SYSTEM_DEFAULT_TEMPLATES, shippedDefaultFor } from './prompt-template.defaults';
-import { invalidateTemplateCache, resolveTemplate } from './prompt-template.resolver';
-import * as repo from './prompt-template.repository';
-import { seedSystemDefaults } from './prompt-template.service';
-
 import { type LogLine } from '@/shared/test/log-recorder';
 
 let testDb: AppTestDb;
@@ -228,7 +227,50 @@ describe('seeding', () => {
       await seedSystemDefaults();
       const defaults = await defaultOf(PLANNER);
       expect(defaults.map((r) => r.id)).toEqual([made.body!.data.id]);
-      expect(await rows(PLANNER)).toHaveLength(2);
+      // The new shipped text is saved beside it as v3, not live, ready to make live
+      const all = await rows(PLANNER);
+      expect(all.map((r) => [r.version, r.isSystemDefault])).toEqual([[1, false], [2, true], [3, false]]);
+      expect(all[2]).toMatchObject({ content: shipped.content, createdBy: null, promotedBy: null, status: 'active' });
+      // Once: later starts find it and add nothing
+      await seedSystemDefaults();
+      expect(await rows(PLANNER)).toHaveLength(3);
+    } finally {
+      shipped.content = original;
+    }
+  });
+
+  it('adds nothing and warns about nothing on a restart when a person wrote their own default and the shipped text is unchanged', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText(), makeDefault: true });
+    logs.length = 0;
+    await seedSystemDefaults();
+    expect(await rows(PLANNER)).toHaveLength(2);
+    expect(logs.filter((l) => l.level === 'warn' && /shipped/i.test(l.message))).toEqual([]);
+  });
+
+  it('saves the newer shipped text once when app copies start together, and not again after an Admin archives it', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: v1.id }, { id: v1.id });
+    const shipped = SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === PLANNER)!;
+    const original = shipped.content;
+    shipped.content = `${original}
+A new shipped line.`;
+    try {
+      // PGlite runs one transaction at a time, so this checks the "already saved" lookup. On
+      // Postgres the lock on the step's default row makes a second copy wait, then find the row.
+      await Promise.all([seedSystemDefaults(), seedSystemDefaults(), seedSystemDefaults()]);
+      const all = await rows(PLANNER);
+      expect(all.filter((r) => r.content === shipped.content)).toHaveLength(1);
+      expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([v1.id]);
+
+      const saved = all.find((r) => r.content === shipped.content)!;
+      await testDb.db.update(promptTemplates).set({ status: 'archived' }).where(eq(promptTemplates.id, saved.id));
+      await seedSystemDefaults();
+      expect(await rows(PLANNER)).toHaveLength(all.length);
     } finally {
       shipped.content = original;
     }
@@ -796,7 +838,10 @@ describe('a default chosen before who-did-it was recorded', () => {
       shipped.content = `${original}\nShipped change two.`;
       await seedSystemDefaults();
       expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([v1.id]);
-      expect(await rows(PLANNER)).toHaveLength(2);
+      // v1 stays live; the new shipped text is saved as v3, not live
+      expect((await rows(PLANNER)).map((r) => [r.version, r.isSystemDefault, r.content])).toEqual([
+        [1, true, expect.any(String)], [2, false, expect.any(String)], [3, false, shipped.content],
+      ]);
     } finally {
       shipped.content = original;
     }

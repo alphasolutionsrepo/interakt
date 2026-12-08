@@ -1,5 +1,7 @@
 // app/prompt-templates/_lib/api-client.ts
 
+import type { LiveWarnings } from './live-warnings';
+
 import { ApiError, handleApiResponse } from '@/shared/api/api-error';
 
 export { ApiError };
@@ -131,13 +133,13 @@ export const promptTemplatesApi = {
     return handleApiResponse<PromptTemplate>(response);
   },
 
-  rollback: async (id: string, data: RollbackPayload): Promise<PromptTemplate> => {
+  rollback: async (id: string, data: RollbackPayload): Promise<PromptTemplate & LiveWarnings> => {
     const response = await fetch(`/api/prompt-templates/${id}/rollback`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-    return handleApiResponse<PromptTemplate>(response);
+    return handleApiResponse<PromptTemplate & LiveWarnings>(response);
   },
 
   // Experience overrides
@@ -146,13 +148,13 @@ export const promptTemplatesApi = {
     return handleApiResponse<ExperienceOverride[]>(response);
   },
 
-  setExperienceOverride: async (experienceId: string, data: SetExperienceOverridePayload): Promise<ExperienceOverride> => {
+  setExperienceOverride: async (experienceId: string, data: SetExperienceOverridePayload): Promise<ExperienceOverride & LiveWarnings> => {
     const response = await fetch(`/api/ai-experiences/${experienceId}/prompt-overrides`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(data),
     });
-    return handleApiResponse<ExperienceOverride>(response);
+    return handleApiResponse<ExperienceOverride & LiveWarnings>(response);
   },
 
   removeExperienceOverride: async (experienceId: string, step: PromptTemplateStep): Promise<void> => {

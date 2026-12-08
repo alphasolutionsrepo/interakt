@@ -11,17 +11,24 @@
  *  - failures: a lookup that fails is a logged warning, and the shipped text is used.
  */
 
-import { eq } from 'drizzle-orm';
 import { randomUUID } from 'node:crypto';
+
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { ParamExtractionStep } from './action-steps/param-extraction.step';
+import { extractParameters, _buildSystemPrompt as extractionPrompt } from './param-extraction';
+import { synthesizeLightweightResponse, synthesizeResponse } from './response-synthesis';
+import { _buildSystemPrompt as plannerPrompt } from './turn-planner';
+import type { ActionResult, ParamExtractionInput, SynthesisInput, TurnPlannerInput } from './v2.types';
 
 import { aiExperiences } from '@/db/schema/ai-experience.schema';
 import { aiExperiencePromptOverrides, promptTemplates } from '@/db/schema/prompt-templates.schema';
-import { ADMIN_ROLE_ID } from '@/features/access/permissions';
 import { user } from '@/db/schema/users.schema';
+import { ADMIN_ROLE_ID } from '@/features/access/permissions';
+import { renderTemplate } from '@/features/prompt-templates/prompt-template.renderer';
 import { invalidateTemplateCache } from '@/features/prompt-templates/prompt-template.resolver';
 import { seedSystemDefaults, createVersion, setExperienceOverride } from '@/features/prompt-templates/prompt-template.service';
-import { renderTemplate } from '@/features/prompt-templates/prompt-template.renderer';
 import type { PromptTemplateStep } from '@/features/prompt-templates/prompt-template.types';
 import { ATTR } from '@/features/telemetry/attribute-keys';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
@@ -30,8 +37,9 @@ let testDb: AppTestDb;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; } }));
 
 const warn = vi.hoisted(() => vi.fn());
+const error = vi.hoisted(() => vi.fn());
 vi.mock('@/shared/logger/logger', () => ({
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() }),
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn, error }),
 }));
 vi.mock('@/features/prompt-templates/prompt-template.renderer', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/features/prompt-templates/prompt-template.renderer')>();
@@ -40,11 +48,6 @@ vi.mock('@/features/prompt-templates/prompt-template.renderer', async (importOri
 const spanAttributes = vi.hoisted(() => vi.fn());
 vi.mock('@/features/telemetry/tracing-utils', () => ({ addSpanAttributes: spanAttributes }));
 
-import { ParamExtractionStep } from './action-steps/param-extraction.step';
-import { extractParameters, _buildSystemPrompt as extractionPrompt } from './param-extraction';
-import { synthesizeLightweightResponse, synthesizeResponse } from './response-synthesis';
-import { _buildSystemPrompt as plannerPrompt } from './turn-planner';
-import type { ActionResult, ParamExtractionInput, SynthesisInput, TurnPlannerInput } from './v2.types';
 
 let adminId: string;
 beforeAll(async () => {
@@ -224,13 +227,19 @@ describe('the param extraction step of the action chain', () => {
 });
 
 describe('when the template cannot be read', () => {
-  it('logs a warning and sends the shipped text, saying so on the span', async () => {
+  it('logs an error and sends the shipped text, saying so on the span', async () => {
     const exp = await experience();
+    error.mockClear();
     vi.spyOn(testDb.db, 'select').mockImplementationOnce(() => { throw new Error('connection lost'); });
     const prompt = await RUNNERS.response_synthesis_lightweight(exp);
     expect(prompt).toContain('You are a shop assistant.');
-    expect(warn).toHaveBeenCalledTimes(1); // once, and as a failed lookup, not as "no template"
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not look up'), expect.objectContaining({ step: 'response_synthesis_lightweight', experienceId: exp, error: 'connection lost' }));
+    expect(warn).not.toHaveBeenCalled(); // a failed lookup, not "no template"
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledWith(
+      expect.stringContaining('Could not look up'),
+      expect.objectContaining({ message: 'connection lost' }),
+      { step: 'response_synthesis_lightweight', experienceId: exp },
+    );
     expect(lastAttributes()).toMatchObject({ [ATTR.PROMPT_SOURCE]: 'inline_fallback', [ATTR.PROMPT_TEMPLATE_ID]: '', [ATTR.PROMPT_TEMPLATE_VERSION]: 0 });
   });
 
