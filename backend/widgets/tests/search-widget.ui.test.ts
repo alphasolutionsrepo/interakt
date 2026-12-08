@@ -221,7 +221,7 @@ describe('search widget: keyboard after a filter click', () => {
     (root().activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     await flush();
     const selected = [...root().querySelectorAll('.ik-result')].findIndex((li) => li.classList.contains('ik-result--selected'));
-    expect(selected).toBe(1);
+    expect(selected).toBe(0);
   });
 });
 
@@ -262,6 +262,10 @@ describe('search widget: a long summary never hides the results', () => {
     input.value = 'doc';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     await flush(1500);
+    // Nothing is selected after a search: one ArrowDown lands on the first result
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await flush();
+    scrolledTo = [];
     return input;
   };
   const press = async (input: HTMLInputElement, key: string) => {

@@ -52,11 +52,15 @@ Both widget cards have a live preview and an editor. Changes to the editor updat
 | Show suggestions | Whether autocomplete suggestions appear as the user types. |
 | Result card layout | Grid, list, or compact. |
 
+### Keyboard and clicks in the search widget
+
+Results appear as the visitor types. Pressing **Enter**, or the magnifier button beside the field, runs the search for what is typed (and, with the default `summaryTrigger: 'pause'`, asks for the AI summary at once); it does not open a link. Hovering a result only highlights it. A result opens when the visitor clicks it, or moves to it with the **↑** and **↓** keys and presses **Enter**.
+
 ### The AI summary in the search widget
 
 Each sentence of the summary that uses a page ends with a short link showing that page's title, and a **Sources** row under the summary lists the pages it drew on. A page used again in the same paragraph is linked once.
 
-When the results don't answer what the visitor asked, no summary box is shown and the results appear as usual. The widget tells your page with the `search:summary_no_answer` event (`{ query }`), which you can use for your own analytics.
+When the results don't answer what the visitor asked, no summary box is shown: a short note in its place says so, and the results appear as usual. The same goes when the summary can't be made right now (for example, the daily limit of AI summaries is reached): a short note takes the place of the summary, and the search keeps working. The widget tells your page with the `search:summary_no_answer` event (`{ query }`), which you can use for your own analytics.
 
 ### Chat-specific fields
 

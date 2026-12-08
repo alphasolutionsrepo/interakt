@@ -128,9 +128,15 @@ In `modal` mode, **⌘K / Ctrl+K** opens the search anywhere on the page; **Esc*
 
 Results update as the visitor types (300 ms after the last keystroke). With
 `summaryTrigger: 'pause'`, the AI summary starts once the visitor has paused for
-about a second after their last keystroke or filter click; Enter on a highlighted
-result without a link starts it at once (a result with a link opens). With
-`'button'`, an **AI summary** button above the results starts it.
+about a second after their last keystroke or filter click; Enter starts it at once.
+With `'button'`, an **AI summary** button above the results starts it.
+
+No result is selected when results arrive. **Enter**, or the magnifier button
+beside the field (a real button labelled "Search"), runs the search for what is
+typed (it opens no link); hovering a result only highlights it; a result opens when clicked, or when the visitor moves to
+it with ↑ / ↓ and presses Enter. When there is no summary to show, a short note
+takes its place (the results don't answer the search, or the summary isn't
+available right now) so "Summarizing…" never just disappears.
 
 ## Event catalog
 
