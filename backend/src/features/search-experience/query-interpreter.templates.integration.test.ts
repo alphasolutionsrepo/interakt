@@ -7,8 +7,9 @@
  *  - the seeded template, and an operator's newer version, is what the model is asked with;
  *  - a lookup that fails, or a template that fails to render, sends the shipped text, marked
  *    inline_fallback on the trace, and the search still gets its answer;
- *  - the template is read before the step's time limit starts (its id is part of the cache key),
- *    so a slow read is waited for, not counted as a timeout.
+ *  - the template is read before the model is asked (its id is part of the cache key), but inside
+ *    the step's time limit: a read that hangs past it gives the shipped text, and the step still
+ *    finishes within the limit.
  */
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -149,17 +150,23 @@ describe('filter interpretation with the seeded template', () => {
         expect(systemPrompt()).toContain(shippedDefaultFor('query_interpretation')!.content.split('\n')[0]);
     });
 
-    it('waits for a slow template read instead of counting it as a timeout', async () => {
-        const actual = (await vi.importActual<typeof import('@/features/prompt-templates/prompt-template.resolver')>('@/features/prompt-templates/prompt-template.resolver')).resolveTemplate;
-        vi.mocked(resolveTemplate).mockImplementationOnce(async (...args) => {
-            await new Promise((r) => setTimeout(r, 300));
-            return actual(...args);
-        });
+    it('uses the shipped text when the template read hangs past the time limit, within about the limit', async () => {
+        vi.mocked(resolveTemplate).mockImplementationOnce(() => new Promise(() => {}));
         modelReplies({ query: 'waterproof jackets', filters: [] });
-        // The time limit is shorter than the read: the read sits outside it (see interpretQuery)
-        const result = await interpret(100);
+        const started = Date.now();
+        const result = await interpret(300);
+        expect(Date.now() - started).toBeLessThan(900);
         expect(result.interpretation?.outcome).toBe('interpreted');
-        expect(result.query).toBe('waterproof jackets');
+        expect(sourceOf('query_interpretation')).toBe('inline_fallback');
+        expect(systemPrompt()).toContain(shippedDefaultFor('query_interpretation')!.content.split('\n')[0]);
+    });
+
+    it('still uses the stored version when the read is fast', async () => {
+        await operatorVersion('query_interpretation', 'Always prefer waterproof items.');
+        modelReplies({ query: 'waterproof jackets', filters: [] });
+        await interpret(2000);
+        expect(systemPrompt()).toContain('Always prefer waterproof items.');
+        expect(sourceOf('query_interpretation')).toBe('system_default');
     });
 });
 
@@ -193,6 +200,17 @@ describe('search-terms rewrite with the seeded template', () => {
 
         expect(result.outcome).toBe('rewritten');
         expect(systemPrompt()).not.toContain('Keep course codes.');
+        expect(systemPrompt()).toContain("search terms for a website's search engine");
+    });
+
+    it('uses the shipped text when the template read hangs past the time limit, within about the limit', async () => {
+        vi.mocked(resolveTemplate).mockImplementationOnce(() => new Promise(() => {}));
+        modelReplies({ query: 'apply financial aid transfer student' });
+        const started = Date.now();
+        const result = await rewrite(300);
+        expect(Date.now() - started).toBeLessThan(900);
+        expect(result.outcome).toBe('rewritten');
+        expect(sourceOf('query_rewrite')).toBe('inline_fallback');
         expect(systemPrompt()).toContain("search terms for a website's search engine");
     });
 });

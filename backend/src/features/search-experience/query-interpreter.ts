@@ -57,7 +57,7 @@ import * as searchIndexService from '@/features/search-index/search-index.servic
 import { EMBEDDING_FIELD_NAME } from '@/shared/constants/embedding.constants';
 import { failureLevel } from '@/shared/errors/to-app-error';
 import { createLogger } from '@/shared/logger/logger';
-import { loadStepTemplate, promptUse, recordPromptSource, renderLoadedTemplate, type LoadedStepTemplate } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { loadStepTemplateWithin, promptUse, recordPromptSource, renderLoadedTemplate, type LoadedStepTemplate } from '@/features/prompt-templates/prompt-template.step-prompt';
 
 const logger = createLogger('query-interpreter');
 
@@ -457,12 +457,11 @@ export async function interpretQuery(
     const timeoutMs = resolveTimeoutMs(config);
     try {
         // The live prompt template, read first: its id is part of the shared-call id the time limit
-        // below is keyed on, so the read cannot move inside it. It stays outside the limit on purpose:
-        // loadStepTemplate never throws, and the resolver caches it (a hit is in memory), so only a
-        // cold read waits. A slow read is waited for, not timed out (query-interpreter.templates.integration.test.ts)
-        const template = await loadSearchStepTemplate('query_interpretation');
+        // below is keyed on. The read is bounded by the same limit: one that has not finished in
+        // time gives the shipped text (see loadSearchStepTemplate), and the model call gets what is left
+        const template = await loadSearchStepTemplate('query_interpretation', timeoutMs);
         // Field loading counts toward the limit too: the search waits for all of it
-        const result = await waitForSharedCall(interpretationCallId(options, config, template), timeoutMs, () => interpretWithModel(options, config, template));
+        const result = await waitForSharedCall(interpretationCallId(options, config, template), remainingMs(timeoutMs, startedAt), () => interpretWithModel(options, config, template));
 
         if (result === NO_FILTERABLE_FIELDS) {
             return passthrough(query, startedAt, 'skipped');
@@ -517,10 +516,15 @@ function interpretationCallId(options: InterpretQueryOptions, config: SearchExpe
  * The live prompt template of a query understanding step, noted on the step's trace span. Its
  * version goes into the cache key (see templateKeyPart), so it is read before the cache is.
  */
-async function loadSearchStepTemplate(step: 'query_interpretation' | 'query_rewrite'): Promise<LoadedStepTemplate> {
-    const template = await loadStepTemplate(step);
+async function loadSearchStepTemplate(step: 'query_interpretation' | 'query_rewrite', timeoutMs: number): Promise<LoadedStepTemplate> {
+    const template = await loadStepTemplateWithin(step, timeoutMs);
     recordPromptSource(step, template.source);
     return template;
+}
+
+/** What is left of the step's time limit, counted from when the step began. */
+function remainingMs(timeoutMs: number, startedAt: number): number {
+    return Math.max(0, timeoutMs - (Date.now() - startedAt));
 }
 
 /**
@@ -649,14 +653,14 @@ export async function rewriteQueryForExternalSearch(options: {
             return done('skipped');
         }
         // The live prompt template, read first: its id is part of the cache key, so a new live
-        // version is never answered from what the old one wrote. Outside the time limit for the
-        // same reason as in interpretQuery (the limit wraps a call id that includes the template)
-        const template = await loadSearchStepTemplate('query_rewrite');
+        // version is never answered from what the old one wrote. Bounded by the same limit as in
+        // interpretQuery, and the model call gets what is left of it
+        const template = await loadSearchStepTemplate('query_rewrite', timeoutMs);
         const cacheKey = `${experienceId ?? 'no-exp'}:${aiConfig.providerId ?? 'default'}:${aiConfig.modelId ?? 'default'}:${fingerprint(config.customInstructions)}:${templateKeyPart(template)}:${queryKeyPart(query)}`;
 
         // A null result (nothing usable) is not kept: the cache treats null as a miss
         const callId = `rewrite:${cacheKey}`;
-        const rewritten = await waitForSharedCall(callId, timeoutMs, () =>
+        const rewritten = await waitForSharedCall(callId, remainingMs(timeoutMs, startedAt), () =>
             rewriteCache.getOrSet<string | null>(cacheKey, async () => {
                 const { prompt: rewritePrompt, source: promptSource } = renderLoadedTemplate('query_rewrite', experienceId, template, rewriteVariables(config.customInstructions));
                 const completion = await startSharedCall(callId, signal => aiService.chat(

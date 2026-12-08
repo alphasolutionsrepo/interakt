@@ -70,6 +70,24 @@ export async function loadStepTemplate(step: PromptTemplateStep, experienceId?: 
   return { content: shippedContent(step), source: FALLBACK_SOURCE };
 }
 
+/**
+ * loadStepTemplate, bounded: when the read has not finished within `ms`, the shipped default is
+ * used (source 'inline_fallback', no template id or version) and the read is left to finish on
+ * its own (the resolver caches it, so a later call may find it). Never throws.
+ */
+export async function loadStepTemplateWithin(step: PromptTemplateStep, ms: number): Promise<LoadedStepTemplate> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), Math.max(0, ms)); });
+  try {
+    const loaded = await Promise.race([loadStepTemplate(step), late]);
+    if (loaded) return loaded;
+    logger.warn('Prompt template read took too long, using the shipped default', { step, ms });
+    return { content: shippedContent(step), source: FALLBACK_SOURCE };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** The span attributes that say which template a step's prompt came from. */
 export function promptSourceAttributes(step: PromptTemplateStep, source: PromptSource): Record<string, string | number> {
   return {
