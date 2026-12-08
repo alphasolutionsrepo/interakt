@@ -56,15 +56,18 @@ vi.mock('@/features/ai-service/ai-service.service', () => ({
   },
 }));
 
-const spans = vi.hoisted(() => ({ list: [] as Array<{ name: string; attributes: Record<string, unknown>; set: Record<string, unknown> }> }));
+const spans = vi.hoisted(() => ({ list: [] as Array<{ name: string; attributes: Record<string, unknown>; set: Record<string, unknown>; error?: string }> }));
 vi.mock('@/features/telemetry', () => ({
-  ATTR: { SUMMARY_OUTCOME: 'alpha.summary.outcome', SUMMARY_CANCELLED: 'alpha.summary.cancelled', SUMMARY_REUSED: 'alpha.summary.reused' },
+  ATTR: { SUMMARY_OUTCOME: 'alpha.summary.outcome', SUMMARY_CANCELLED: 'alpha.summary.cancelled', SUMMARY_REUSED: 'alpha.summary.reused', SUMMARY_BUSY: 'alpha.summary.busy' },
   flushTelemetry: vi.fn(),
   shouldLogContent: () => false,
-  withSpan: (opts: { name: string; attributes?: Record<string, unknown> }, fn: (s: unknown) => Promise<unknown>) => {
-    const record = { name: opts.name, attributes: opts.attributes ?? {}, set: {} as Record<string, unknown> };
+  // errorFor: what the real withSpan turns into an error status (recorded here as `error`)
+  withSpan: async (opts: { name: string; attributes?: Record<string, unknown>; errorFor?: (r: unknown) => string | undefined }, fn: (s: unknown) => Promise<unknown>) => {
+    const record: (typeof spans.list)[number] = { name: opts.name, attributes: opts.attributes ?? {}, set: {} };
     spans.list.push(record);
-    return fn({ setAttribute: (k: string, v: unknown) => { record.set[k] = v; } });
+    const result = await fn({ setAttribute: (k: string, v: unknown) => { record.set[k] = v; } });
+    record.error = opts.errorFor?.(result);
+    return result;
   },
 }));
 vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({ resolveTemplate: vi.fn().mockResolvedValue(null) }));
@@ -349,6 +352,38 @@ describe('a reused or joined summary is traced as shown, with no model call', ()
   });
 });
 
+describe('a reused or joined summary that is cancelled or fails shows it on its trace', () => {
+  it('marks a joiner that leaves before the run ends as cancelled, with no outcome', async () => {
+    const owner = readAll((await prepareSummary(experience(), request())).stream());
+    const joiner = (await prepareSummary(experience(), request())).stream().getReader();
+    await settle();
+    await joiner.cancel();
+    await settle();
+    const joined = spans.list.find((s) => s.attributes['alpha.summary.reused'])!;
+    expect(joined.set['alpha.summary.cancelled']).toBe(true);
+    expect(joined.set['alpha.summary.outcome']).toBeUndefined();
+    expect(joined.error).toBeUndefined();
+    // The run itself goes on for its other listener
+    calls()[0].say('Jeans'); calls()[0].finish();
+    await owner;
+    expect(spans.list.find((s) => !s.attributes['alpha.summary.reused'])!.set['alpha.summary.cancelled']).toBeUndefined();
+  });
+
+  it('ends a joiner of a run that failed in error, and the run\'s own trace too', async () => {
+    const owner = readAll((await prepareSummary(experience(), request())).stream());
+    const joiner = readAll((await prepareSummary(experience(), request())).stream());
+    await settle();
+    calls()[0].fail(new Error('boom'));
+    await Promise.all([owner, joiner]);
+    await settle();
+    const joined = spans.list.find((s) => s.attributes['alpha.summary.reused'])!;
+    const original = spans.list.find((s) => !s.attributes['alpha.summary.reused'])!;
+    expect(joined.error).toBe('The shared AI summary failed');
+    expect(joined.set['alpha.summary.busy']).toBeUndefined();
+    expect(original.error).toBeTruthy();
+  });
+});
+
 describe('the admin playground (fresh)', () => {
   it('never reuses, joins or stores', async () => {
     // Another caller's stored answer is not used
@@ -437,6 +472,60 @@ describe('at most 100 summaries run at once', () => {
     for (const call of calls()) { call.say('ok'); call.finish(); }
     await Promise.all(runs.map((r) => r.text));
     expect(summarySlotsInUse()).toEqual({ active: 0, waiting: 0 });
+  });
+
+  it('ends the trace in error and marks it busy, for the summary and for a joiner of it', async () => {
+    vi.useFakeTimers();
+    const runs = Array.from({ length: FULL }, (_, i) => start(`q${i}`));
+    await vi.advanceTimersByTimeAsync(0);
+    spans.list.length = 0;
+    const waiting = start('late');
+    await vi.advanceTimersByTimeAsync(1_000);
+    const joiner = readAll((await prepareSummary(experience(), request({ query: 'late' }))).stream());
+    await vi.advanceTimersByTimeAsync(9_200);
+    await Promise.all([waiting.text, joiner]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const own = spans.list.find((s) => !s.attributes['alpha.summary.reused'])!;
+    expect(own.set['alpha.summary.busy']).toBe(true);
+    expect(own.error).toBe('No place free for the AI summary within 10 seconds');
+    const joined = spans.list.find((s) => s.attributes['alpha.summary.reused'])!;
+    expect(joined.set['alpha.summary.busy']).toBe(true);
+    expect(joined.error).toBe('No place free for the AI summary within 10 seconds');
+    for (const call of calls()) { call.say('ok'); call.finish(); }
+    await Promise.all(runs.map((r) => r.text));
+  });
+
+  it('tells the caller that counted it when no model call was made, and not when one was', async () => {
+    process.env.SUMMARY_MAX_IN_FLIGHT = '1';
+    process.env.SUMMARY_WAIT_FOR_SLOT_MS = '0';
+    const first = await prepareSummary(experience(), request());
+    const second = await prepareSummary(experience(), request({ query: 'two' }));
+    const [givenFirst, givenSecond] = [vi.fn(), vi.fn()];
+    first.whenNoModelCall = givenFirst;
+    second.whenNoModelCall = givenSecond;
+    const a = readAll(first.stream());
+    const b = readAll(second.stream());
+    await settle();
+    calls()[0].say('a'); calls()[0].finish();
+    await Promise.all([a, b]);
+    expect(givenSecond).toHaveBeenCalledTimes(1);
+    expect(givenFirst).not.toHaveBeenCalled();
+  });
+
+  it('also tells it when every listener leaves while the call waits for a place', async () => {
+    process.env.SUMMARY_MAX_IN_FLIGHT = '1';
+    const first = readAll(await createSummaryStream(experience(), request()));
+    const prepared = await prepareSummary(experience(), request({ query: 'two' }));
+    const given = vi.fn();
+    prepared.whenNoModelCall = given;
+    const waiting = prepared.stream().getReader();
+    await settle();
+    await waiting.cancel();
+    await settle();
+    expect(given).toHaveBeenCalledTimes(1);
+    calls()[0].say('a'); calls()[0].finish();
+    await first;
   });
 
   it('gives the place back when the model fails', async () => {

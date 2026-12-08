@@ -5,7 +5,7 @@
  *
  * - A finished answer is kept for 1 hour (at most 500 kept, the oldest dropped) under a key made from
  *   everything the model is asked (see summaryKey), so changed results, query, language, instruction,
- *   citations mode or model settings give a fresh answer by themselves, and a made-up request cannot
+ *   citations mode or the experience's model choice and token limit give a fresh answer by themselves, and a made-up request cannot
  *   plant an answer that another visitor's request would get: that visitor's input differs.
  * - An identical request that arrives while one is running joins it: one model call, and every
  *   listener gets the same events (a late joiner first gets what was sent so far, then the live ones).
@@ -39,7 +39,12 @@ export interface SummaryKeyInput {
   sources: unknown[];
 }
 
-/** A key for an exact model input (sha256, so nothing of the prompt is kept in the key) */
+/**
+ * A key for an exact model input (sha256, so nothing of the prompt is kept in the key). It holds the provider's and
+ * model's ids, not the provider's connection settings (base URL, key, model parameters): those are not known where a
+ * summary is prepared (no database step there), so editing a provider keeps its stored answers until they expire
+ * (1 hour). The admin playground never reuses.
+ */
 export function summaryKey(input: SummaryKeyInput): string {
   return createHash('sha256').update(JSON.stringify([
     input.experienceId, input.providerId ?? null, input.modelId ?? null, input.maxTokens, input.temperature, input.citations, input.messages, input.sources,
@@ -58,6 +63,8 @@ export interface RunResult {
   outcome?: SummaryOutcome;
   /** Ended in an error event */
   failed?: boolean;
+  /** The error was "no place free for the model call in time" (nothing was generated) */
+  busy?: boolean;
 }
 
 export class SummaryRun {
@@ -68,6 +75,7 @@ export class SummaryRun {
   readonly abort = new AbortController();
   outcome?: SummaryOutcome;
   failed = false;
+  busy = false;
   /** Resolves when the run has finished or was abandoned */
   readonly settled: Promise<void>;
   private settle!: () => void;
@@ -105,6 +113,7 @@ export class SummaryRun {
     this.state = 'finished';
     this.outcome = result.outcome;
     this.failed = result.failed ?? false;
+    this.busy = result.busy ?? false;
     for (const listener of this.listeners) listener.controller.close();
     this.listeners.clear();
     forgetRunning(this);
