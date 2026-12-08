@@ -282,7 +282,10 @@ const tryExperienceTool = readTool({
       const prepared = wantsOne ? prepareHitsSummary(experience, query, hits.map(({ hit, origin }) => ({ id: hit.id, index: { id: origin.id, name: origin.name }, fields: hit.source })), results.total.value) : null;
       const overCap = prepared ? await refuseOverDailyCap(experience, prepared) : null;
       const charge = wantsOne && !overCap ? rateLimiter.check(summaryKey(access.userId), SUMMARIES_PER_MINUTE, 60_000) : undefined;
-      if (charge && !charge.allowed) throw new ToolRefusal(limitMessage(charge.retryAfter));
+      if (charge && !charge.allowed) {
+        prepared?.whenNoModelCall?.(); // the day's count taken above is given back
+        throw new ToolRefusal(limitMessage(charge.retryAfter));
+      }
       const summarized = overCap
         ? { failed: overCap.message }
         : charge && prepared

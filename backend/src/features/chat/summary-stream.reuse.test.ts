@@ -75,7 +75,7 @@ vi.mock('@/features/telemetry/redact-visitor-text', async (importOriginal) => im
 
 import { prepareSummary, createSummaryStream, SUMMARY_BUSY_CODE } from './summary-stream';
 import { summarySlotsInUse } from './summary-slots';
-import { SUMMARY_REUSE_MAX_ENTRIES, SUMMARY_REUSE_MS } from './summary-reuse';
+import { clearStoredSummaries, SUMMARY_REUSE_MAX_ENTRIES, SUMMARY_REUSE_MS } from './summary-reuse';
 
 const experience = (over: Record<string, unknown> = {}) => ({
   id: 'exp-1', slug: 'shop', indexes: [],
@@ -109,6 +109,7 @@ async function answered(exp = experience(), req = request(), text = 'Jeans are o
 }
 
 beforeEach(() => {
+  clearStoredSummaries();
   model.calls.length = 0;
   spans.list.length = 0;
   vi.clearAllMocks();
@@ -510,6 +511,35 @@ describe('at most 100 summaries run at once', () => {
     await Promise.all([a, b]);
     expect(givenSecond).toHaveBeenCalledTimes(1);
     expect(givenFirst).not.toHaveBeenCalled();
+  });
+
+  it('gives the count back for a request counted as new that joins a summary that started meanwhile', async () => {
+    const first = prepareSummary(experience(), request());
+    const second = prepareSummary(experience(), request());
+    expect(second.needsNewCall).toBe(true); // decided before the first started: counted as new
+    const given = vi.fn();
+    second.whenNoModelCall = given;
+    const a = readAll(first.stream());
+    const b = readAll(second.stream());
+    await settle();
+    expect(calls()).toHaveLength(1);
+    calls()[0].say('a'); calls()[0].finish();
+    await Promise.all([a, b]);
+    expect(given).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives the count back for a request counted as new that replays a stored answer', async () => {
+    const first = prepareSummary(experience(), request());
+    const second = prepareSummary(experience(), request());
+    const given = vi.fn();
+    second.whenNoModelCall = given;
+    const a = readAll(first.stream());
+    await settle();
+    calls()[0].say('a'); calls()[0].finish();
+    await a;
+    await readAll(second.stream());
+    expect(calls()).toHaveLength(1);
+    expect(given).toHaveBeenCalledTimes(1);
   });
 
   it('also tells it when every listener leaves while the call waits for a place', async () => {

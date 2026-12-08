@@ -44,6 +44,10 @@ export interface SummaryKeyInput {
  * model's ids, not the provider's connection settings (base URL, key, model parameters): those are not known where a
  * summary is prepared (no database step there), so editing a provider keeps its stored answers until they expire
  * (1 hour). The admin playground never reuses.
+ *
+ * To make an edit count at once, changing, disabling or deleting an AI provider or one of its models clears the stored
+ * answers (clearStoredSummaries, called by the ai-providers service; running summaries finish). That clears this app
+ * copy only: other app copies keep their stored answers until they expire (at most 1 hour).
  */
 export function summaryKey(input: SummaryKeyInput): string {
   return createHash('sha256').update(JSON.stringify([
@@ -188,6 +192,11 @@ export function storedSummary(key: string): SummaryRun | undefined {
     return undefined;
   }
   return run;
+}
+
+/** Drops every stored answer (a provider or model was changed); running summaries are left to finish */
+export function clearStoredSummaries(): void {
+  reuse().stored.clear();
 }
 
 /** An identical summary being written now, if there is one */

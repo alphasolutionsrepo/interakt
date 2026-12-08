@@ -33,20 +33,22 @@ describe('the settings', () => {
 
 describe('acquireSummarySlot', () => {
   it('hands places to waiters in the order they asked, and counts a release once', async () => {
-    process.env.SUMMARY_MAX_IN_FLIGHT = '1';
+    process.env.SUMMARY_MAX_IN_FLIGHT = '2';
     const first = (await acquireSummarySlot())!;
+    const filler = (await acquireSummarySlot())!;
     const order: number[] = [];
     const second = acquireSummarySlot().then((slot) => { order.push(2); return slot!; });
     const third = acquireSummarySlot().then((slot) => { order.push(3); return slot!; });
-    expect(summarySlotsInUse()).toEqual({ active: 1, waiting: 2 });
+    expect(summarySlotsInUse()).toEqual({ active: 2, waiting: 2 });
 
     first.release();
     first.release();
     const secondSlot = await second;
     expect(order).toEqual([2]);
-    expect(summarySlotsInUse()).toEqual({ active: 1, waiting: 1 });
+    expect(summarySlotsInUse()).toEqual({ active: 2, waiting: 1 });
     secondSlot.release();
     (await third).release();
+    filler.release();
     expect(order).toEqual([2, 3]);
     expect(summarySlotsInUse()).toEqual({ active: 0, waiting: 0 });
   });
@@ -64,6 +66,19 @@ describe('acquireSummarySlot', () => {
     expect(summarySlotsInUse()).toEqual({ active: 1, waiting: 0 });
     held.release();
     expect(summarySlotsInUse().active).toBe(0);
+  });
+
+  it('tells a request busy at once when the line is as long as the number of places', async () => {
+    process.env.SUMMARY_MAX_IN_FLIGHT = '2';
+    const held = [(await acquireSummarySlot())!, (await acquireSummarySlot())!];
+    const line = [acquireSummarySlot(), acquireSummarySlot()];
+    expect(summarySlotsInUse()).toEqual({ active: 2, waiting: 2 });
+    // The line is full: this one is refused now, without waiting and without joining the line
+    expect(await acquireSummarySlot()).toBeNull();
+    expect(summarySlotsInUse()).toEqual({ active: 2, waiting: 2 });
+    held.forEach((slot) => slot.release());
+    (await Promise.all(line)).forEach((slot) => slot!.release());
+    expect(summarySlotsInUse()).toEqual({ active: 0, waiting: 0 });
   });
 
   it('stops waiting when its signal aborts', async () => {

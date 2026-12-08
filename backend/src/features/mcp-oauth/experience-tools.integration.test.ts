@@ -455,6 +455,18 @@ describe('try_experience', () => {
     expect(await summariesToday(experienceId)).toBe(1);
   });
 
+  it('gives the daily count back when the per-minute limit refuses a summary after the daily count was taken', async () => {
+    const experienceId = await makeExperience({ aiSummary: true });
+    const check = vi.spyOn(rateLimiter, 'check').mockReturnValue({ allowed: false, remaining: 0, retryAfter: 7 } as never);
+    try {
+      await expect(call('try_experience', { experienceId, query: 'jacket', summary: true })).rejects.toThrow(/more than 10 AI summaries in a minute/);
+    } finally {
+      check.mockRestore();
+    }
+    expect(model.calls).toBe(0);
+    expect(await summariesToday(experienceId)).toBe(0);
+  });
+
   it('allows 10 summaries a minute for a person, and refuses the next plainly', async () => {
     const experienceId = await makeExperience({ aiSummary: true });
     for (let i = 0; i < 10; i++) await call('try_experience', { experienceId, query: PHRASES[i], summary: true });

@@ -41,6 +41,7 @@ import { deleteSecretIfUnused } from '@/features/secrets/secrets.service';
 import { canShortenVectorsByDefault } from './shortenable-embeddings';
 
 import { ollamaHeaders } from '@/features/ai-service/adapters/ollama-headers';
+import { clearStoredSummaries } from '@/features/chat/summary-reuse';
 import { AdapterError, errorFromResponse, noAnswerError } from '@/features/ai-service/adapters/types';
 import { CacheManager } from '@/shared/cache/cache-manager';
 import { fetchOnSameServer } from '@/shared/http/same-server-fetch';
@@ -437,6 +438,7 @@ export async function updateProvider(
     });
 
     await clearProviderCache(id, existing.providerKey);
+    clearStoredSummaries();
 
     logger.info('Updated AI provider', {
       providerId: id,
@@ -482,6 +484,7 @@ export async function deleteProvider(id: string): Promise<void> {
     });
     await clearProviderCache(id, existing.providerKey);
     await clearSystemDefaultsCache(); // Defaults might reference this provider
+    clearStoredSummaries();
 
     logger.info('Deleted AI provider', {
       providerId: id,
@@ -656,6 +659,7 @@ export async function updateModel(
 
     const updated = await repository.updateModel(id, updateData);
     await clearModelCache(existing.providerId);
+    clearStoredSummaries();
 
     logger.info('Updated AI model', {
       modelId: id,
@@ -686,6 +690,7 @@ export async function deleteModel(id: number): Promise<void> {
     await repository.deleteModel(id);
     await clearModelCache(existing.providerId);
     await clearSystemDefaultsCache(); // Defaults might reference this model
+    clearStoredSummaries();
 
     logger.info('Deleted AI model', {
       modelId: id,

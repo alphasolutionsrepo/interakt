@@ -154,6 +154,8 @@ export function prepareSummary(
       // that instant can start one uncounted call; a request that decided "new call" was counted, so at the same
       // instant the cap can be one too many.
       const run = shared?.canBeListenedTo ? shared : key ? (runningSummary(key) ?? storedSummary(key)) : undefined;
+      // Counted as a new call but joins or replays one that started meanwhile: no model call, the unit goes back
+      if (run && prepared.needsNewCall) prepared.whenNoModelCall?.();
       return run ? listenToShared(run) : startNewCall();
     },
   };
