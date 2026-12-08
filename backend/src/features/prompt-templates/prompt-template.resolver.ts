@@ -90,11 +90,13 @@ export async function resolveTemplate(
     return template;
   } catch (error) {
     // The one log of a failed lookup: the caller treats null as "use the shipped text"
-    logger.warn('Could not look up the prompt template, using the shipped default', {
-      step,
-      experienceId,
-      error: error instanceof Error ? error.message : String(error),
-    });
+    // At error level, with the error: a lookup that fails on every turn (a database outage, a
+    // migration not applied) quietly drops each customised prompt
+    logger.error(
+      'Could not look up the prompt template, using the shipped default',
+      error instanceof Error ? error : { error: String(error) },
+      { step, experienceId },
+    );
     return null;
   }
 }
