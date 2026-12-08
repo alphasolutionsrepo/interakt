@@ -22,7 +22,10 @@ export interface PreviewWidgetProps {
  */
 export function previewWidgetProps(input: { widget: Widget; accessToken: string; embedConfig: EmbedBrandingConfig }): PreviewWidgetProps {
   const { widget, accessToken, embedConfig } = input;
-  const placed: EmbedBrandingConfig = widget === 'chat' ? { ...embedConfig, launcher: 'inline' } : { ...embedConfig, mode: 'inline' };
+  // The page is light unless the experience chose light or dark itself, so an 'auto' widget would turn dark
+  // inside a light page on a computer set to dark: it follows the page instead
+  const widgetTheme = embedConfig.widgetTheme === 'dark' || embedConfig.widgetTheme === 'light' ? embedConfig.widgetTheme : 'light';
+  const placed: EmbedBrandingConfig = widget === 'chat' ? { ...embedConfig, widgetTheme, launcher: 'inline' } : { ...embedConfig, widgetTheme, mode: 'inline' };
   return {
     widget,
     scriptUrl: BUNDLE_PATH,

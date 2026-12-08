@@ -17,6 +17,7 @@ import { searchExperiences } from '@/db/schema/search-experience.schema';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
 import { EXPIRED_TEXT, UNAVAILABLE_TEXT } from '@/features/preview-page/preview-link';
 import { turnPreviewOn } from '@/features/preview-page/preview-page.service';
+import { previewWidgetProps } from '@/features/preview-page/preview-widget-config';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import { textOf } from '@/shared/test/rendered-controls';
 
@@ -69,7 +70,7 @@ describe('the preview page of a valid link', () => {
     expect(props).toEqual({
       widget: 'search',
       scriptUrl: '/embed/v1/widgets.js',
-      config: { containerId: 'interakt-search', accessToken: experience.accessToken, mode: 'inline' },
+      config: { containerId: 'interakt-search', accessToken: experience.accessToken, theme: 'light', mode: 'inline' },
     });
     expect(await text(token)).toContain(experience.name);
   });
@@ -82,7 +83,7 @@ describe('the preview page of a valid link', () => {
       widget: 'chat',
       // No address from a proxy: the script comes from the page's own address
       scriptUrl: '/embed/v1/widgets.js',
-      config: { containerId: 'interakt-chat', accessToken: experience.accessToken, primaryColor: '#123456', launcher: 'inline' },
+      config: { containerId: 'interakt-chat', accessToken: experience.accessToken, primaryColor: '#123456', theme: 'light', launcher: 'inline' },
     });
     expect(await text(token)).toContain(experience.name);
   });
@@ -106,16 +107,28 @@ describe('the preview page of a valid link', () => {
     expect(html).not.toContain('background:#');
   });
 
-  it('gives every page a header with the name and a Live demo label, and a Powered by Interakt footer', async () => {
+  it('gives every page a header with the name and a Live demo label; a search page also a Powered by Interakt footer (the chat widget says it itself)', async () => {
     for (const make of [async () => ({ kind: 'search' as const, e: await makeSearch() }), async () => ({ kind: 'chat' as const, e: await makeChat() })]) {
       const { kind, e } = await make();
       const { token } = await turnPreviewOn(kind, e.id, U);
       const html = renderToStaticMarkup((await page(token)) as ReactElement);
       expect(html).toContain('<h1');
       expect(html).toContain('Live demo');
-      expect(html).toContain('<footer');
-      expect(await text(token)).toContain('Powered by Interakt');
+      if (kind === 'search') {
+        expect(html).toContain('<footer');
+        expect(await text(token)).toContain('Powered by Interakt');
+      } else {
+        expect(html).not.toContain('<footer');
+      }
     }
+  });
+
+  it("keeps an 'auto' or unset widget light on the light page, and a light or dark choice as it is", async () => {
+    const config = (embedConfig: Record<string, unknown>) => previewWidgetProps({ widget: 'chat', accessToken: 't', embedConfig }).config;
+    expect(config({}).theme).toBe('light');
+    expect(config({ widgetTheme: 'auto' }).theme).toBe('light');
+    expect(config({ widgetTheme: 'dark' }).theme).toBe('dark');
+    expect(config({ widgetTheme: 'light' }).theme).toBe('light');
   });
 
   it('shows search wide and inline, and chat in a narrower column', async () => {

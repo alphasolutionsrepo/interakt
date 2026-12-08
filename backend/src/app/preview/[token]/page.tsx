@@ -88,11 +88,12 @@ export default async function PreviewPage({ params }: { params: Promise<{ token:
         </div>
       </header>
       <main className={`mx-auto w-full ${width} flex-1 px-4 py-6 sm:py-10`}>
-        <div className="min-h-[24rem] rounded-2xl border border-border/60 bg-card p-3 shadow-sm sm:p-5" style={theme.panel ?? undefined}>
+        <div className="rounded-2xl border border-border/60 bg-card p-3 shadow-sm sm:p-5" style={theme.panel ?? undefined}>
           <PreviewWidget {...widgetProps} />
         </div>
       </main>
-      <footer className="px-4 py-6 text-center text-xs opacity-70">Powered by Interakt</footer>
+      {/* The chat widget says it itself */}
+      {found.kind !== 'chat' && <footer className="px-4 py-6 text-center text-xs opacity-70">Powered by Interakt</footer>}
     </div>
   );
 }
