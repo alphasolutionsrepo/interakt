@@ -733,7 +733,7 @@ describe('review round 2', () => {
     as(await makeUser(await makeRole(`Prompt viewers results ${n}`, ['prompts:view'])));
     const res = await call(promptResultsRoute.GET, 'GET', url, undefined, { id: template.id });
     expect(res.status).toBe(200);
-    expect(res.body?.data).toMatchObject({ step: 'query_rewrite', days: 30, versions: [{ templateId: template.id, isLive: true, calls: 0 }] });
+    expect(res.body?.data).toMatchObject({ step: 'query_rewrite', days: 30, analyticsAvailable: false, versions: [] });
     // Only the periods the page offers
     expect((await call(promptResultsRoute.GET, 'GET', `/api/prompt-templates/${template.id}/results?days=5`, undefined, { id: template.id })).status).toBe(400);
     await testDb.db.execute(sql`DELETE FROM prompt_templates WHERE id = ${template.id}`);

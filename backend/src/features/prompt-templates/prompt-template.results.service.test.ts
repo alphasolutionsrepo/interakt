@@ -12,9 +12,10 @@ import { createAnalyticsTestDb, type AnalyticsTestDb } from '@/shared/test/analy
 
 vi.mock('server-only', () => ({}));
 let testDb: AnalyticsTestDb;
+const analytics = vi.hoisted(() => ({ configured: true }));
 vi.mock('@/db/index', () => ({
   get analyticsDB() {
-    return testDb.db;
+    return analytics.configured ? testDb.db : null;
   },
 }));
 
@@ -27,6 +28,7 @@ vi.mock('./prompt-template.repository', () => ({
 }));
 
 import { aiUsageEvents } from '@/db/analytics-schema';
+import { USAGE_METADATA } from '@/features/analytics/analytics.types';
 
 import { getPromptResults } from './prompt-template.results.service';
 
@@ -39,6 +41,7 @@ beforeAll(async () => {
 });
 afterAll(() => testDb.close());
 beforeEach(async () => {
+  analytics.configured = true;
   await testDb.reset();
   templates.byId = {
     [T.v1]: { id: T.v1, step: 'turn_planner', version: 1, isSystemDefault: false },
@@ -60,6 +63,7 @@ interface CallOptions {
   source?: 'api' | 'admin_test' | 'playground' | 'mcp';
   at?: Date;
   metadata?: Record<string, unknown>;
+  promptSource?: 'override' | 'system_default' | 'inline_fallback';
   extraPrompts?: Array<{ step: string; templateId: string | null; version: number | null; source: 'system_default' }>;
 }
 
@@ -78,7 +82,7 @@ async function call(o: CallOptions) {
     timeToFirstToken: o.ttft ?? null,
     success: o.success ?? true,
     source: o.source ?? 'api',
-    prompts: [{ step: o.step, templateId: o.templateId, version: o.version, source: 'system_default' }, ...(o.extraPrompts ?? [])],
+    prompts: [{ step: o.step, templateId: o.templateId, version: o.version, source: o.promptSource ?? 'system_default' }, ...(o.extraPrompts ?? [])],
     requestMetadata: o.metadata ?? null,
   });
 }
@@ -146,7 +150,7 @@ describe('results by version', () => {
 
   it('does not count a call the visitor left', async () => {
     await planner(3);
-    await planner(3, { metadata: { cancelled: true, usageEstimated: true } });
+    await planner(3, { metadata: { [USAGE_METADATA.cancelled]: true, usageEstimated: true } });
     expect((await getPromptResults(T.v3, { now: NOW }))!.versions[0].calls).toBe(1);
   });
 
@@ -158,7 +162,7 @@ describe('results by version', () => {
     const both = (outcome?: string) => call({
       step: 'search_summary', templateId: 'sys', version: 2, ttft: 300,
       extraPrompts: [{ step: 'search_summary_request', templateId: 'req', version: 5, source: 'system_default' }],
-      ...(outcome && { metadata: { summaryOutcome: outcome } }),
+      ...(outcome && { metadata: { [USAGE_METADATA.summaryOutcome]: outcome } }),
     });
     await both('answered');
     await both('answered');
@@ -173,11 +177,31 @@ describe('results by version', () => {
     expect(request).toMatchObject({ version: 5, calls: 5, noAnswerRate: 0.25 });
   });
 
+  it('says analytics is unavailable, not that nobody used the prompt, when there is no analytics database', async () => {
+    analytics.configured = false;
+    const results = await getPromptResults(T.v3, { now: NOW });
+    expect(results).toMatchObject({ step: 'turn_planner', analyticsAvailable: false, versions: [] });
+  });
+
+  it('gives a prompt an experience set for itself its own row, apart from the live version it may be', async () => {
+    await planner(3);
+    await planner(3);
+    await planner(3, { promptSource: 'override' });
+    await planner(1, { promptSource: 'override' });
+    const results = await getPromptResults(T.v3, { now: NOW });
+    expect(results!.analyticsAvailable).toBe(true);
+    expect(results!.versions.map((v) => [v.version, v.usedAs, v.isLive, v.calls])).toEqual([
+      [3, 'live', true, 2],
+      [3, 'experience prompt', false, 1],
+      [1, 'experience prompt', false, 1],
+    ]);
+  });
+
   it('shows calls on the shipped fallback text, and answers nothing for an unknown template', async () => {
     await planner(3);
-    await call({ step: 'turn_planner', templateId: null, version: null });
+    await call({ step: 'turn_planner', templateId: null, version: null, promptSource: 'inline_fallback' });
     const results = await getPromptResults(T.v3, { now: NOW });
-    expect(results!.versions.map((v) => [v.version, v.templateId, v.calls])).toEqual([[3, T.v3, 1], [null, null, 1]]);
+    expect(results!.versions.map((v) => [v.version, v.templateId, v.usedAs, v.calls])).toEqual([[3, T.v3, 'live', 1], [null, null, 'shipped text', 1]]);
     expect(await getPromptResults('missing', { now: NOW })).toBeNull();
   });
 });

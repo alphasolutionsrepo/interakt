@@ -6,8 +6,13 @@ export interface VersionResults {
   /** The template row of this version; null for the shipped fallback text, used when no template could be read */
   templateId: string | null;
   version: number | null;
-  /** Whether this is the version running now (the system default) */
+  /** Whether this is the version running now (the system default), counting the calls that used it as the live version */
   isLive: boolean;
+  /**
+   * Which calls the row counts: the live version, a prompt an experience set for itself (the
+   * same template can be both, in two rows), or the shipped text
+   */
+  usedAs: 'live' | 'experience prompt' | 'shipped text';
   calls: number;
   /** Median and 90th percentile, in ms, from the request to the first words; null when the calls do not stream */
   medianTimeToFirstWordsMs: number | null;
@@ -25,6 +30,8 @@ export interface PromptResults {
   step: string;
   days: number;
   includesTests: boolean;
+  /** False when this installation has no analytics database: there are no results to show, which is not the same as no answers */
+  analyticsAvailable: boolean;
   /** Live version first, then newest first */
   versions: VersionResults[];
 }

@@ -20,16 +20,16 @@ vi.mock('../_lib/hooks/usePromptTemplates', () => ({
 import { RESULT_PERIOD_DAYS } from '@/features/prompt-templates/prompt-template.results.constants';
 
 import { resultsUrl, type PromptResults, type VersionResults } from '../_lib/api-client';
-import { emptyMessage, resultRows } from '../_lib/results-display';
+import { ANALYTICS_UNAVAILABLE_MESSAGE, emptyMessage, resultRows } from '../_lib/results-display';
 
 import { ResultsByVersion, ResultsTable } from './ResultsByVersion';
 
 const version = (over: Partial<VersionResults>): VersionResults => ({
-  templateId: 'tpl', version: 1, isLive: false, calls: 0,
+  templateId: 'tpl', version: 1, isLive: false, usedAs: 'live', calls: 0,
   medianTimeToFirstWordsMs: null, p90TimeToFirstWordsMs: null, medianDurationMs: null,
   avgInputTokens: null, avgOutputTokens: null, failureRate: null, noAnswerRate: null, ...over,
 });
-const results = (versions: VersionResults[], days = 30): PromptResults => ({ step: 'search_summary', days, includesTests: false, versions });
+const results = (versions: VersionResults[], days = 30): PromptResults => ({ step: 'search_summary', days, includesTests: false, analyticsAvailable: true, versions });
 const html = (r: PromptResults) => renderToStaticMarkup(createElement(ResultsTable, { results: r }));
 
 const summaryVersions = [
@@ -75,6 +75,30 @@ describe('results table', () => {
     expect(out).toContain('No answers recorded for this prompt yet in the last 30 days.');
     expect(out).not.toContain('<table');
     expect(emptyMessage(7)).toBe('No answers recorded for this prompt yet in the last 7 days.');
+  });
+});
+
+describe('results without an analytics database', () => {
+  it('explains that results need it and where it is set, instead of saying no answers were recorded', () => {
+    const out = html({ ...results([]), analyticsAvailable: false });
+    expect(out).toContain('need the analytics database');
+    expect(out).toContain('ANALYTICS_POSTGRES_URL');
+    expect(out).not.toContain('No answers recorded');
+    expect(out).not.toContain('<table');
+    expect(ANALYTICS_UNAVAILABLE_MESSAGE).toContain('does not have set up');
+  });
+});
+
+describe('prompts set on an experience', () => {
+  it('get their own row, marked in plain words', () => {
+    const rows = resultRows(results([
+      version({ templateId: 'a', version: 2, isLive: true, calls: 5 }),
+      version({ templateId: 'a', version: 2, usedAs: 'experience prompt', calls: 3 }),
+    ])).rows;
+    expect(rows.map((r) => r.key)).toEqual(['a:2:live', 'a:2:experience prompt']);
+    expect(rows[0].usedAsNote).toBe('');
+    expect(rows[1].usedAsNote).toBe('set on an experience');
+    expect(html(results([version({ usedAs: 'experience prompt', calls: 3 })]))).toContain('set on an experience');
   });
 });
 

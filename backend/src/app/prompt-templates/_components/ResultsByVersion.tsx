@@ -7,7 +7,7 @@ import { RESULT_PERIOD_DAYS } from '@/features/prompt-templates/prompt-template.
 
 import type { PromptResults } from '../_lib/api-client';
 import { usePromptResults } from '../_lib/hooks/usePromptTemplates';
-import { emptyMessage, hasAnyCalls, resultRows } from '../_lib/results-display';
+import { ANALYTICS_UNAVAILABLE_MESSAGE, emptyMessage, hasAnyCalls, resultRows } from '../_lib/results-display';
 
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -24,6 +24,9 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 export function ResultsTable({ results }: { results: PromptResults }) {
   const { rows, columns } = resultRows(results);
 
+  if (!results.analyticsAvailable) {
+    return <p className="text-sm text-muted-foreground py-4">{ANALYTICS_UNAVAILABLE_MESSAGE}</p>;
+  }
   if (!hasAnyCalls(results)) {
     return <p className="text-sm text-muted-foreground py-4">{emptyMessage(results.days)}</p>;
   }
@@ -49,6 +52,7 @@ export function ResultsTable({ results }: { results: PromptResults }) {
               <TableCell className="font-medium">
                 {row.version}
                 {row.isLive && <Badge variant="outline" className="ml-2 text-[10px]">Live</Badge>}
+                {row.usedAsNote && <span className="ml-2 text-xs font-normal text-muted-foreground">{row.usedAsNote}</span>}
               </TableCell>
               <TableCell className="text-right">{row.calls}</TableCell>
               {columns.showTimeToFirstWords && <TableCell className="text-right">{row.timeToFirstWords}</TableCell>}
@@ -65,7 +69,7 @@ export function ResultsTable({ results }: { results: PromptResults }) {
         {results.includesTests
           ? 'Counts answers to visitors, plus admin test chats and the playground.'
           : 'Counts answers to visitors. Admin test chats and the playground are left out; switch on "Include admin tests" to add them.'}
-        {' '}Times are the middle value; answers a visitor left unfinished are not counted.
+        {' '}A prompt set on an experience is counted in its own row. Times are the middle value; answers a visitor left unfinished are not counted.
       </p>
     </div>
   );

@@ -21,6 +21,7 @@ import type {
   DocumentReference,
   SummarizeAPIRequest,
 } from '@/features/search-experience/search-experience.types';
+import { USAGE_METADATA } from '@/features/analytics/analytics.types';
 import { AnswerGate, type GateEvent } from '@/features/chat/summary-answer-gate';
 import { CitationMarkerStripper } from '@/features/chat/summary-citation-markers';
 import { buildSummarySources, citedSources, type SummaryResultInput, type SummarySource } from '@/features/chat/summary-sources';
@@ -319,7 +320,7 @@ export async function prepareSummary(
         // An empty reply has no outcome and records none.
         usageMetadata: () => {
           if (!isCancelled()) endReply();
-          return gate.outcome ? { summaryOutcome: gate.outcome } : {};
+          return gate.outcome ? { [USAGE_METADATA.summaryOutcome]: gate.outcome } : {};
         },
       });
 

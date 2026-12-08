@@ -10,6 +10,8 @@ export interface ResultRow {
   key: string;
   version: string;
   isLive: boolean;
+  /** Plain words beside the version when its calls were not the live prompt; empty otherwise */
+  usedAsNote: string;
   calls: string;
   timeToFirstWords: string;
   totalTime: string;
@@ -27,6 +29,12 @@ export interface ResultColumns {
 }
 
 const seconds = (ms: number | null) => (ms === null ? NONE : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
+const USED_AS_NOTES: Record<VersionResults['usedAs'], string> = {
+  live: '',
+  'experience prompt': 'set on an experience',
+  'shipped text': '',
+};
+
 const percent = (rate: number | null) => (rate === null ? NONE : `${Math.round(rate * 1000) / 10}%`);
 const count = (n: number | null) => (n === null ? NONE : n.toLocaleString('en-US', { maximumFractionDigits: 0 }));
 
@@ -48,9 +56,10 @@ export function resultRows(results: PromptResults): { rows: ResultRow[]; columns
       showTimeToFirstWords: results.versions.some((v) => v.medianTimeToFirstWordsMs !== null),
     },
     rows: results.versions.map((v) => ({
-      key: `${v.templateId ?? 'builtin'}:${v.version ?? ''}`,
+      key: `${v.templateId ?? 'builtin'}:${v.version ?? ''}:${v.usedAs}`,
       version: versionLabel(v),
       isLive: v.isLive,
+      usedAsNote: USED_AS_NOTES[v.usedAs],
       calls: count(v.calls),
       timeToFirstWords: firstWords(v),
       totalTime: seconds(v.medianDurationMs),
@@ -66,5 +75,10 @@ export function resultRows(results: PromptResults): { rows: ResultRow[]; columns
 export function emptyMessage(days: number): string {
   return `No answers recorded for this prompt yet in the last ${days} days.`;
 }
+
+/** Shown instead of the table when this installation has no analytics database */
+export const ANALYTICS_UNAVAILABLE_MESSAGE =
+  'Results by version need the analytics database, which this installation does not have set up. ' +
+  'It is set with the ANALYTICS_POSTGRES_URL setting of the server; once it is set and the app restarted, results appear here as answers come in.';
 
 export const hasAnyCalls = (results: PromptResults) => results.versions.some((v) => v.calls > 0);

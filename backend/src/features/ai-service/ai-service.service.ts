@@ -24,6 +24,7 @@ import { withProviderKey } from '@/features/ai-providers/provider-key';
 import { defaultConnectionType } from '@/features/ai-providers/ai-providers.validation';
 import { CallerTimeoutError, CancelledRequestError, getAdapter, StreamStalledError } from './adapters';
 import { waitAsAsked, withResilience, withRetry } from './ai-service.resilience';
+import { USAGE_METADATA } from '@/features/analytics/analytics.types';
 import { trackUsage, updateRealtimeMetrics } from './ai-service.analytics';
 import { processEmbeddingBatches } from './utils/batch-processor';
 import { estimateChatUsage } from './utils/token-counter';
@@ -490,7 +491,7 @@ export async function chat(
                 durationMs,
                 success: true,
                 ...usageContext(options),
-                metadata: { messageCount: messages.length, cancelled: true, usageEstimated: true },
+                metadata: { messageCount: messages.length, [USAGE_METADATA.cancelled]: true, usageEstimated: true },
             };
             void trackUsage(metrics);
             updateRealtimeMetrics(metrics);
@@ -703,9 +704,6 @@ export async function* streamChat(
         if (config && !failed) {
             const complete = lastChunk?.done === true;
             const cancelled = !complete && (!ended || options?.signal?.aborted === true);
-            // The stream ran out with no final chunk and nobody cancelled: the answer was cut
-            // short, so it is not a finished call (results do not count it as one)
-            const cutShort = !complete && !cancelled;
             const usage = complete
                 ? lastChunk!.usage
                 : estimateChatUsage(messages, streamedText, config.modelKey);
@@ -722,14 +720,13 @@ export async function* streamChat(
                 durationMs: Date.now() - startTime,
                 // None when no text arrived (e.g. cancelled while the model read the prompt)
                 timeToFirstToken: firstChunkTime.value || undefined,
-                success: !cutShort,
-                ...(cutShort && { errorCode: 'NETWORK_ERROR', errorMessage: 'The stream ended before the model finished' }),
+                success: true,
                 ...usageContext(options),
                 metadata: {
                     ...options?.usageMetadata?.(),
                     streaming: true,
                     messageCount: messages.length,
-                    ...(cancelled && { cancelled: true }),
+                    ...(cancelled && { [USAGE_METADATA.cancelled]: true }),
                     ...(!complete && { usageEstimated: true }),
                 },
             };

@@ -52,6 +52,17 @@ export interface AIPromptUse {
 }
 
 /**
+ * Keys of a usage row's request metadata that the results by prompt version read. One name, used by
+ * the code that writes them and the query that reads them.
+ */
+export const USAGE_METADATA = {
+  /** true when the visitor left before the answer finished */
+  cancelled: 'cancelled',
+  /** 'answered' or 'no_answer': how an AI summary ended */
+  summaryOutcome: 'summaryOutcome',
+} as const;
+
+/**
  * What an AI call was made for, stored on its AI usage row and its trace span as is (the trace
  * view matches some of these names, so existing ones keep their spelling). Every embedding call
  * names one.

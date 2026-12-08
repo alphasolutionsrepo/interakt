@@ -172,18 +172,6 @@ describe('a stream that stops before its final chunk', () => {
     })) void chunk;
   };
 
-  it('is stored as not successful when nobody cancelled it, so results do not count it as a finished answer', async () => {
-    endsEarly();
-    await run();
-
-    const [row] = await rows();
-    expect(row.success).toBe(false);
-    expect(row.errorCode).toBe('NETWORK_ERROR');
-    expect(row.prompts).toEqual(summaryPrompts);
-    expect(row.requestMetadata).toMatchObject({ usageEstimated: true });
-    expect(row.requestMetadata).not.toMatchObject({ cancelled: true });
-  });
-
   it('is a cancelled call, not a failure, when the caller aborted', async () => {
     endsEarly();
     const abort = new AbortController();

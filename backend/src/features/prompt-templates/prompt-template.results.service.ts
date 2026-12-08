@@ -26,7 +26,7 @@ import 'server-only';
 
 import { sql } from 'drizzle-orm';
 
-import { LIVE_SOURCES } from '@/features/analytics/analytics.types';
+import { LIVE_SOURCES, USAGE_METADATA } from '@/features/analytics/analytics.types';
 
 import * as repo from './prompt-template.repository';
 import { DEFAULT_RESULT_DAYS } from './prompt-template.results.constants';
@@ -37,9 +37,20 @@ import type { PromptResults, VersionResults } from './prompt-template.results.ty
 /** Steps whose calls are the AI summary: the model says NO_ANSWER there, so a no-answer rate exists */
 const SUMMARY_STEPS = ['search_summary', 'search_summary_request'];
 
+/** The metadata keys production writes (USAGE_METADATA), as fixed text in the query */
+const SUMMARY_OUTCOME_KEY = sql.raw(`'${USAGE_METADATA.summaryOutcome}'`);
+const CANCELLED_KEY = sql.raw(`'${USAGE_METADATA.cancelled}'`);
+
+type Use = VersionResults['usedAs'];
+const USED_AS: Record<string, Use> = { override: 'experience prompt', inline_fallback: 'shipped text' };
+const usedAsOf = (source: string | null): Use => USED_AS[source ?? ''] ?? 'live';
+/** One row per template version and way of being used: an experience's own prompt may be the live template itself */
+const rowKey = (id: string | null, version: number | null, source: string | null) => `${id ?? ''}:${version ?? ''}:${usedAsOf(source)}`;
+
 interface Row {
   template_id: string | null;
   version: number | null;
+  source: string | null;
   calls: number;
   failed: number;
   p50_ttft: number | null;
@@ -64,15 +75,16 @@ async function getStepResultsByVersion(
   step: string,
   period: { from: Date; to: Date },
   includeTests = false,
-): Promise<Map<string, Row>> {
+): Promise<Map<string, Row> | null> {
   const { analyticsDB } = await import('@/db/index');
-  if (!analyticsDB) return new Map();
+  if (!analyticsDB) return null;
 
   const sources = includeTests ? sql`TRUE` : sql`e.source IN (${sql.join(LIVE_SOURCES.map((s) => sql`${s}`), sql`, `)})`;
   const result = await analyticsDB.execute(sql`
     SELECT
       p->>'templateId' AS template_id,
       (p->>'version')::int AS version,
+      p->>'source' AS source,
       COUNT(*)::int AS calls,
       COUNT(*) FILTER (WHERE NOT e.success)::int AS failed,
       percentile_cont(0.5) WITHIN GROUP (ORDER BY e.time_to_first_token) FILTER (WHERE e.success AND e.time_to_first_token IS NOT NULL) AS p50_ttft,
@@ -80,19 +92,19 @@ async function getStepResultsByVersion(
       percentile_cont(0.5) WITHIN GROUP (ORDER BY e.duration_ms) FILTER (WHERE e.success) AS p50_duration,
       AVG(e.input_tokens) FILTER (WHERE e.success) AS avg_input,
       AVG(e.output_tokens) FILTER (WHERE e.success) AS avg_output,
-      COUNT(*) FILTER (WHERE e.request_metadata->>'summaryOutcome' IN ('answered', 'no_answer'))::int AS decided,
-      COUNT(*) FILTER (WHERE e.request_metadata->>'summaryOutcome' = 'no_answer')::int AS no_answer
+      COUNT(*) FILTER (WHERE e.request_metadata->>${SUMMARY_OUTCOME_KEY} IN ('answered', 'no_answer'))::int AS decided,
+      COUNT(*) FILTER (WHERE e.request_metadata->>${SUMMARY_OUTCOME_KEY} = 'no_answer')::int AS no_answer
     FROM ai_usage_events e
     CROSS JOIN LATERAL jsonb_array_elements(e.prompts) AS p
     WHERE e.prompts @> ${JSON.stringify([{ step }])}::jsonb
       AND p->>'step' = ${step}
       AND e.timestamp >= ${period.from.toISOString()}::timestamptz
       AND e.timestamp <= ${period.to.toISOString()}::timestamptz
-      AND COALESCE(e.request_metadata->>'cancelled', '') <> 'true'
+      AND COALESCE(e.request_metadata->>${CANCELLED_KEY}, '') <> 'true'
       AND ${sources}
-    GROUP BY 1, 2
+    GROUP BY 1, 2, 3
   `);
-  return new Map(rowsOf<Row>(result).map((r) => [`${r.template_id ?? ''}:${r.version ?? ''}`, r]));
+  return new Map(rowsOf<Row>(result).map((r) => [rowKey(r.template_id, r.version, r.source), r]));
 }
 
 /** Results for every version of a template's step seen in the period, and the live version even with no calls */
@@ -111,37 +123,37 @@ export async function getPromptResults(
     repo.listByStep(template.step),
   ]);
 
+  // No analytics database on this installation: say so, rather than answer as if nobody had used the prompt
+  if (!stats) return { step: template.step, days, includesTests: options.includeTests === true, analyticsAvailable: false, versions: [] };
+
   const isSummary = SUMMARY_STEPS.includes(template.step);
-  const toResult = (id: string | null, version: number | null, isLive: boolean): VersionResults => {
-    const row = stats.get(`${id ?? ''}:${version ?? ''}`);
-    return {
-      templateId: id,
-      version,
-      isLive,
-      calls: row?.calls ?? 0,
-      medianTimeToFirstWordsMs: round(row?.p50_ttft ?? null),
-      p90TimeToFirstWordsMs: round(row?.p90_ttft ?? null),
-      medianDurationMs: round(row?.p50_duration ?? null),
-      avgInputTokens: average(row?.avg_input ?? null),
-      avgOutputTokens: average(row?.avg_output ?? null),
-      failureRate: row && row.calls > 0 ? row.failed / row.calls : null,
-      noAnswerRate: isSummary && row && row.decided > 0 ? row.no_answer / row.decided : null,
-    };
-  };
+  const toResult = (id: string | null, version: number | null, usedAs: Use, isLive: boolean, row?: Row): VersionResults => ({
+    templateId: id,
+    version,
+    isLive,
+    usedAs,
+    calls: row?.calls ?? 0,
+    medianTimeToFirstWordsMs: round(row?.p50_ttft ?? null),
+    p90TimeToFirstWordsMs: round(row?.p90_ttft ?? null),
+    medianDurationMs: round(row?.p50_duration ?? null),
+    avgInputTokens: average(row?.avg_input ?? null),
+    avgOutputTokens: average(row?.avg_output ?? null),
+    failureRate: row && row.calls > 0 ? row.failed / row.calls : null,
+    noAnswerRate: isSummary && row && row.decided > 0 ? row.no_answer / row.decided : null,
+  });
 
-  const known = new Set<string>();
+  const liveIds = new Map(versions.filter((v) => v.isSystemDefault).map((v) => [rowKey(v.id, v.version, 'system_default'), v]));
   const rows: VersionResults[] = [];
-  for (const v of versions) {
-    const key = `${v.id}:${v.version}`;
-    known.add(key);
-    // A version nobody used in the period is left out, except the one running now
-    if (stats.has(key) || v.isSystemDefault) rows.push(toResult(v.id, v.version, v.isSystemDefault));
-  }
-  // Calls recorded for a template row that is gone, or on the shipped fallback text
   for (const [key, row] of stats) {
-    if (!known.has(key)) rows.push(toResult(row.template_id, row.version, false));
+    const usedAs = usedAsOf(row.source);
+    rows.push(toResult(row.template_id, row.version, usedAs, usedAs === 'live' && liveIds.has(key), row));
+  }
+  // The live version is listed even when nobody used it in the period
+  for (const [key, v] of liveIds) {
+    if (!stats.has(key)) rows.push(toResult(v.id, v.version, 'live', true));
   }
 
-  rows.sort((a, b) => Number(b.isLive) - Number(a.isLive) || (b.version ?? -1) - (a.version ?? -1));
-  return { step: template.step, days, includesTests: options.includeTests === true, versions: rows };
+  const rank = (r: VersionResults) => (r.usedAs === 'live' ? 0 : r.usedAs === 'experience prompt' ? 1 : 2);
+  rows.sort((a, b) => Number(b.isLive) - Number(a.isLive) || rank(a) - rank(b) || (b.version ?? -1) - (a.version ?? -1));
+  return { step: template.step, days, includesTests: options.includeTests === true, analyticsAvailable: true, versions: rows };
 }
