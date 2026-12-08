@@ -1,0 +1,473 @@
+// src/features/prompt-templates/prompt-templates.integration.test.ts
+
+/**
+ * Prompt templates end to end: the real route handlers, the real permission gate, the real
+ * service, repository and seeder on a real Postgres (PGlite, all migrations). Only the session
+ * is stubbed.
+ *
+ * Covers who may do what (view-only and edit-only callers, Admin-only "make live"), what a save
+ * checks, that the default changes atomically and a person's choice sticks across a restart
+ * (the seeder), and the overrides' error answers.
+ */
+
+import { randomUUID } from 'node:crypto';
+
+import { eq } from 'drizzle-orm';
+import { NextRequest } from 'next/server';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { ADMIN_ROLE_ID } from '@/features/access/permissions';
+import * as overrideRoute from '@/app/api/ai-experiences/[id]/prompt-overrides/route';
+import * as overrideStepRoute from '@/app/api/ai-experiences/[id]/prompt-overrides/[step]/route';
+import * as promptsRoute from '@/app/api/prompt-templates/route';
+import * as rollbackRoute from '@/app/api/prompt-templates/[id]/rollback/route';
+import { aiExperiences } from '@/db/schema/ai-experience.schema';
+import { aiExperiencePromptOverrides, promptTemplates } from '@/db/schema/prompt-templates.schema';
+import { roles } from '@/db/schema/roles.schema';
+import { user } from '@/db/schema/users.schema';
+import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
+
+import { SYSTEM_DEFAULT_TEMPLATES, shippedDefaultFor } from './prompt-template.defaults';
+import { invalidateTemplateCache, resolveTemplate } from './prompt-template.resolver';
+import * as repo from './prompt-template.repository';
+import { seedSystemDefaults } from './prompt-template.service';
+
+let testDb: AppTestDb;
+let session: { user: { id: string } } | null = null;
+vi.mock('@/db/index', () => ({ get db() { return testDb.db; } }));
+vi.mock('@/features/auth/auth.api.handlers', () => ({ auth: async () => session }));
+
+beforeAll(async () => { testDb = await createAppTestDb(); }, 60_000);
+afterAll(() => testDb.close());
+
+let n = 0;
+async function makeUser(roleId: string): Promise<string> {
+  const [row] = await testDb.db.insert(user).values({ email: `p${++n}@x.test`, roleId, isActive: true, firstName: 'First' }).returning();
+  return row.id;
+}
+async function makeRole(permissions: string[]): Promise<string> {
+  const [row] = await testDb.db.insert(roles).values({ name: `Role ${++n}`, permissions }).returning();
+  return row.id;
+}
+const as = (userId: string | null) => { session = userId ? { user: { id: userId } } : null; };
+
+type Route = (req: NextRequest, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
+async function call(fn: unknown, method: string, url: string, body?: unknown, params: Record<string, string> = {}) {
+  const req = new NextRequest(`http://localhost${url}`, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    ...(body !== undefined && { body: JSON.stringify(body) }),
+  });
+  const res = await (fn as Route)(req, { params: Promise.resolve(params) });
+  return { status: res.status, body: (await res.json().catch(() => null)) as Record<string, any> | null };
+}
+
+const rows = (step: string) => testDb.db.select().from(promptTemplates).where(eq(promptTemplates.step, step as never)).orderBy(promptTemplates.version);
+const defaultOf = async (step: string) => (await rows(step)).filter((r) => r.isSystemDefault);
+const SHIPPED_STEPS = SYSTEM_DEFAULT_TEMPLATES.map((t) => t.step);
+
+let admin: string;
+let editor: string; // prompts:edit, not an Admin
+let promptViewer: string; // prompts:view only
+let expViewer: string; // ai-experiences:view only
+let expEditor: string;
+beforeAll(async () => {
+  admin = await makeUser(ADMIN_ROLE_ID);
+  editor = await makeUser(await makeRole(['prompts:edit']));
+  promptViewer = await makeUser(await makeRole(['prompts:view']));
+  expViewer = await makeUser(await makeRole(['ai-experiences:view']));
+  expEditor = await makeUser(await makeRole(['ai-experiences:edit']));
+});
+
+beforeEach(async () => {
+  // A fresh start each time: no rows, nothing cached, the shipped text unchanged
+  await testDb.db.delete(aiExperiencePromptOverrides);
+  await testDb.db.delete(promptTemplates);
+  invalidateTemplateCache();
+  as(null);
+});
+
+async function experience(): Promise<string> {
+  const tag = `${++n}`;
+  const [row] = await testDb.db.insert(aiExperiences).values({
+    name: `Exp ${tag}`, slug: `exp-${tag}`, accessToken: randomUUID(), createdBy: admin,
+    personaConfig: {}, sessionConfig: {}, accessConfig: {}, observabilityConfig: {},
+  } as never).returning();
+  return row.id;
+}
+
+const PLANNER = 'turn_planner';
+/** The shipped planner text, with a changed line: valid for the step */
+const plannerText = (extra = 'Extra line.') => `${shippedDefaultFor(PLANNER)!.content}\n${extra}`;
+
+describe('seeding', () => {
+  it('seeds one default version 1 for every shipped step on first run', async () => {
+    await seedSystemDefaults();
+    for (const step of SHIPPED_STEPS) {
+      const all = await rows(step);
+      expect(all.map((r) => [r.version, r.isSystemDefault, r.createdBy, r.promotedBy])).toEqual([[1, true, null, null]]);
+    }
+  });
+
+  it('changes nothing on a second run', async () => {
+    await seedSystemDefaults();
+    const before = await testDb.db.select().from(promptTemplates);
+    await seedSystemDefaults();
+    expect(await testDb.db.select().from(promptTemplates)).toEqual(before);
+  });
+
+  it('adds a promoted new version when the shipped text changed and nobody chose the default', async () => {
+    await seedSystemDefaults();
+    const shipped = SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === PLANNER)!;
+    const original = shipped.content;
+    shipped.content = `${original}\nA new shipped line.`;
+    try {
+      await seedSystemDefaults();
+      const all = await rows(PLANNER);
+      expect(all.map((r) => [r.version, r.isSystemDefault])).toEqual([[1, false], [2, true]]);
+      expect(all[1].content).toContain('A new shipped line.');
+      expect(all[1].parentId).toBe(all[0].id);
+      // Not a person's choice, so a later shipped change still upgrades it
+      expect(all[1].promotedBy).toBeNull();
+    } finally {
+      shipped.content = original;
+    }
+  });
+
+  it('keeps a default a person made live (a rollback to a seeded version) across a restart', async () => {
+    await seedSystemDefaults();
+    const shipped = SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === PLANNER)!;
+    const original = shipped.content;
+    shipped.content = `${original}\nA new shipped line.`;
+    try {
+      await seedSystemDefaults();
+      const [v1] = await rows(PLANNER);
+      as(admin);
+      expect((await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: v1.id }, { id: v1.id })).status).toBe(200);
+
+      await seedSystemDefaults(); // the restart
+      const all = await rows(PLANNER);
+      expect(all.map((r) => [r.version, r.isSystemDefault])).toEqual([[1, true], [2, false]]);
+      expect(all[0].promotedBy).toBe(admin);
+      expect(all[0].promotedAt).toBeInstanceOf(Date);
+    } finally {
+      shipped.content = original;
+    }
+  });
+
+  it('keeps a default a person wrote, and reports it', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    const made = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText(), makeDefault: true });
+    expect(made.status).toBe(201);
+
+    const shipped = SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === PLANNER)!;
+    const original = shipped.content;
+    shipped.content = `${original}\nA new shipped line.`;
+    try {
+      await seedSystemDefaults();
+      const defaults = await defaultOf(PLANNER);
+      expect(defaults.map((r) => r.id)).toEqual([made.body!.data.id]);
+      expect(await rows(PLANNER)).toHaveLength(2);
+    } finally {
+      shipped.content = original;
+    }
+  });
+
+  it('corrects a changed label on an untouched default without making a version, and leaves a person\'s choice alone', async () => {
+    await seedSystemDefaults();
+    const direct = SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === 'response_synthesis_direct')!;
+    const planner = SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === PLANNER)!;
+    const labels = [direct.label, planner.label];
+    // A person chose the planner's default (v1 promoted by hand); the direct step is untouched
+    const [plannerV1] = await rows(PLANNER);
+    as(admin);
+    await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${plannerV1.id}/rollback`, { targetVersionId: plannerV1.id }, { id: plannerV1.id });
+    direct.label = 'Renamed direct';
+    planner.label = 'Renamed planner';
+    try {
+      await seedSystemDefaults();
+      expect((await rows('response_synthesis_direct')).map((r) => [r.version, r.label])).toEqual([[1, 'Renamed direct']]);
+      expect((await rows(PLANNER)).map((r) => [r.version, r.label])).toEqual([[1, labels[1]]]);
+    } finally {
+      direct.label = labels[0];
+      planner.label = labels[1];
+    }
+  });
+
+  it('works on the rows production already has: v1 for each step, and v2 for planner and param extraction', async () => {
+    await seedSystemDefaults();
+    for (const step of [PLANNER, 'param_extraction']) {
+      const [v1] = await rows(step);
+      await testDb.db.update(promptTemplates).set({ isSystemDefault: false }).where(eq(promptTemplates.id, v1.id));
+      await testDb.db.insert(promptTemplates).values({ step: step as never, version: 2, parentId: v1.id, label: 'old v2', content: `${v1.content}\nold`, metadata: v1.metadata, status: 'active', isSystemDefault: true });
+    }
+    await seedSystemDefaults(); // the shipped text differs from the old v2: a v3 is added, promoted
+    for (const step of [PLANNER, 'param_extraction']) {
+      expect((await rows(step)).map((r) => [r.version, r.isSystemDefault])).toEqual([[1, false], [2, false], [3, true]]);
+    }
+    expect((await rows('response_synthesis')).map((r) => r.version)).toEqual([1]);
+  });
+
+  it('treats a duplicate from another app copy seeding at the same moment as already seeded', async () => {
+    // This copy read "no default yet" (stale), but the other copy's rows are there
+    await seedSystemDefaults();
+    const spy = vi.spyOn(repo, 'getSystemDefault').mockResolvedValue(undefined);
+    try {
+      await expect(seedSystemDefaults()).resolves.toBeUndefined();
+    } finally {
+      spy.mockRestore();
+    }
+    for (const step of SHIPPED_STEPS) expect(await rows(step)).toHaveLength(1);
+  });
+
+  it('does not add a second upgrade when another app copy has already upgraded the step', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const shipped = SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === PLANNER)!;
+    const original = shipped.content;
+    shipped.content = `${original}\nA new shipped line.`;
+    try {
+      await seedSystemDefaults(); // the first copy upgrades
+      const spy = vi.spyOn(repo, 'getSystemDefault').mockImplementation(async (step) => (step === PLANNER ? v1 : undefined) as never);
+      try {
+        await seedSystemDefaults(); // the second copy still holds the old row from before
+      } finally {
+        spy.mockRestore();
+      }
+      expect((await rows(PLANNER)).map((r) => r.version)).toEqual([1, 2]);
+      expect(await defaultOf(PLANNER)).toHaveLength(1);
+    } finally {
+      shipped.content = original;
+    }
+  });
+});
+
+describe('new versions', () => {
+  it('are numbered after the highest version of the step, not after the parent', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    const second = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText('Two.') });
+    const third = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText('Three.') });
+    expect([second.body!.data.version, third.body!.data.version]).toEqual([2, 3]);
+  });
+
+  it('ignore metadata sent by the caller and carry the parent\'s', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    const res = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', {
+      parentId: v1.id, content: plannerText(),
+      metadata: { variables: [{ name: 'evil', description: 'x', source: 'pipeline_context' }], sections: [] },
+    });
+    expect(res.status).toBe(201);
+    expect(res.body!.data.metadata).toEqual(v1.metadata);
+  });
+
+  it.each([
+    ['text over 50,000 characters', () => `${plannerText()}${'x'.repeat(50_001)}`, /too long/],
+    ['an {{#if}} that is never closed', () => `${plannerText()}\n{{#if businessDomain}}open`, /never closed/],
+    ['a {{/if}} with nothing open', () => `${plannerText()}\n{{/if}}`, /no \{\{#if/],
+    ['a variable the step does not have', () => `${plannerText()}\n{{notAVariable}}`, /notAVariable/],
+    ['a variable of another step', () => `${plannerText()}\n{{resultData}}`, /resultData/],
+    ['a step\'s required variable left out', () => shippedDefaultFor(PLANNER)!.content.replaceAll('{{toolList}}', ''), /must use: toolList/],
+    ['placeholders the renderer would not fill', () => `${plannerText()}\n{{ toolList }}`, /not written as/],
+  ])('are refused with a plain 400 for %s', async (_name, text, message) => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    const res = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: text() });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).toMatch(message);
+    expect(await rows(PLANNER)).toHaveLength(1);
+  });
+
+  it('accept text of exactly 50,000 characters', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    const base = shippedDefaultFor(PLANNER)!.content;
+    const res = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: base + 'x'.repeat(50_000 - base.length) });
+    expect(res.status).toBe(201);
+  });
+
+  it('answer 404 for a parent that does not exist', async () => {
+    as(admin);
+    const res = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: '99999999-9999-4999-8999-999999999999', content: plannerText() });
+    expect(res.status).toBe(404);
+  });
+});
+
+describe('who may change prompts', () => {
+  it('refuses a caller who can only view prompts: create and make live both answer 403', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(promptViewer);
+    expect((await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText() })).status).toBe(403);
+    expect((await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: v1.id }, { id: v1.id })).status).toBe(403);
+    expect(await rows(PLANNER)).toHaveLength(1);
+  });
+
+  it('lets a non-Admin with prompts:edit save a version, but not make it live, by either route', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(editor);
+    const saved = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText() });
+    expect(saved.status).toBe(201);
+    expect(saved.body!.data.isSystemDefault).toBe(false);
+
+    const withFlag = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText('Other.'), makeDefault: true });
+    expect(withFlag.status).toBe(403);
+    expect(JSON.stringify(withFlag.body)).toContain('Only an Admin can make a prompt version live');
+
+    const rolled = await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: saved.body!.data.id }, { id: v1.id });
+    expect(rolled.status).toBe(403);
+    // Nothing went live, and the refused save made no row
+    expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([v1.id]);
+    expect(await rows(PLANNER)).toHaveLength(2);
+  });
+
+  it('saves and makes live in one request for an Admin, recording who and when', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    const res = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText(), makeDefault: true });
+    expect(res.status).toBe(201);
+    const defaults = await defaultOf(PLANNER);
+    expect(defaults).toHaveLength(1);
+    expect(defaults[0]).toMatchObject({ id: res.body!.data.id, promotedBy: admin, createdBy: admin });
+    expect(defaults[0].promotedAt).toBeInstanceOf(Date);
+  });
+
+  it('keeps the old default when the new one cannot be promoted: the clearing is undone with it', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const [extraction] = await rows('param_extraction');
+    // A version of another step, and one that is archived: the old default was cleared first, then refused
+    await expect(repo.setSystemDefault(extraction.id, PLANNER)).rejects.toThrow();
+    await testDb.db.update(promptTemplates).set({ status: 'archived', isSystemDefault: false }).where(eq(promptTemplates.id, extraction.id));
+    await expect(repo.setSystemDefault(extraction.id, 'param_extraction')).rejects.toThrow();
+    expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([v1.id]);
+  });
+
+  it('makes a version live as an Admin, one default per step, and records who', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(editor);
+    const v2 = (await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText() })).body!.data;
+    as(admin);
+    const res = await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: v2.id }, { id: v1.id });
+    expect(res.status).toBe(200);
+    const defaults = await defaultOf(PLANNER);
+    expect(defaults.map((r) => r.id)).toEqual([v2.id]);
+    expect(defaults[0].promotedBy).toBe(admin);
+  });
+
+  it('answers 400 for a target in another step', async () => {
+    await seedSystemDefaults();
+    const [planner] = await rows(PLANNER);
+    const [extraction] = await rows('param_extraction');
+    as(admin);
+    const res = await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${planner.id}/rollback`, { targetVersionId: extraction.id }, { id: planner.id });
+    expect(res.status).toBe(400);
+    expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([planner.id]);
+  });
+
+  it('answers 400 for a target that is not active, and keeps the current default', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    const v2 = (await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText() })).body!.data;
+    await testDb.db.update(promptTemplates).set({ status: 'archived' }).where(eq(promptTemplates.id, v2.id));
+    const res = await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: v2.id }, { id: v1.id });
+    expect(res.status).toBe(400);
+    expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([v1.id]);
+  });
+});
+
+describe('the database keeps one default and one number per step', () => {
+  it('refuses a second default for a step and a repeated version number', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const insert = (version: number, isSystemDefault: boolean) =>
+      testDb.db.insert(promptTemplates).values({ step: PLANNER, version, content: 'x', metadata: v1.metadata, status: 'active', isSystemDefault });
+    await expect(insert(5, true)).rejects.toThrow();
+    await expect(insert(1, false)).rejects.toThrow();
+    await expect(insert(5, false)).resolves.toBeDefined();
+  });
+});
+
+describe('experience overrides', () => {
+  it('lets a chat editor set and clear one; the second set updates the same row and keeps who first set it', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    const v2 = (await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText() })).body!.data;
+    const exp = await experience();
+    const params = { id: exp };
+
+    as(expEditor);
+    expect((await call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step: PLANNER, templateId: v1.id }, params)).status).toBe(200);
+    as(admin);
+    expect((await call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step: PLANNER, templateId: v2.id }, params)).status).toBe(200);
+
+    const stored = await testDb.db.select().from(aiExperiencePromptOverrides).where(eq(aiExperiencePromptOverrides.aiExperienceId, exp));
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).toMatchObject({ templateId: v2.id, createdBy: expEditor, updatedBy: admin });
+
+    expect((await call(overrideStepRoute.DELETE, 'DELETE', `/api/ai-experiences/${exp}/prompt-overrides/${PLANNER}`, undefined, { id: exp, step: PLANNER })).status).toBe(200);
+    expect(await testDb.db.select().from(aiExperiencePromptOverrides).where(eq(aiExperiencePromptOverrides.aiExperienceId, exp))).toEqual([]);
+  });
+
+  it('refuses a caller who can only view chat experiences: set and clear both answer 403', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const exp = await experience();
+    as(expViewer);
+    expect((await call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step: PLANNER, templateId: v1.id }, { id: exp })).status).toBe(403);
+    expect((await call(overrideStepRoute.DELETE, 'DELETE', `/api/ai-experiences/${exp}/prompt-overrides/${PLANNER}`, undefined, { id: exp, step: PLANNER })).status).toBe(403);
+    expect(await testDb.db.select().from(aiExperiencePromptOverrides)).toEqual([]);
+  });
+
+  it('answers 404 for an experience that does not exist, 400 for an id that is not a UUID, and 400 for a template of another step', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const [extraction] = await rows('param_extraction');
+    const exp = await experience();
+    as(admin);
+    const ghost = '99999999-9999-4999-8999-999999999999';
+    expect((await call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${ghost}/prompt-overrides`, { step: PLANNER, templateId: v1.id }, { id: ghost })).status).toBe(404);
+    expect((await call(overrideRoute.PUT, 'PUT', '/api/ai-experiences/nope/prompt-overrides', { step: PLANNER, templateId: v1.id }, { id: 'nope' })).status).toBe(400);
+    expect((await call(overrideRoute.GET, 'GET', '/api/ai-experiences/nope/prompt-overrides', undefined, { id: 'nope' })).status).toBe(400);
+    expect((await call(overrideStepRoute.DELETE, 'DELETE', `/api/ai-experiences/nope/prompt-overrides/${PLANNER}`, undefined, { id: 'nope', step: PLANNER })).status).toBe(400);
+    expect((await call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step: PLANNER, templateId: extraction.id }, { id: exp })).status).toBe(400);
+    expect((await call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step: PLANNER, templateId: ghost }, { id: exp })).status).toBe(404);
+  });
+
+  it('is what the step resolves to for that experience only (param extraction included)', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows('param_extraction');
+    as(admin);
+    const text = `${shippedDefaultFor('param_extraction')!.content}\nOverride line.`;
+    const v2 = (await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: text })).body!.data;
+    const [exp, other] = [await experience(), await experience()];
+    await call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step: 'param_extraction', templateId: v2.id }, { id: exp });
+
+    expect((await resolveTemplate('param_extraction', exp))?.content).toBe(text);
+    expect((await resolveTemplate('param_extraction', exp))?.source).toBe('override');
+    expect((await resolveTemplate('param_extraction', other))?.content).toBe(v1.content);
+    expect((await resolveTemplate('param_extraction'))?.source).toBe('system_default');
+  });
+});
+
+describe('seeding does not need a flag on every call', () => {
+  it('finds exactly one default per shipped step after seeding twice at once', async () => {
+    await Promise.all([seedSystemDefaults(), seedSystemDefaults()]);
+    for (const step of SHIPPED_STEPS) {
+      expect(await defaultOf(step)).toHaveLength(1);
+      expect((await rows(step)).length).toBeLessThanOrEqual(1);
+    }
+  });
+});

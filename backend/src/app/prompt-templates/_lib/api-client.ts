@@ -52,6 +52,8 @@ export interface PromptTemplate {
   createdAt: string;
   updatedBy: string | null;
   updatedAt: string;
+  promotedBy: string | null;
+  promotedAt: string | null;
 }
 
 export interface ListTemplatesParams {
@@ -63,7 +65,8 @@ export interface CreateVersionPayload {
   parentId: string;
   content: string;
   label?: string;
-  metadata?: PromptTemplateMetadata;
+  /** Save and make it the live default in one step (Admin only) */
+  makeDefault?: boolean;
 }
 
 export interface RollbackPayload {

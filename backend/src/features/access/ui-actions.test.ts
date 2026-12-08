@@ -20,11 +20,18 @@ const SNAPSHOT = join(__dirname, '__snapshots__', 'route-permissions.txt');
 const rows = readFileSync(SNAPSHOT, 'utf8').split('\n').filter(Boolean).map((line) => {
   // The [area] at the end is the route's feature switch; it isn't part of the rule
   const [method, path, ...rest] = line.replace(/\s+\[[^\]]+\]$/, '').trim().split(/\s+/);
-  const builtIn = rest.at(-1) === '+built-in';
-  return { route: `${method} ${path}`, rule: (builtIn ? rest.slice(0, -1) : rest).join(' '), builtIn };
+  const marks: string[] = rest.filter((w) => w === '+built-in' || w === '+admin-only');
+  return {
+    route: `${method} ${path}`,
+    rule: rest.filter((w) => !marks.includes(w)).join(' '),
+    builtIn: marks.includes('+built-in'),
+    adminOnly: marks.includes('+admin-only'),
+  };
 });
 /** "METHOD /api/path" -> the rule as the snapshot writes it */
 const serverRules = new Map(rows.map((r) => [r.route, r.rule] as const));
+/** Routes that need an Admin as well as the permission */
+const adminOnlyRoutes = new Set(rows.filter((r) => r.adminOnly).map((r) => r.route));
 /** Routes that also refuse a non-Admin's change to the built-in help */
 const builtInRoutes = new Set(rows.filter((r) => r.builtIn).map((r) => r.route));
 
@@ -49,6 +56,12 @@ describe('UI actions', () => {
     const guarded = action.routes.map((r) => builtInRoutes.has(r));
     expect(new Set(guarded).size, 'all of its routes or none').toBeLessThanOrEqual(1);
     expect('builtIn' in action && action.builtIn === true).toBe(guarded[0] ?? false);
+  });
+
+  it.each(Object.entries(UI_ACTIONS))('%s is marked adminOnly exactly when its routes need an Admin', (_id, action) => {
+    const guarded = action.routes.map((r) => adminOnlyRoutes.has(r));
+    expect(new Set(guarded).size, 'all of its routes or none').toBeLessThanOrEqual(1);
+    expect('adminOnly' in action && action.adminOnly === true).toBe(guarded[0] ?? false);
   });
 
   it('allows an action only with its permission', () => {

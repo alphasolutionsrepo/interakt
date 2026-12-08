@@ -382,6 +382,8 @@ export interface ToolExecutionResultV2 {
 // ============================================================================
 
 export interface ParamExtractionInput {
+  /** The experience the turn runs for: its prompt override (if any) is used for this step */
+  experienceId: string;
   userMessage: string;
   action: PlannedAction;
   toolInputSchema: ToolParameterSchema;

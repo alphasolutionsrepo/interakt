@@ -29,13 +29,15 @@ import {
   timestamp,
   index,
   unique,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import {
   promptTemplateStepEnum,
   promptTemplateStatusEnum,
 } from './enums.schema';
 import { aiExperiences } from './ai-experience.schema';
+import { user } from './users.schema';
 
 // ============================================================================
 // TYPE DEFINITIONS (for JSON columns)
@@ -104,12 +106,19 @@ export const promptTemplates = pgTable('prompt_templates', {
   /** Is this the current system default for its step? (exactly one per step) */
   isSystemDefault: boolean('is_system_default').notNull().default(false),
 
+  /** Who made this version the system default, and when (null: never promoted by a person) */
+  promotedBy: uuid('promoted_by').references(() => user.id, { onDelete: 'set null' }),
+  promotedAt: timestamp('promoted_at', { withTimezone: true }),
+
   createdBy: uuid('created_by'),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
   updatedBy: uuid('updated_by'),
 }, (table) => ({
-  stepVersionIdx: index('pt_step_version_idx').on(table.step, table.version),
+  /** One row per version number within a step */
+  stepVersionUnique: uniqueIndex('pt_step_version_unique').on(table.step, table.version),
+  /** At most one system default per step */
+  oneDefaultPerStep: uniqueIndex('pt_one_default_per_step').on(table.step).where(sql`${table.isSystemDefault}`),
   stepStatusIdx: index('pt_step_status_idx').on(table.step, table.status),
   parentIdx: index('pt_parent_idx').on(table.parentId),
   createdAtIdx: index('pt_created_at_idx').on(table.createdAt),
@@ -137,7 +146,9 @@ export const aiExperiencePromptOverrides = pgTable('ai_experience_prompt_overrid
 
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  /** Who first set this override, and who last changed it */
   createdBy: uuid('created_by'),
+  updatedBy: uuid('updated_by'),
 }, (table) => ({
   /** At most one override per step per experience */
   experienceStepUnique: unique('aepo_experience_step_unique')

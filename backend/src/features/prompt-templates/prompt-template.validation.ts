@@ -2,6 +2,8 @@
 
 import { z } from '@/shared/validation/zod';
 
+import { MAX_TEMPLATE_LENGTH } from './prompt-template.syntax';
+
 // ============================================================================
 // CONSTANTS
 // ============================================================================
@@ -32,24 +34,14 @@ export type ListTemplatesQuery = z.infer<typeof listTemplatesQuerySchema>;
 // CREATE VERSION
 // ============================================================================
 
+// What the step provides (variables, sections) is not taken from the request: a new version
+// carries its parent's. The text itself is checked against the step in the service.
 export const createVersionSchema = z.object({
   parentId: z.string().uuid('Valid parent template ID is required'),
-  content: z.string().min(1, 'Content is required'),
+  content: z.string().min(1, 'Content is required').max(MAX_TEMPLATE_LENGTH, `The prompt is too long (the limit is ${MAX_TEMPLATE_LENGTH} characters)`),
   label: z.string().max(255).optional(),
-  metadata: z.object({
-    variables: z.array(z.object({
-      name: z.string().min(1),
-      description: z.string(),
-      source: z.enum(['pipeline_context', 'experience_config', 'tool_schema', 'action_results']),
-    })),
-    sections: z.array(z.object({
-      id: z.string().min(1),
-      label: z.string(),
-      startMarker: z.string(),
-      endMarker: z.string(),
-      editable: z.boolean(),
-    })),
-  }).optional(),
+  /** Save and make it the live default in one step (Admin only) */
+  makeDefault: z.boolean().optional(),
 });
 
 export type CreateVersionDTO = z.infer<typeof createVersionSchema>;

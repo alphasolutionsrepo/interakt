@@ -4,10 +4,12 @@
  * Prompt Template Repository — database queries
  */
 
-import { eq, and, desc } from 'drizzle-orm';
+import { eq, and, desc, max } from 'drizzle-orm';
 import { db } from '@/db/index';
 import { promptTemplates, aiExperiencePromptOverrides } from '@/db/schema/prompt-templates.schema';
 import type { NewPromptTemplate } from '@/db/schema/prompt-templates.schema';
+import { PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, pgCode } from '@/shared/db/pg-error';
+import { NotFoundError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('prompt-template-repository');
@@ -127,9 +129,116 @@ export async function getVersionHistory(id: string) {
 // WRITE
 // ============================================================================
 
-export async function create(data: NewPromptTemplate) {
-  const [row] = await db.insert(promptTemplates).values(data).returning();
+/** The transaction handle drizzle passes to a transaction callback. */
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Insert a row numbered one above the step's highest version, in the caller's transaction. */
+async function insertNumbered(
+  tx: Tx,
+  data: Omit<NewPromptTemplate, 'version' | 'isSystemDefault'>,
+  isSystemDefault: boolean,
+) {
+  const [{ top }] = await tx
+    .select({ top: max(promptTemplates.version) })
+    .from(promptTemplates)
+    .where(eq(promptTemplates.step, data.step));
+  const [created] = await tx
+    .insert(promptTemplates)
+    .values({ ...data, version: (top ?? 0) + 1, isSystemDefault })
+    .returning();
+  return created;
+}
+
+/**
+ * A step's first default, numbered after any rows it already has. No retry, unlike
+ * createNextVersion: when two app copies seed at once the loser must fail (the database
+ * refuses the duplicate version or second default) and stop, not add a second row.
+ */
+export async function insertFirstDefault(data: Omit<NewPromptTemplate, 'version' | 'isSystemDefault'>) {
+  const row = await db.transaction(async (tx) => {
+    return insertNumbered(tx, data, true);
+  });
   logger.info('Prompt template created', { id: row.id, step: row.step, version: row.version });
+  return row;
+}
+
+/** Whether the error is the database refusing a duplicate (step, version) or second default. */
+export function isDuplicateError(error: unknown): boolean {
+  return pgCode(error) === PG_UNIQUE_VIOLATION;
+}
+
+/**
+ * Make one version the step's default, in the caller's transaction: the old default is cleared
+ * and the new one set together, so the step never has none or two. Records who did it.
+ * Only an active version of that step can be promoted.
+ */
+async function promote(tx: Tx, id: string, step: string, promotedBy?: string) {
+  await tx
+    .update(promptTemplates)
+    .set({ isSystemDefault: false, updatedAt: new Date() })
+    .where(and(eq(promptTemplates.step, step as any), eq(promptTemplates.isSystemDefault, true)));
+
+  const now = new Date();
+  const [row] = await tx
+    .update(promptTemplates)
+    .set({ isSystemDefault: true, promotedBy: promotedBy ?? null, promotedAt: now, updatedAt: now })
+    .where(and(
+      eq(promptTemplates.id, id),
+      eq(promptTemplates.step, step as any),
+      eq(promptTemplates.status, 'active'),
+    ))
+    .returning();
+  // Throwing rolls the transaction back, so the old default is kept
+  if (!row) throw new NotFoundError('That version is not an active version of this step.');
+  return row;
+}
+
+export async function setSystemDefault(id: string, step: string, promotedBy?: string) {
+  const row = await retryOnDuplicate(() => db.transaction((tx) => promote(tx, id, step, promotedBy)));
+  logger.info('System default updated', { id, step, promotedBy });
+  return row;
+}
+
+/** Tries a few times when two writers collide on the unique indexes; the next try sees the other's row. */
+async function retryOnDuplicate<T>(write: () => Promise<T>, attempts = 3): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await write();
+    } catch (error) {
+      if (!isDuplicateError(error) || attempt >= attempts) throw error;
+    }
+  }
+}
+
+/**
+ * Save a new version of a step, numbered one above the step's highest (not one above its
+ * parent: after a rollback the parent is not the latest). Optionally make it the default in the
+ * same transaction, so a failure leaves neither.
+ *
+ * `onlyIfDefaultIs` makes it conditional: the step's default row is locked and the version is
+ * saved only while it is still that row. The seeder uses it so two app copies upgrading at once
+ * make one version, not two. Returns null when the condition no longer holds.
+ */
+export async function createNextVersion(
+  data: Omit<NewPromptTemplate, 'version' | 'isSystemDefault'>,
+  options: { promote?: { by?: string }; onlyIfDefaultIs?: string } = {},
+) {
+  const row = await retryOnDuplicate(() => db.transaction(async (tx) => {
+    if (options.onlyIfDefaultIs) {
+      const [current] = await tx
+        .select({ id: promptTemplates.id })
+        .from(promptTemplates)
+        .where(and(eq(promptTemplates.step, data.step), eq(promptTemplates.isSystemDefault, true)))
+        .for('update');
+      if (current?.id !== options.onlyIfDefaultIs) return null;
+    }
+
+    const created = await insertNumbered(tx, data, false);
+
+    return options.promote ? promote(tx, created.id, created.step, options.promote.by) : created;
+  }));
+
+  if (row) logger.info('Prompt template created', { id: row.id, step: row.step, version: row.version });
   return row;
 }
 
@@ -182,27 +291,6 @@ export async function updateLabel(id: string, label: string) {
   return row;
 }
 
-export async function setSystemDefault(id: string, step: string) {
-  // Clear existing default for this step
-  await db
-    .update(promptTemplates)
-    .set({ isSystemDefault: false, updatedAt: new Date() })
-    .where(and(
-      eq(promptTemplates.step, step as any),
-      eq(promptTemplates.isSystemDefault, true),
-    ));
-
-  // Set new default
-  const [row] = await db
-    .update(promptTemplates)
-    .set({ isSystemDefault: true, updatedAt: new Date() })
-    .where(eq(promptTemplates.id, id))
-    .returning();
-
-  logger.info('System default updated', { id, step });
-  return row;
-}
-
 // ============================================================================
 // EXPERIENCE OVERRIDES
 // ============================================================================
@@ -224,32 +312,33 @@ export async function getExperienceOverride(experienceId: string, step: string) 
   });
 }
 
+/**
+ * Point an experience's step at a template: one upsert, so there is never a moment with no
+ * override or two. The first person to set it stays as created_by; updated_by is the latest.
+ */
 export async function setExperienceOverride(
   experienceId: string,
   step: string,
   templateId: string,
-  createdBy?: string,
+  setBy?: string,
 ) {
-  // Upsert — delete existing then insert (Drizzle doesn't have native upsert for all cases)
-  await db
-    .delete(aiExperiencePromptOverrides)
-    .where(and(
-      eq(aiExperiencePromptOverrides.aiExperienceId, experienceId),
-      eq(aiExperiencePromptOverrides.step, step as any),
-    ));
+  try {
+    const [row] = await db
+      .insert(aiExperiencePromptOverrides)
+      .values({ aiExperienceId: experienceId, step: step as any, templateId, createdBy: setBy, updatedBy: setBy })
+      .onConflictDoUpdate({
+        target: [aiExperiencePromptOverrides.aiExperienceId, aiExperiencePromptOverrides.step],
+        set: { templateId, updatedBy: setBy ?? null, updatedAt: new Date() },
+      })
+      .returning();
 
-  const [row] = await db
-    .insert(aiExperiencePromptOverrides)
-    .values({
-      aiExperienceId: experienceId,
-      step: step as any,
-      templateId,
-      createdBy,
-    })
-    .returning();
-
-  logger.info('Experience prompt override set', { experienceId, step, templateId });
-  return row;
+    logger.info('Experience prompt override set', { experienceId, step, templateId });
+    return row;
+  } catch (error) {
+    // The experience (or the template, deleted since it was read) is gone
+    if (pgCode(error) === PG_FOREIGN_KEY_VIOLATION) throw new NotFoundError('Experience not found');
+    throw error;
+  }
 }
 
 export async function removeExperienceOverride(experienceId: string, step: string) {

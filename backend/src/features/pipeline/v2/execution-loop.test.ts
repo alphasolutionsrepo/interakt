@@ -12,9 +12,8 @@ vi.mock('@/shared/logger/logger', () => ({
 // Per-action param extraction reaches resolveTemplate() (a DB query); unit tests
 // are DB-free, so force the deterministic inline-prompt fallback (null template).
 // Without this the postgres client hangs on connect in CI and the test times out.
-vi.mock('@/features/prompt-templates', () => ({
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({
   resolveTemplate: vi.fn().mockResolvedValue(null),
-  renderTemplate: vi.fn((content: string) => content),
 }));
 
 import { executeLoop } from './execution-loop';

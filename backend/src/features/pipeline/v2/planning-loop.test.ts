@@ -21,9 +21,8 @@ vi.mock('@/shared/logger/logger', () => ({
 
 // Every phase reaches resolveTemplate() (a DB query); force the inline-prompt
 // fallback so these stay DB-free.
-vi.mock('@/features/prompt-templates', () => ({
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({
   resolveTemplate: vi.fn().mockResolvedValue(null),
-  renderTemplate: vi.fn((content: string) => content),
 }));
 
 import { runV2Pipeline } from './orchestrator';

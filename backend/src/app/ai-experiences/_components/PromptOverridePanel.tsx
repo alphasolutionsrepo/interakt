@@ -94,8 +94,8 @@ export function PromptOverridePanel({ experienceId }: { experienceId: string }) 
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">
-        Each step uses the system default unless this experience overrides it. Changes take
-        effect on the next turn.
+        Each step uses the system default unless this experience overrides it. A change applies
+        at once on the app copy that saved it, and within about 30 seconds on any others.
       </p>
 
       <div className="space-y-3">

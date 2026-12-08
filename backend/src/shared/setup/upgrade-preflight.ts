@@ -121,12 +121,13 @@ export async function collectUpgradeFindings(): Promise<PreflightFinding[]> {
   //
   // seedSystemDefaults() upgrades shipped defaults automatically by creating a new
   // version and promoting it — but only when nobody chose the current one. Seeded
-  // rows carry no createdBy; a version promoted through the UI does. Overwriting
-  // the latter would discard a deliberate decision, so it is reported instead.
+  // rows carry neither createdBy nor promotedBy; a version a person wrote or made the
+  // default through the UI does. Overwriting that would discard a deliberate decision,
+  // so it is reported instead.
   const operatorOwnedRows = await db.execute(sql`
     SELECT step FROM prompt_templates
     WHERE is_system_default = true
-      AND created_by IS NOT NULL
+      AND (created_by IS NOT NULL OR promoted_by IS NOT NULL)
       AND step = 'turn_planner'
       AND content NOT LIKE '%toolWorkflow%'
   `);
@@ -141,7 +142,7 @@ export async function collectUpgradeFindings(): Promise<PreflightFinding[]> {
         'they predate — so it was left untouched rather than overwriting your choice. Tool-sequencing guidance still ' +
         'applies (the planner appends it when a template omits it), but you cannot control its placement. ' +
         'To adopt the new default, add {{toolWorkflow}} and {{personaInstructions}} to your version in ' +
-        'Prompt Templates, or roll back to a seeded version and restart to pick up the upgrade automatically.',
+        'Prompt Templates.',
     });
   }
 

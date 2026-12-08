@@ -41,6 +41,44 @@ export function isForceReseedEnabled(): boolean {
 }
 
 // ============================================================================
+// PROMPT TEMPLATES
+// ============================================================================
+
+/**
+ * Seed the prompt templates and report it as a seeding operation. Never throws.
+ * Idempotent, and safe when several app copies start at once.
+ */
+async function seedPromptTemplatesOperation(): Promise<SeedOperationResult> {
+  try {
+    await seedPromptTemplates();
+    return {
+      seedType: 'prompt_templates',
+      success: true,
+      totalProcessed: 0,
+      created: 0,
+      updated: 0,
+      skipped: 0,
+      errors: 0,
+      items: [],
+      duration: 0,
+    };
+  } catch (error) {
+    logger.error('Failed to seed prompt templates', error as Error);
+    return {
+      seedType: 'prompt_templates',
+      success: false,
+      totalProcessed: 0,
+      created: 0,
+      updated: 0,
+      skipped: 0,
+      errors: 1,
+      items: [{ key: 'prompt_templates', status: 'error', message: (error as Error).message }],
+      duration: 0,
+    };
+  }
+}
+
+// ============================================================================
 // MAIN SEEDING ORCHESTRATOR
 // ============================================================================
 
@@ -70,33 +108,7 @@ export async function runAllSeeding(options: SeedOptions = {}): Promise<SeedingR
     // -------------------------------------------------------------------------
     // 2. Seed Prompt Templates
     // -------------------------------------------------------------------------
-    try {
-      await seedPromptTemplates();
-      operations.push({
-        seedType: 'prompt_templates',
-        success: true,
-        totalProcessed: 0,
-        created: 0,
-        updated: 0,
-        skipped: 0,
-        errors: 0,
-        items: [],
-        duration: 0,
-      });
-    } catch (error) {
-      logger.error('Failed to seed prompt templates', error as Error);
-      operations.push({
-        seedType: 'prompt_templates',
-        success: false,
-        totalProcessed: 0,
-        created: 0,
-        updated: 0,
-        skipped: 0,
-        errors: 1,
-        items: [{ key: 'prompt_templates', status: 'error', message: (error as Error).message }],
-        duration: 0,
-      });
-    }
+    operations.push(await seedPromptTemplatesOperation());
 
     const totalDuration = Date.now() - startTime;
     const success = operations.every(op => op.success);
@@ -146,12 +158,15 @@ export async function runAllSeeding(options: SeedOptions = {}): Promise<SeedingR
  * Run seeding on application startup
  * 
  * This function is called once when the server starts.
- * It checks if seeding is enabled and runs appropriate seeders.
+ * It runs the seeders that are switched on, and always the prompt templates.
  */
 export async function runStartupSeeding(): Promise<void> {
-  // Check if seeding is enabled
+  // Prompt templates are system data the chat pipeline reads, not sample data, so they are
+  // seeded whether or not auto-seeding is on. (With it on, runAllSeeding below does it.)
   if (!isAutoSeedingEnabled()) {
-    logger.debug('Auto-seeding is disabled');
+    logger.debug('Auto-seeding is disabled; seeding prompt templates only');
+    const result = await seedPromptTemplatesOperation();
+    if (!result.success) logger.error('❌ Seeding prompt templates failed', { errorDetails: result.items });
     return;
   }
 

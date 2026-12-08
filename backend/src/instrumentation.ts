@@ -68,8 +68,8 @@ export async function register() {
     );
     initializeSearchProviders();
 
-    // Run seeding (AI provider catalog + prompt templates).
-    // Respects ENABLE_AUTO_SEEDING env var.
+    // Run seeding (AI provider catalog + prompt templates). The AI provider catalog respects
+    // ENABLE_AUTO_SEEDING; the prompt templates are seeded either way.
     const { runStartupSeeding } = await import('@/shared/seeders');
     await runStartupSeeding();
 

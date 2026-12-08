@@ -15,7 +15,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { ActionButton, useActionGate } from '@/shared/access/ActionControls';
+import { ActionButton, useAdminActionGate } from '@/shared/access/ActionControls';
 
 // ============================================================================
 // VERSION HISTORY
@@ -94,7 +94,7 @@ export function VersionHistory({
 
 /** Make a version the system default: the label shows on hover, or why it's locked. */
 function MakeDefaultButton({ onClick, disabled }: { onClick: () => void; disabled: boolean }) {
-  const gate = useActionGate('prompts.make-default');
+  const gate = useAdminActionGate('prompts.make-default', 'make a prompt version live');
   const button = (
     <ActionButton gate={gate} icon={RotateCcw} iconClassName="size-3.5" variant="ghost" size="icon" className="size-8 shrink-0"
       onClick={onClick} disabled={disabled} aria-label="Make this the system default" />

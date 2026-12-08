@@ -1,0 +1,255 @@
+// src/features/pipeline/v2/prompt-templates.steps.integration.test.ts
+
+/**
+ * The prompt each chat step sends, on a real Postgres (PGlite) with the real resolver and seeder:
+ *
+ *  - drift: the shipped default text is the one source. A step with no template in the database
+ *    sends exactly what a step with the seeded default sends (no second copy to fall behind);
+ *  - overrides: an experience's override reaches every step, param extraction included, and only
+ *    that experience;
+ *  - the trace: which template (id, version, source) answered is put on the span;
+ *  - failures: a lookup that fails is a logged warning, and the shipped text is used.
+ */
+
+import { eq } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { aiExperiences } from '@/db/schema/ai-experience.schema';
+import { aiExperiencePromptOverrides, promptTemplates } from '@/db/schema/prompt-templates.schema';
+import { ADMIN_ROLE_ID } from '@/features/access/permissions';
+import { user } from '@/db/schema/users.schema';
+import { shippedDefaultFor } from '@/features/prompt-templates/prompt-template.defaults';
+import { invalidateTemplateCache } from '@/features/prompt-templates/prompt-template.resolver';
+import { seedSystemDefaults, createVersion, setExperienceOverride } from '@/features/prompt-templates/prompt-template.service';
+import { renderStepPrompt } from '@/features/prompt-templates/prompt-template.step-prompt';
+import type { PromptTemplateStep } from '@/features/prompt-templates/prompt-template.types';
+import { ATTR } from '@/features/telemetry/attribute-keys';
+import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
+
+let testDb: AppTestDb;
+vi.mock('@/db/index', () => ({ get db() { return testDb.db; } }));
+
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('@/shared/logger/logger', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() }),
+}));
+const spanAttributes = vi.hoisted(() => vi.fn());
+vi.mock('@/features/telemetry/tracing-utils', () => ({ addSpanAttributes: spanAttributes }));
+
+import { ParamExtractionStep } from './action-steps/param-extraction.step';
+import { extractParameters, _buildSystemPrompt as extractionPrompt } from './param-extraction';
+import { synthesizeLightweightResponse, synthesizeResponse } from './response-synthesis';
+import { _buildSystemPrompt as plannerPrompt } from './turn-planner';
+import type { ActionResult, ParamExtractionInput, SynthesisInput, TurnPlannerInput } from './v2.types';
+
+let adminId: string;
+beforeAll(async () => {
+  testDb = await createAppTestDb();
+  [{ id: adminId }] = await testDb.db.insert(user).values({ email: 'a@x.test', roleId: ADMIN_ROLE_ID, isActive: true }).returning();
+}, 60_000);
+afterAll(() => testDb.close());
+beforeEach(async () => {
+  await testDb.db.delete(aiExperiencePromptOverrides);
+  await testDb.db.delete(promptTemplates);
+  invalidateTemplateCache();
+  warn.mockClear();
+  spanAttributes.mockClear();
+});
+
+// ---------------------------------------------------------------------------
+// One runner per step: the system prompt it sends for an experience
+// ---------------------------------------------------------------------------
+
+const tools = [
+  { slug: 'product-search', name: 'Product Search', description: 'Search for products', operation: 'search', executorType: 'data_source' },
+  { slug: 'product-lookup', name: 'Product Lookup', description: 'Look up a product by ID', operation: 'lookup', executorType: 'data_source' },
+] as TurnPlannerInput['availableTools'];
+
+const plannerInput = (experienceId: string): TurnPlannerInput => ({
+  userMessage: 'red shoes', experienceId, conversationHistory: [], conversationSummary: null, turnLog: [], sessionFacts: {},
+  resultMemoryIndex: [], episodicMemories: [], availableTools: tools, personaInstructions: 'You are a shop assistant.',
+  businessDomain: 'E-commerce', dataContext: '## The data you can query\n- brand: text',
+} as TurnPlannerInput);
+
+const extractionInput = (experienceId: string): ParamExtractionInput => ({
+  experienceId,
+  userMessage: 'red shoes',
+  action: { toolSlug: 'product-search', intent: 'Find red shoes', hints: {}, dependsOnPrevious: false },
+  toolInputSchema: { type: 'object', properties: { query: { type: 'string', description: 'Search text' } }, required: ['query'] },
+  resultMemoryIndex: [],
+  parameterContext: { enriched: true, fieldConstraints: { brand: { fieldName: 'brand', validValues: ['Acme'], hintValue: 'acme' } } } as never,
+});
+
+const actionResult: ActionResult = {
+  toolSlug: 'product-search', toolId: 't1', toolName: 'Search', intent: 'Find red shoes', parameters: {},
+  result: { success: true, data: [{ id: '1', title: 'Red shoe' }], resultCount: 1 }, durationMs: 5,
+};
+const persona = { name: 'Bot', tone: 'friendly', systemInstructions: 'You are a shop assistant.', responseFormats: { enabledPresets: ['rich_text'], defaultPreset: 'rich_text' } };
+const synthesisInput = (experienceId: string, over: Partial<SynthesisInput> = {}) => ({
+  userMessage: 'red shoes', experienceId, actionResults: [actionResult],
+  remainingActions: [{ toolSlug: 'product-lookup', intent: 'Look one up', hints: {}, dependsOnPrevious: false }],
+  personaConfig: persona,
+  plan: { actions: [], reasoning: '', directResponse: false, needsClarification: false, clarificationQuestion: null, confidence: 1 },
+  directResponse: false, toolSlugToDisplayConfig: {}, ...over,
+}) as SynthesisInput;
+
+/** A chat stub that keeps the system prompt it was sent */
+function chatStub() {
+  const sent: string[] = [];
+  const chat = vi.fn(async (messages: Array<{ role: string; content: string }>) => {
+    sent.push(messages[0].content);
+    return { message: { role: 'assistant', content: 'ok' }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, finishReason: 'stop', metadata: {} };
+  });
+  return { sent, chat };
+}
+
+const RUNNERS: Record<string, (experienceId: string) => Promise<string>> = {
+  turn_planner: (exp) => plannerPrompt(plannerInput(exp), exp),
+  param_extraction: (exp) => extractionPrompt(extractionInput(exp)),
+  response_synthesis: async (exp) => {
+    const { sent, chat } = chatStub();
+    await synthesizeResponse(synthesisInput(exp), { chat } as never, () => {});
+    return sent[0];
+  },
+  response_synthesis_direct: async (exp) => {
+    const { sent, chat } = chatStub();
+    await synthesizeResponse(synthesisInput(exp, { actionResults: [], directResponse: true, clarificationQuestion: 'Which colour?' }), { chat } as never, () => {});
+    return sent[0];
+  },
+  response_synthesis_lightweight: async (exp) => {
+    const { sent, chat } = chatStub();
+    await synthesizeLightweightResponse({ userMessage: 'hi', experienceId: exp, personaConfig: persona, classification: 'greeting' }, { chat } as never);
+    return sent[0];
+  },
+};
+const STEPS = Object.keys(RUNNERS) as PromptTemplateStep[];
+
+const experience = async () => {
+  const [row] = await testDb.db.insert(aiExperiences).values({
+    name: `E ${randomUUID()}`, slug: `e-${randomUUID()}`, accessToken: randomUUID(), createdBy: adminId, personaConfig: {}, sessionConfig: {}, accessConfig: {}, observabilityConfig: {},
+  } as never).returning();
+  return row.id;
+};
+const lastAttributes = () => Object.assign({}, ...spanAttributes.mock.calls.map(([a]) => a));
+
+describe.each(STEPS)('%s', (step) => {
+  it('sends the same prompt with no template in the database as with the seeded default (the shipped text is the one source)', async () => {
+    const exp = await experience();
+    const fallback = await RUNNERS[step](exp);
+    expect(lastAttributes()[ATTR.PROMPT_SOURCE]).toBe('inline_fallback');
+
+    await seedSystemDefaults();
+    invalidateTemplateCache();
+    const seeded = await RUNNERS[step](exp);
+    expect(lastAttributes()[ATTR.PROMPT_SOURCE]).toBe('system_default');
+
+    expect(fallback).toBe(seeded);
+    expect(fallback.length).toBeGreaterThan(20);
+  });
+
+  it('uses an override of that experience, records it on the span, and leaves other experiences on the default', async () => {
+    await seedSystemDefaults();
+    const [v1] = await testDb.db.select().from(promptTemplates).where(eq(promptTemplates.step, step as never));
+    const marker = 'OVERRIDE-MARKER';
+    // Same text as the default plus one marker line, which the shipped step variables all allow
+    const v2 = await createVersion({ parentId: v1.id, content: `${v1.content}\n${marker}`, isAdmin: true });
+    const [exp, other] = [await experience(), await experience()];
+    await setExperienceOverride(exp, step, v2.id);
+    spanAttributes.mockClear();
+
+    expect(await RUNNERS[step](exp)).toContain(marker);
+    expect(lastAttributes()).toMatchObject({
+      [ATTR.PROMPT_STEP]: step, [ATTR.PROMPT_SOURCE]: 'override', [ATTR.PROMPT_TEMPLATE_ID]: v2.id, [ATTR.PROMPT_TEMPLATE_VERSION]: 2,
+    });
+
+    spanAttributes.mockClear();
+    expect(await RUNNERS[step](other)).not.toContain(marker);
+    expect(lastAttributes()).toMatchObject({ [ATTR.PROMPT_SOURCE]: 'system_default', [ATTR.PROMPT_TEMPLATE_ID]: v1.id, [ATTR.PROMPT_TEMPLATE_VERSION]: 1 });
+  });
+});
+
+describe('param extraction', () => {
+  it('reaches the override through the real entry point, with the experience id the caller passes', async () => {
+    await seedSystemDefaults();
+    const [v1] = await testDb.db.select().from(promptTemplates).where(eq(promptTemplates.step, 'param_extraction'));
+    const v2 = await createVersion({ parentId: v1.id, content: `${v1.content}\nEXTRACT-OVERRIDE`, isAdmin: true });
+    const [exp, other] = [await experience(), await experience()];
+    await setExperienceOverride(exp, 'param_extraction', v2.id);
+
+    const run = async (experienceId: string) => {
+      const { sent, chat } = chatStub();
+      chat.mockImplementation(async (messages) => {
+        sent.push(messages[0].content);
+        return { message: { role: 'assistant', content: JSON.stringify({ query: 'red shoes' }) }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, finishReason: 'stop', metadata: {} } as never;
+      });
+      await extractParameters(extractionInput(experienceId), { chat } as never);
+      return sent[0];
+    };
+    expect(await run(exp)).toContain('EXTRACT-OVERRIDE');
+    expect(await run(other)).not.toContain('EXTRACT-OVERRIDE');
+  });
+});
+
+describe('the param extraction step of the action chain', () => {
+  it('passes its experience on, so that experience\'s override is the prompt', async () => {
+    await seedSystemDefaults();
+    const [v1] = await testDb.db.select().from(promptTemplates).where(eq(promptTemplates.step, 'param_extraction'));
+    const v2 = await createVersion({ parentId: v1.id, content: `${v1.content}\nSTEP-OVERRIDE`, isAdmin: true });
+    const [exp, other] = [await experience(), await experience()];
+    await setExperienceOverride(exp, 'param_extraction', v2.id);
+
+    const run = async (experienceId: string) => {
+      const sent: string[] = [];
+      const chat = vi.fn(async (messages: Array<{ content: string }>) => {
+        sent.push(messages[0].content);
+        return { message: { role: 'assistant', content: JSON.stringify({ query: 'red shoes' }) }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, finishReason: 'stop', metadata: {} };
+      });
+      const input = extractionInput(experienceId);
+      const ctx = {
+        action: input.action, toolDef: { inputSchema: input.toolInputSchema }, toolId: 't', previousResults: [],
+        turnContext: { userMessage: 'red shoes', experienceId, resultMemoryIndex: [] },
+        paramContext: { enriched: false, fieldConstraints: {} }, sanitizedHints: {}, hintAnnotations: [],
+      };
+      const result = await new ParamExtractionStep().execute(ctx as never, { chat, config: { maxRetriesPerAction: 0 } } as never);
+      expect(result.success).toBe(true);
+      return sent[0];
+    };
+    expect(await run(exp)).toContain('STEP-OVERRIDE');
+    expect(await run(other)).not.toContain('STEP-OVERRIDE');
+  });
+});
+
+describe('when the template cannot be read', () => {
+  it('logs a warning and sends the shipped text, saying so on the span', async () => {
+    const exp = await experience();
+    vi.spyOn(testDb.db, 'select').mockImplementationOnce(() => { throw new Error('connection lost'); });
+    const prompt = await RUNNERS.response_synthesis_lightweight(exp);
+    expect(prompt).toContain('You are a shop assistant.');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('shipped default'), expect.objectContaining({ step: 'response_synthesis_lightweight', experienceId: exp }));
+    expect(lastAttributes()).toMatchObject({ [ATTR.PROMPT_SOURCE]: 'inline_fallback', [ATTR.PROMPT_TEMPLATE_ID]: '', [ATTR.PROMPT_TEMPLATE_VERSION]: 0 });
+  });
+
+  it('logs a warning and sends the shipped text when a template fails to render', async () => {
+    await seedSystemDefaults();
+    const shipped = shippedDefaultFor('turn_planner')!.content;
+    const { prompt, source } = await renderStepPrompt('turn_planner', undefined, { toolList: 'x' }, (rendered, content) => {
+      if (content !== shipped) throw new Error('never');
+      return rendered;
+    });
+    expect(source.source).toBe('system_default'); // the seeded text is the shipped text: rendered fine
+    expect(prompt).toContain('x');
+
+    // A version whose text differs: its render throws, the shipped text is used instead
+    const [v1] = await testDb.db.select().from(promptTemplates).where(eq(promptTemplates.step, 'turn_planner'));
+    const v2 = await createVersion({ parentId: v1.id, content: `${shipped}\nchanged`, makeDefault: true, isAdmin: true, createdBy: adminId });
+    expect(v2.isSystemDefault).toBe(true);
+    warn.mockClear();
+    const broken = await renderStepPrompt('turn_planner', undefined, { toolList: 'x' }, (rendered, content) => {
+      if (content !== shipped) throw new Error('never');
+      return rendered;
+    });
+    expect(broken.source.source).toBe('inline_fallback');
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('render'), expect.objectContaining({ step: 'turn_planner', templateId: v2.id }));
+  });
+});

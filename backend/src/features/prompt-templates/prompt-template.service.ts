@@ -6,12 +6,15 @@
  * Handles template CRUD, versioning, seeding, and cache management.
  */
 
+import { AccessDeniedError } from '@/features/access/access-policy';
+import { PROMPT_DEFAULT_REFUSAL } from '@/features/access/permissions';
+import { NotFoundError, ValidationError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
+import { contentProblems } from './prompt-template.content-check';
 import * as repo from './prompt-template.repository';
 import { invalidateTemplateCache, invalidateTemplateCacheForStep } from './prompt-template.resolver';
 import { SYSTEM_DEFAULT_TEMPLATES } from './prompt-template.defaults';
 import type { PromptTemplateStep } from './prompt-template.types';
-import type { PromptTemplateMetadata } from '@/db/schema/prompt-templates.schema';
 
 const logger = createLogger('prompt-template-service');
 
@@ -60,38 +63,49 @@ export async function getSystemDefaults() {
 
 /**
  * Create a new version of a template.
- * The parent version remains unchanged (immutable). The new version
- * inherits the step and increments the version number.
+ * The parent version remains unchanged (immutable). The new version is for the same step,
+ * numbered after the step's highest, and carries the parent's metadata: what a step provides
+ * is the shipped default's to say, not the request's.
+ *
+ * `makeDefault` saves and promotes in one transaction, so there is never a saved version the
+ * person believes is live but is not. Only an Admin may do that (`isAdmin`, from the route).
  */
 export async function createVersion(input: {
   parentId: string;
   content: string;
   label?: string;
-  metadata?: PromptTemplateMetadata;
   createdBy?: string;
+  makeDefault?: boolean;
+  isAdmin?: boolean;
 }) {
-  const parent = await repo.getById(input.parentId);
-  if (!parent) {
-    throw new Error(`Parent template not found: ${input.parentId}`);
-  }
+  if (input.makeDefault && !input.isAdmin) throw new AccessDeniedError(PROMPT_DEFAULT_REFUSAL);
 
-  const newVersion = await repo.create({
-    step: parent.step,
-    version: parent.version + 1,
-    parentId: parent.id,
-    label: input.label ?? null,
-    content: input.content,
-    metadata: input.metadata ?? parent.metadata,
-    status: 'active',
-    isSystemDefault: false,
-    createdBy: input.createdBy,
-  });
+  const parent = await repo.getById(input.parentId);
+  if (!parent) throw new NotFoundError('Parent template not found');
+
+  const problems = contentProblems(parent.step, input.content);
+  if (problems.length > 0) throw new ValidationError(problems.join(' '));
+
+  const newVersion = (await repo.createNextVersion(
+    {
+      step: parent.step,
+      parentId: parent.id,
+      label: input.label ?? null,
+      content: input.content,
+      metadata: parent.metadata,
+      status: 'active',
+      createdBy: input.createdBy,
+    },
+    input.makeDefault ? { promote: { by: input.createdBy } } : {},
+  ))!;
+  if (input.makeDefault) invalidateTemplateCacheForStep(newVersion.step as PromptTemplateStep);
 
   logger.info('New template version created', {
     id: newVersion.id,
     step: newVersion.step,
     version: newVersion.version,
     parentId: parent.id,
+    madeDefault: input.makeDefault ?? false,
   });
 
   return newVersion;
@@ -102,25 +116,25 @@ export async function createVersion(input: {
 // ============================================================================
 
 /**
- * Rollback system default to a specific version.
- * Swaps which version is marked as isSystemDefault for the step.
+ * Make a version the system default for its step (a rollback, or moving forward to a newer
+ * one). Records who did it, so the seeder knows a person chose it and leaves it alone.
+ * Only an active version can be made the default.
  */
-export async function rollbackSystemDefault(targetVersionId: string) {
+export async function rollbackSystemDefault(targetVersionId: string, promotedBy?: string) {
   const target = await repo.getById(targetVersionId);
-  if (!target) {
-    throw new Error(`Target template not found: ${targetVersionId}`);
-  }
+  if (!target) throw new NotFoundError('Target template not found');
+  if (target.status !== 'active') throw new ValidationError('Only an active version can be made the default.');
 
-  await repo.setSystemDefault(target.id, target.step);
+  const promoted = await repo.setSystemDefault(target.id, target.step, promotedBy);
   invalidateTemplateCacheForStep(target.step as PromptTemplateStep);
 
-  logger.info('System default rolled back', {
+  logger.info('System default changed', {
     step: target.step,
     newDefaultId: target.id,
     version: target.version,
   });
 
-  return target;
+  return promoted;
 }
 
 // ============================================================================
@@ -135,17 +149,15 @@ export async function setExperienceOverride(
   experienceId: string,
   step: PromptTemplateStep,
   templateId: string,
-  createdBy?: string,
+  setBy?: string,
 ) {
   const template = await repo.getById(templateId);
-  if (!template) {
-    throw new Error(`Template not found: ${templateId}`);
-  }
+  if (!template) throw new NotFoundError('Template not found');
   if (template.step !== step) {
-    throw new Error(`Template step mismatch: template is for ${template.step}, but override is for ${step}`);
+    throw new ValidationError(`That template is for ${template.step}, not ${step}.`);
   }
 
-  const result = await repo.setExperienceOverride(experienceId, step, templateId, createdBy);
+  const result = await repo.setExperienceOverride(experienceId, step, templateId, setBy);
   invalidateTemplateCache();
   return result;
 }
@@ -174,10 +186,14 @@ export async function removeExperienceOverride(experienceId: string, step: Promp
  * version is created as a child of the current default and promoted, so the
  * previous version survives and `rollbackSystemDefault` can restore it.
  *
- * A default the operator promoted themselves is never touched. Seeded rows carry
- * no `createdBy`; versions created through `createVersion` do. That distinction
- * is what separates "a shipped default nobody has an opinion about" from "a
- * deliberate choice", and only the former is superseded automatically.
+ * A default a person chose is never touched: one a person made the default (promotedBy,
+ * set by a rollback or "make default") or one a person wrote (createdBy). Seeded rows carry
+ * neither. That is what separates "a shipped default nobody has an opinion about" from "a
+ * deliberate choice", and only the former is superseded automatically. A rollback to a seeded
+ * version therefore sticks across restarts.
+ *
+ * Safe when several app copies start at once: the database refuses a second row with the same
+ * (step, version) or a second default, and that refusal means another copy already did it.
  */
 export async function seedSystemDefaults() {
   let created = 0;
@@ -189,25 +205,31 @@ export async function seedSystemDefaults() {
     const existing = await repo.getSystemDefault(def.step);
 
     if (!existing) {
-      await repo.create({
-        step: def.step as any,
-        version: 1,
-        parentId: null,
-        label: def.label,
-        content: def.content,
-        metadata: def.metadata,
-        status: 'active',
-        isSystemDefault: true,
-      });
-      created++;
+      try {
+        await repo.insertFirstDefault({
+          step: def.step as any,
+          parentId: null,
+          label: def.label,
+          content: def.content,
+          metadata: def.metadata,
+          status: 'active',
+        });
+        created++;
+      } catch (error) {
+        // Another app copy seeded this step first
+        if (!repo.isDuplicateError(error)) throw error;
+        skipped++;
+      }
       continue;
     }
+
+    const operatorChosen = Boolean(existing.createdBy || existing.promotedBy);
 
     // Already current. A label-only difference is corrected in place rather than by
     // versioning: the label is not part of the versioned artifact, and a row whose label
     // disagrees with its own version number misleads anyone choosing between templates.
     if (existing.content === def.content) {
-      if (existing.label !== def.label && !existing.createdBy) {
+      if (existing.label !== def.label && !operatorChosen) {
         await repo.updateLabel(existing.id, def.label);
         invalidateTemplateCacheForStep(def.step);
         logger.info('Refreshed system default prompt template label', {
@@ -220,25 +242,31 @@ export async function seedSystemDefaults() {
       continue;
     }
 
-    // The operator promoted this version deliberately — leave it alone and let
-    // the upgrade preflight tell them a newer shipped default exists.
-    if (existing.createdBy) {
+    // A person chose this version — leave it alone and let the upgrade preflight
+    // tell them a newer shipped default exists.
+    if (operatorChosen) {
       operatorOwned.push(def.step);
       skipped++;
       continue;
     }
 
-    const next = await repo.create({
-      step: def.step as any,
-      version: existing.version + 1,
-      parentId: existing.id,
-      label: def.label,
-      content: def.content,
-      metadata: def.metadata,
-      status: 'active',
-      isSystemDefault: false,
-    });
-    await repo.setSystemDefault(next.id, def.step);
+    // Saved and promoted together, and only while the default is still the one read above:
+    // an app copy that got there first has already upgraded this step.
+    const next = await repo.createNextVersion(
+      {
+        step: def.step as any,
+        parentId: existing.id,
+        label: def.label,
+        content: def.content,
+        metadata: def.metadata,
+        status: 'active',
+      },
+      { promote: {}, onlyIfDefaultIs: existing.id },
+    );
+    if (!next) {
+      skipped++;
+      continue;
+    }
     invalidateTemplateCacheForStep(def.step);
 
     logger.info('Upgraded system default prompt template', {

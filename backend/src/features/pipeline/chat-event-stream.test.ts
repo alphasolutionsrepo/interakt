@@ -23,10 +23,16 @@ const mocks = vi.hoisted(() => ({
 
 const logs = vi.hoisted(() => [] as LogLine[]);
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
-vi.mock('@/features/prompt-templates', () => ({
-  resolveTemplate: vi.fn().mockResolvedValue(null),
-  renderTemplate: vi.fn((content: string) => content),
-}));
+// A seeded system default, so the step finds a template and logs nothing about a missing one
+vi.mock('@/features/prompt-templates/prompt-template.resolver', async () => {
+  const { shippedDefaultFor } = await import('@/features/prompt-templates/prompt-template.defaults');
+  return {
+    resolveTemplate: vi.fn(async (step: string) => {
+      const shipped = shippedDefaultFor(step)!;
+      return { id: `seed-${step}`, step, version: 1, content: shipped.content, metadata: shipped.metadata, isSystemDefault: true, source: 'system_default' };
+    }),
+  };
+});
 vi.mock('@/features/telemetry/telemetry.config', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/telemetry/telemetry.config')>()),
   isTelemetryEnabled: () => true,

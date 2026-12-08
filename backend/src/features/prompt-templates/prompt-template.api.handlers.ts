@@ -1,9 +1,11 @@
 // src/features/prompt-templates/prompt-template.api.handlers.ts
 
 import { NextRequest } from 'next/server';
+import { checkAccess, SIGNED_IN } from '@/features/access/route-guard';
 import { apiResponse } from '@/shared/api/response';
 import { createLogger } from '@/shared/logger/logger';
 import { getCurrentUserId } from '@/shared/utils/auth-utils';
+import { isUuidShape } from '@/shared/utils/uuid';
 import * as service from './prompt-template.service';
 import {
   listTemplatesQuerySchema,
@@ -14,6 +16,8 @@ import {
 } from './prompt-template.validation';
 
 const logger = createLogger('prompt-template-handlers');
+
+const INVALID_ID = "That ID isn't valid.";
 
 // ============================================================================
 // LIST TEMPLATES
@@ -125,29 +129,30 @@ export async function handleCreateVersion(request: NextRequest) {
       return apiResponse.validationError(validation.error);
     }
 
-    const { parentId, content, label, metadata } = validation.data;
+    const { parentId, content, label, makeDefault } = validation.data;
+    // Saving is for anyone who may edit prompts; making a version live is the Admin's (the
+    // service refuses it otherwise). The route gate has already read this request's access.
+    const { access } = await checkAccess(SIGNED_IN);
     const template = await service.createVersion({
       parentId,
       content,
       label,
-      metadata: metadata as import('./prompt-template.types').PromptTemplateMetadata | undefined,
       createdBy: userId,
+      makeDefault,
+      isAdmin: access?.isAdmin ?? false,
     });
 
     logger.info('Template version created via API', {
       id: template.id,
       step: template.step,
       version: template.version,
+      madeDefault: makeDefault ?? false,
       userId,
     });
 
     return apiResponse.success(template, 201);
   } catch (error) {
-    const err = error as Error;
-    if (err.message.includes('not found')) {
-      return apiResponse.refused(error, 'NOT_FOUND', { operation: 'createVersion' });
-    }
-    return apiResponse.error(err, undefined, { operation: 'createVersion' });
+    return apiResponse.error(error, undefined, { operation: 'createVersion' });
   }
 }
 
@@ -185,7 +190,7 @@ export async function handleRollback(
       return apiResponse.badRequest('Target version must belong to the same step');
     }
 
-    const result = await service.rollbackSystemDefault(validation.data.targetVersionId);
+    const result = await service.rollbackSystemDefault(validation.data.targetVersionId, userId);
 
     logger.info('System default rolled back via API', {
       step: result.step,
@@ -196,11 +201,7 @@ export async function handleRollback(
 
     return apiResponse.success(result);
   } catch (error) {
-    const err = error as Error;
-    if (err.message.includes('not found')) {
-      return apiResponse.refused(error, 'NOT_FOUND', { operation: 'rollback' });
-    }
-    return apiResponse.error(err, undefined, { operation: 'rollback' });
+    return apiResponse.error(error, undefined, { operation: 'rollback' });
   }
 }
 
@@ -217,6 +218,7 @@ export async function handleListExperienceOverrides(
     if (!userId) return apiResponse.unauthorized();
 
     const { id: experienceId } = await context.params;
+    if (!isUuidShape(experienceId)) return apiResponse.badRequest(INVALID_ID);
     const overrides = await service.getExperienceOverrides(experienceId);
     return apiResponse.success(overrides);
   } catch (error) {
@@ -238,6 +240,7 @@ export async function handleSetExperienceOverride(
     if (!userId) return apiResponse.unauthorized();
 
     const { id: experienceId } = await context.params;
+    if (!isUuidShape(experienceId)) return apiResponse.badRequest(INVALID_ID);
     const body = await request.json();
     const validation = setExperienceOverrideSchema.safeParse(body);
     if (!validation.success) {
@@ -261,14 +264,7 @@ export async function handleSetExperienceOverride(
 
     return apiResponse.success(result);
   } catch (error) {
-    const err = error as Error;
-    if (err.message.includes('not found')) {
-      return apiResponse.refused(error, 'NOT_FOUND', { operation: 'setExperienceOverridePrompt' });
-    }
-    if (err.message.includes('mismatch')) {
-      return apiResponse.refused(error, 'BAD_REQUEST', { operation: 'setExperienceOverridePrompt' });
-    }
-    return apiResponse.error(err, undefined, { operation: 'setExperienceOverridePrompt' });
+    return apiResponse.error(error, undefined, { operation: 'setExperienceOverridePrompt' });
   }
 }
 
@@ -285,6 +281,7 @@ export async function handleRemoveExperienceOverride(
     if (!userId) return apiResponse.unauthorized();
 
     const { id: experienceId, step } = await context.params;
+    if (!isUuidShape(experienceId)) return apiResponse.badRequest(INVALID_ID);
     const validation = removeExperienceOverrideParamsSchema.safeParse({ step });
     if (!validation.success) {
       return apiResponse.validationError(validation.error);

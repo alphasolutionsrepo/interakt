@@ -38,6 +38,7 @@ export class ParamExtractionStep implements ActionStep {
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const extractResult = await extractParameters(
         {
+          experienceId: ctx.turnContext.experienceId,
           userMessage: ctx.turnContext.userMessage,
           action,
           toolInputSchema: ctx.toolDef.inputSchema,

@@ -15,10 +15,11 @@
  *   artifact, and the running pipeline resolves a template by id, so editing in place would
  *   change what already-audited turns claim to have used.
  *
- *   A saved version is inert until something points at it. createVersion deliberately writes
- *   isSystemDefault: false, so an editor that stopped at "saved" would leave the operator
- *   believing a change had taken effect when nothing had. Activation is therefore part of
- *   the save, and the wording says which experiences it touches.
+ *   A saved version is inert until something points at it. An editor that stopped at "saved"
+ *   would leave the operator believing a change had taken effect when nothing had. So going
+ *   live is part of the save (one request, so it cannot half-happen), and the wording says
+ *   which experiences it touches. Making a version live is an Admin's: for anyone else the
+ *   save is just a version, and the editor says an Admin makes it live.
  */
 
 import { useState } from 'react';
@@ -31,7 +32,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 
-import { validateTemplateContent } from '../_lib/template-variables';
+import { MAX_TEMPLATE_LENGTH, validateTemplateContent } from '../_lib/template-variables';
+
+import { contentProblems } from '@/features/prompt-templates/prompt-template.content-check';
+import { useAdminActionGate } from '@/shared/access/ActionControls';
 
 import type { PromptTemplate } from '../_lib/api-client';
 
@@ -45,15 +49,20 @@ interface Props {
 export function PromptEditor({ template, onCancel, onSave, isSaving }: Props) {
   const [content, setContent] = useState(template.content);
   const [label, setLabel] = useState('');
-  const [makeActive, setMakeActive] = useState(true);
+  const [wantsLive, setWantsLive] = useState(true);
+  const liveGate = useAdminActionGate('prompts.make-default', 'make a prompt version live');
+  const makeActive = liveGate.state === 'allowed' && wantsLive;
 
   const declared = template.metadata?.variables ?? [];
-  const { unknown, unused } = validateTemplateContent(content, declared);
+  const { unused } = validateTemplateContent(content, declared);
+  // The same checks the server makes when saving (and the same wording)
+  const problems = contentProblems(template.step, content);
 
   const unchanged = content.trim() === template.content.trim();
-  // An unknown variable renders as empty string, so saving one is never what the operator
-  // meant. Unused variables are legitimate — a template may deliberately omit a block.
-  const blocked = unknown.length > 0 || unchanged || content.trim() === '';
+  // A problem blocks the save: an unknown variable renders as empty string and an unclosed
+  // block leaks into the prompt, so saving one is never what the operator meant. Unused
+  // variables are legitimate — a template may deliberately omit a block.
+  const blocked = problems.length > 0 || unchanged || content.trim() === '';
 
   async function handleSave() {
     if (blocked) return;
@@ -68,10 +77,10 @@ export function PromptEditor({ template, onCancel, onSave, isSaving }: Props) {
     <Card className="border-primary/40">
       <CardHeader className="pb-3">
         <CardTitle className="text-base font-semibold">
-          Editing — saves as version {template.version + 1}
+          Editing — saves as a new version
         </CardTitle>
         <p className="text-xs text-muted-foreground">
-          Version {template.version} is kept and can be restored from the version history.
+          Version {template.version} is kept and can be restored from the version history. Up to {MAX_TEMPLATE_LENGTH.toLocaleString('en-US')} characters.
         </p>
       </CardHeader>
 
@@ -95,24 +104,19 @@ export function PromptEditor({ template, onCancel, onSave, isSaving }: Props) {
           </p>
         )}
 
-        {unknown.length > 0 && (
+        {problems.length > 0 && (
           <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/5 p-3">
             <AlertTriangle className="size-4 text-destructive mt-0.5 shrink-0" />
             <div className="text-xs">
-              <p className="font-medium text-destructive">
-                {unknown.length === 1 ? 'Unknown variable' : 'Unknown variables'}:{' '}
-                {unknown.map((n) => `{{${n}}}`).join(', ')}
-              </p>
-              <p className="text-muted-foreground mt-0.5">
-                This step does not provide{' '}
-                {unknown.length === 1 ? 'that variable' : 'those variables'}, so it would render
-                as nothing and the surrounding instruction would be lost. Fix the name or remove it.
-              </p>
+              <p className="font-medium text-destructive">This can&apos;t be saved yet</p>
+              <ul className="text-muted-foreground mt-0.5 list-disc pl-4">
+                {problems.map((p) => <li key={p}>{p}</li>)}
+              </ul>
             </div>
           </div>
         )}
 
-        {unknown.length === 0 && unused.length > 0 && (
+        {problems.length === 0 && unused.length > 0 && (
           <div className="flex items-start gap-2 rounded-lg border border-amber-300/50 dark:border-amber-700 bg-amber-500/5 p-3">
             <AlertTriangle className="size-4 text-amber-600 mt-0.5 shrink-0" />
             <p className="text-xs text-muted-foreground">
@@ -133,18 +137,21 @@ export function PromptEditor({ template, onCancel, onSave, isSaving }: Props) {
           />
         </div>
 
-        <label className="flex items-start gap-2.5 cursor-pointer">
+        <label className={`flex items-start gap-2.5 ${liveGate.state === 'allowed' ? 'cursor-pointer' : 'cursor-not-allowed'}`}>
           <Checkbox
             checked={makeActive}
-            onCheckedChange={(v) => setMakeActive(v === true)}
+            disabled={liveGate.state !== 'allowed'}
+            onCheckedChange={(v) => setWantsLive(v === true)}
             className="mt-0.5"
           />
           <span className="text-xs">
             <span className="font-medium">Use this version from now on</span>
             <span className="block text-muted-foreground mt-0.5">
-              {makeActive
-                ? 'Applies to every experience on the system default for this step. Experiences with their own override keep it.'
-                : 'Saved but not used. Assign it from an experience’s Prompts card, or activate it later from the version history.'}
+              {liveGate.state === 'locked'
+                ? `${liveGate.reason} It is saved as a version for an Admin to make live.`
+                : makeActive
+                  ? 'Applies to every experience on the system default for this step. Experiences with their own override keep it. Other app copies pick it up within about 30 seconds.'
+                  : 'Saved but not used. Assign it from an experience’s Prompts card, or activate it later from the version history.'}
             </span>
           </span>
         </label>
@@ -152,7 +159,7 @@ export function PromptEditor({ template, onCancel, onSave, isSaving }: Props) {
         <div className="flex items-center gap-2 pt-1">
           <Button onClick={handleSave} disabled={blocked || isSaving} className="gap-1.5">
             {isSaving ? <Loader2 className="size-3.5 animate-spin" /> : <Save className="size-3.5" />}
-            Save as version {template.version + 1}
+            Save as a new version
           </Button>
           <Button variant="outline" onClick={onCancel} disabled={isSaving} className="gap-1.5">
             <X className="size-3.5" />

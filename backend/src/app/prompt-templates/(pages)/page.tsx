@@ -253,7 +253,7 @@ export default function PromptTemplatesPage() {
         <div className="flex flex-col items-center justify-center py-16 text-center">
           <FileText className="size-12 text-muted-foreground/40 mb-4" />
           <p className="text-muted-foreground">
-            {search ? 'No templates match your search.' : 'No prompt templates found. Run the seeder to create system defaults.'}
+            {search ? 'No templates match your search.' : 'No prompt templates found. Restart the app to create the system defaults.'}
           </p>
         </div>
       ) : (

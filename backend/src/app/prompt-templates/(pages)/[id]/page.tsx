@@ -69,12 +69,8 @@ export default function PromptTemplateDetailPage({
   const StatusIcon = status.icon;
 
   /**
-   * Save an edit as a new version, and point the step at it unless told not to.
-   *
-   * createVersion writes isSystemDefault: false, so without the activation step a saved
-   * edit would sit inert while the operator believed it had taken effect. Activation uses
-   * the rollback endpoint, which sets any version as the step's default — the name reads
-   * backwards for a forward move, but it is the operation that exists and does exactly this.
+   * Save an edit as a new version. When it should go live too, that is one request (the
+   * server saves and promotes together), so it cannot stop halfway or leave a duplicate on retry.
    */
   const handleSave = async (input: { content: string; label?: string; makeActive: boolean }) => {
     try {
@@ -82,11 +78,8 @@ export default function PromptTemplateDetailPage({
         parentId: id,
         content: input.content,
         label: input.label,
-        metadata: template.metadata,
+        makeDefault: input.makeActive || undefined,
       });
-      if (input.makeActive) {
-        await rollback({ targetVersionId: created.id });
-      }
       setIsEditing(false);
       // The new version is a different row, so stay useful by going to it.
       router.push(`/prompt-templates/${created.id}`);
