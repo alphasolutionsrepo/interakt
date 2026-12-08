@@ -18,7 +18,7 @@ describe('readableOn', () => {
 
 describe('previewTheme', () => {
   it('uses the app defaults when nothing is set (a search experience keeps no appearance settings)', () => {
-    expect(previewTheme({})).toEqual({ band: null, page: null, tint: null, panelBackground: null, logoUrl: null, tagline: null });
+    expect(previewTheme({})).toEqual({ band: null, page: null, tint: null, panel: null, logoUrl: null, tagline: null });
     expect(previewTheme()).toEqual(previewTheme({}));
   });
 
@@ -39,13 +39,14 @@ describe('previewTheme', () => {
     const theme = previewTheme({ logoUrl: 'https://example.com/logo.png', welcomeDescription: ' Ask us anything ', backgroundColor: '#fafafa' });
     expect(theme.logoUrl).toBe('https://example.com/logo.png');
     expect(theme.tagline).toBe('Ask us anything');
-    expect(theme.panelBackground).toBe('#fafafa');
+    expect(theme.panel).toEqual({ backgroundColor: '#fafafa', color: '#0f172a' });
+    expect(previewTheme({ widgetTheme: 'dark', backgroundColor: '#0b1220' }).panel).toEqual({ backgroundColor: '#0b1220', color: '#ffffff' });
     expect(previewTheme({ welcomeMessage: 'Hello' }).tagline).toBe('Hello');
   });
 
   it('drops anything that is not a plain hex colour or an http(s) address, so no stored value reaches a style or a src', () => {
     const theme = previewTheme({ primaryColor: 'red; background:url(x)', backgroundColor: 'url(javascript:1)', logoUrl: 'javascript:alert(1)' });
-    expect(theme).toEqual({ band: null, page: null, tint: null, panelBackground: null, logoUrl: null, tagline: null });
+    expect(theme).toEqual({ band: null, page: null, tint: null, panel: null, logoUrl: null, tagline: null });
     expect(previewTheme({ logoUrl: 'not a url' }).logoUrl).toBeNull();
   });
 });

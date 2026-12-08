@@ -82,7 +82,7 @@ export default async function PreviewPage({ params }: { params: Promise<{ token:
         </div>
       </header>
       <main className="mx-auto max-w-3xl px-4 py-8">
-        <div className="rounded-2xl border border-border/60 p-4 shadow-sm" style={theme.panelBackground ? { backgroundColor: theme.panelBackground } : undefined}>
+        <div className="rounded-2xl border border-border/60 p-4 shadow-sm" style={theme.panel ?? undefined}>
           <PreviewWidget {...widgetProps} />
         </div>
       </main>

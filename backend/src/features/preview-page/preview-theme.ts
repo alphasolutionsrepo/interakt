@@ -18,8 +18,8 @@ export interface PreviewTheme {
   page: { background: string; color: string } | null;
   /** A faint wash of the primary colour over the page, or null */
   tint: string | null;
-  /** The widget's panel surround, or null */
-  panelBackground: string | null;
+  /** The widget's panel surround with the text colour that reads on it, or null */
+  panel: { backgroundColor: string; color: string } | null;
   /** An https or http address of the logo, or null */
   logoUrl: string | null;
   /** The line under the name, or null */
@@ -68,7 +68,7 @@ export function previewTheme(appearance: PreviewAppearance = {}): PreviewTheme {
     band: primary ? { background: primary, color: readableOn(primary) } : null,
     page: appearance.widgetTheme === 'dark' || appearance.widgetTheme === 'light' ? (dark ? DARK_PAGE : LIGHT_PAGE) : null,
     tint: primary ? `color-mix(in srgb, ${primary} 7%, transparent)` : null,
-    panelBackground: explicitBackground,
+    panel: explicitBackground ? { backgroundColor: explicitBackground, color: readableOn(explicitBackground) } : null,
     logoUrl: safeUrl(appearance.logoUrl),
     tagline: text(appearance.welcomeDescription, 500) ?? text(appearance.welcomeMessage, 500),
   };
