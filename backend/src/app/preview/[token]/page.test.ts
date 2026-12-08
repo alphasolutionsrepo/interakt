@@ -106,6 +106,29 @@ describe('the preview page of a valid link', () => {
     expect(html).not.toContain('background:#');
   });
 
+  it('gives every page a header with the name and a Live demo label, and a Powered by Interakt footer', async () => {
+    for (const make of [async () => ({ kind: 'search' as const, e: await makeSearch() }), async () => ({ kind: 'chat' as const, e: await makeChat() })]) {
+      const { kind, e } = await make();
+      const { token } = await turnPreviewOn(kind, e.id, U);
+      const html = renderToStaticMarkup((await page(token)) as ReactElement);
+      expect(html).toContain('<h1');
+      expect(html).toContain('Live demo');
+      expect(html).toContain('<footer');
+      expect(await text(token)).toContain('Powered by Interakt');
+    }
+  });
+
+  it('shows search wide and inline, and chat in a narrower column', async () => {
+    const search = await makeSearch();
+    const searchHtml = renderToStaticMarkup((await page((await turnPreviewOn('search', search.id, U)).token)) as ReactElement);
+    expect(searchHtml).toContain('max-w-5xl');
+    expect(searchHtml).toContain('from-primary/10');
+    const chat = await makeChat();
+    const chatHtml = renderToStaticMarkup((await page((await turnPreviewOn('chat', chat.id, U)).token)) as ReactElement);
+    expect(chatHtml).toContain('max-w-3xl');
+    expect(chatHtml).not.toContain('max-w-5xl');
+  });
+
   it('holds the experience access token and no other secret', async () => {
     const experience = await makeSearch();
     const { token } = await turnPreviewOn('search', experience.id, U);

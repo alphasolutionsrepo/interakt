@@ -61,31 +61,38 @@ export default async function PreviewPage({ params }: { params: Promise<{ token:
 
   const theme = previewTheme(found.embedConfig);
 
+  // Search sits wide, like a site's own search page; chat is a narrower column
+  const width = found.kind === 'chat' ? 'max-w-3xl' : 'max-w-5xl';
+  // Our own soft look unless the experience brings colours (a chat experience's widget settings)
+  const ownLook = !theme.page && !theme.tint;
+
   return (
     <div
-      className={`min-h-screen ${theme.page ? '' : 'bg-background text-foreground'}`}
+      className={`flex min-h-screen flex-col ${theme.page ? '' : 'bg-background text-foreground'} ${ownLook ? 'bg-gradient-to-b from-primary/10 via-background to-background' : ''}`}
       style={{ ...(theme.page ?? {}), ...(theme.tint ? { backgroundImage: `linear-gradient(${theme.tint}, ${theme.tint})` } : {}) }}
     >
       <header
         className={`border-b border-border/60 ${theme.band ? '' : 'bg-primary text-primary-foreground'}`}
         style={theme.band ?? undefined}
       >
-        <div className="mx-auto flex max-w-3xl items-center gap-4 px-4 py-6">
+        <div className={`mx-auto flex ${width} items-center gap-4 px-4 py-5 sm:py-6`}>
           {theme.logoUrl && (
             // eslint-disable-next-line @next/next/no-img-element -- the experience's own logo address, which may be any site
             <img src={theme.logoUrl} alt="" referrerPolicy="no-referrer" className="h-10 w-auto max-w-[8rem] rounded object-contain" />
           )}
-          <div className="min-w-0">
-            <h1 className="text-xl font-semibold tracking-tight">{found.name}</h1>
+          <div className="min-w-0 flex-1">
+            <h1 className="truncate text-xl font-semibold tracking-tight">{found.name}</h1>
             {theme.tagline && <p className="mt-1 text-sm opacity-90">{theme.tagline}</p>}
           </div>
+          <span className="shrink-0 rounded-full border border-current px-3 py-1 text-xs font-medium uppercase tracking-wide opacity-90">Live demo</span>
         </div>
       </header>
-      <main className="mx-auto max-w-3xl px-4 py-8">
-        <div className="rounded-2xl border border-border/60 p-4 shadow-sm" style={theme.panel ?? undefined}>
+      <main className={`mx-auto w-full ${width} flex-1 px-4 py-6 sm:py-10`}>
+        <div className="min-h-[24rem] rounded-2xl border border-border/60 bg-card p-3 shadow-sm sm:p-5" style={theme.panel ?? undefined}>
           <PreviewWidget {...widgetProps} />
         </div>
       </main>
+      <footer className="px-4 py-6 text-center text-xs opacity-70">Powered by Interakt</footer>
     </div>
   );
 }
