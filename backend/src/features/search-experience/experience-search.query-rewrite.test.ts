@@ -24,6 +24,7 @@ import { type LogLine } from '@/shared/test/log-recorder';
 
 type Step = { name: string; attributes: Record<string, unknown>; error?: string };
 const telemetry = vi.hoisted(() => ({ steps: [] as Step[], content: false }));
+vi.mock('@/features/prompt-templates/prompt-template.resolver', async () => (await import('@/shared/test/prompt-template-resolver-stub')).promptTemplateResolver);
 vi.mock('@/features/telemetry', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/telemetry')>()),
   shouldLogContent: () => telemetry.content,
