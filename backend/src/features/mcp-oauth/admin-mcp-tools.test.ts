@@ -9,7 +9,8 @@
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { registerReadTool, registerSetupTool, type McpConnection } from './admin-mcp-tools';
+import { registerReadTool, registerRequestWriteAccess, registerSetupTool, type McpConnection } from './admin-mcp-tools';
+import { CONNECTED_AI_APPS_WAY } from './oauth-config';
 import { previewInput, ToolRefusal, type ReadTool, type SetupTool } from './tool-types';
 
 import { AccessDeniedError } from '@/features/access/access-policy';
@@ -175,5 +176,14 @@ describe('a read tool', () => {
     expect(res.isError).toBe(true);
     expect(res.content[0].text).toBe('That could not be read. Try again shortly.');
     expect(record).not.toHaveBeenCalled();
+  });
+});
+
+describe('request_write_access', () => {
+  it('tells the app where the person enters the code, the way the user menu shows it', () => {
+    registerRequestWriteAccess(server as never, connection);
+    const description = String(registered.get('request_write_access')!.config.description);
+    expect(description).toContain(`Connected AI apps (${CONNECTED_AI_APPS_WAY})`);
+    expect(description).not.toContain('My account');
   });
 });

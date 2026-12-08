@@ -1800,7 +1800,7 @@ describe('an AI app is read-only until its person enters the code it shows', () 
   it('request_write_access gives a code in the words the person is to pass on, the same code while it is live, and the connection then says a code is pending', async () => {
     const { person, accessToken, shown, code } = await waiting();
     expect(shown.isError).toBeUndefined();
-    expect(shown.content[0].text).toMatch(new RegExp(`^This connection is read-only\\. To grant Test app write access for 30 days, the person who signed in enters this code in Interakt \u2192 My account \u2192 Connected AI apps: \\d{3}-\\d{3}\\. The code expires in 10 minutes\\.$`));
+    expect(shown.content[0].text).toMatch(new RegExp(`^This connection is read-only\\. To grant Test app write access for 30 days, the person who signed in opens http://localhost:3000/account/ai-apps \\(in Interakt, click your initials at the top right, then Connected AI apps\\) and enters this code: \\d{3}-\\d{3}\\. The code expires in 10 minutes\\.$`));
     expect(codeIn(await tool(accessToken, 'request_write_access'))).toBe(code);
     expect((await listConnections({ userId: person.id }))[0].changes.state).toBe('code-pending');
   });
