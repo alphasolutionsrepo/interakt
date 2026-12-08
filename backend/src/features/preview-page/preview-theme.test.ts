@@ -1,6 +1,6 @@
 /**
  * The preview page's look comes from the appearance settings the experience already has, with
- * plain defaults, readable text on any colour, and nothing unchecked reaching a style.
+ * plain defaults, readable text on any color, and nothing unchecked reaching a style.
  */
 
 import { describe, expect, it } from 'vitest';
@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { previewTheme, readableOn } from './preview-theme';
 
 describe('readableOn', () => {
-  it('picks white on dark colours and near-black on light ones', () => {
+  it('picks white on dark colors and near-black on light ones', () => {
     expect(readableOn('#123456')).toBe('#ffffff');
     expect(readableOn('#ffd400')).toBe('#0f172a');
     expect(readableOn('#ffffff')).toBe('#0f172a');
@@ -25,7 +25,7 @@ describe('previewTheme', () => {
     expect(previewTheme()).toEqual(previewTheme({}));
   });
 
-  it('colours the header band and a faint page wash from the primary colour, with readable text', () => {
+  it('colors the header band and a faint page wash from the primary color, with readable text', () => {
     const theme = previewTheme({ primaryColor: '#123456' });
     expect(theme.band).toEqual({ background: '#123456', color: '#ffffff' });
     expect(theme.tint).toContain('#123456');
@@ -49,9 +49,11 @@ describe('previewTheme', () => {
     expect(previewTheme({ welcomeMessage: 'Hello' }).tagline).toBe('Hello');
   });
 
-  it('drops anything that is not a plain hex colour or an http(s) address, so no stored value reaches a style or a src', () => {
+  it('drops anything that is not a plain hex color or an https address, so no stored value reaches a style or a src', () => {
     const theme = previewTheme({ primaryColor: 'red; background:url(x)', backgroundColor: 'url(javascript:1)', logoUrl: 'javascript:alert(1)' });
     expect(theme).toEqual({ ...previewTheme({}), logoUrl: null });
     expect(previewTheme({ logoUrl: 'not a url' }).logoUrl).toBeNull();
+    // http would be mixed content on the https preview page
+    expect(previewTheme({ logoUrl: 'http://example.com/logo.png' }).logoUrl).toBeNull();
   });
 });

@@ -71,5 +71,7 @@ export const STILL_OPEN_WHEN_EXPIRED_NOTE = 'Someone who opened the page while t
 
 /** The one action that turns the preview off and makes a new access token (the server does it with the Regenerate Token route) */
 export const RENEW_LABEL = 'Turn off and make a new access token';
+/** The toast after the one-step action: the token's own message would not say the preview is off */
+export const RENEW_DONE = 'Preview page turned off and access token replaced';
 export const RENEW_WARNING =
   'The preview link stops working at once, and the access token is replaced, so people who already opened the page lose access too. Every website or app that uses this experience\'s current embed code must be updated with the new token, or it stops working.';

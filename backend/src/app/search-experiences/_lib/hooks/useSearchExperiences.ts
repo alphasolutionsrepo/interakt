@@ -16,6 +16,8 @@ import { useQuery, useMutation, useQueryClient, keepPreviousData } from '@tansta
 import { useState, useEffect } from 'react';
 import { toast } from 'sonner';
 
+import { RENEW_DONE } from '@/features/preview-page/preview-link';
+
 import { searchExperiencesApi, searchExperienceIndexesApi,
   searchExperienceExternalSourcesApi } from '../api-client';
 
@@ -162,10 +164,11 @@ export function useSearchExperience(id: string | undefined) {
   });
 
   const regenerateTokenMutation = useMutation({
-    mutationFn: () => searchExperiencesApi.regenerateToken(id!),
-    onSuccess: () => {
+    // previewOff: the preview card's one-step action (replacing the token also ends the link)
+    mutationFn: (_options: { previewOff: true } | void) => searchExperiencesApi.regenerateToken(id!),
+    onSuccess: (_data, options) => {
       queryClient.invalidateQueries({ queryKey: searchExperienceKeys.detail(id!) });
-      toast.success('Access token regenerated', { description: 'Update the token in your client applications.' });
+      toast.success(options && options.previewOff ? RENEW_DONE : 'Access token regenerated', { description: 'Update the token in your client applications.' });
     },
     meta: { label: 'Regenerate access token' },
   });
@@ -248,6 +251,7 @@ export function useSearchExperience(id: string | undefined) {
     updateExperience: updateMutation.mutateAsync,
     deleteExperience: deleteMutation.mutateAsync,
     regenerateToken: regenerateTokenMutation.mutateAsync,
+    turnPreviewOffAndRenewToken: () => regenerateTokenMutation.mutateAsync({ previewOff: true }),
     turnPreviewOn: turnPreviewOnMutation.mutateAsync,
     turnPreviewOff: turnPreviewOffMutation.mutateAsync,
     addIndex: addIndexMutation.mutateAsync,

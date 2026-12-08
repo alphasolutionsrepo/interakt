@@ -64,7 +64,7 @@ export default async function PreviewPage({ params }: { params: Promise<{ token:
   // Search sits wide, like a site's own search page; chat is a narrower column
   const width = found.kind === 'chat' ? 'max-w-3xl' : 'max-w-5xl';
   // The page and the widget follow the same rule (light unless the experience says dark), so the
-  // visitor's own light or dark setting changes neither; the soft wash is the primary colour's
+  // visitor's own light or dark setting changes neither; the soft wash is the primary color's
   const wash = theme.tint ?? 'rgba(15, 23, 42, 0.06)';
 
   return (

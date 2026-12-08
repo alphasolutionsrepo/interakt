@@ -2,7 +2,7 @@
 
 /**
  * The search experience page's Preview page card gets this experience and the hooks' own
- * actions: the one-step "Turn off and make a new access token" runs regenerateToken (not turn off),
+ * actions: the one-step "Turn off and make a new access token" runs the token action marked as turning the preview off (not turn off),
  * and the card is held while either a preview change or a token change is under way.
  */
 
@@ -27,6 +27,7 @@ const hook = vi.hoisted(() => ({
   turnPreviewOn: () => {},
   turnPreviewOff: () => {},
   regenerateToken: async () => {},
+  turnPreviewOffAndRenewToken: async () => {},
   experience: {
     id: 'x', name: 'Catalog search', slug: 'catalog', description: null, isActive: true, isBuiltIn: false,
     indexes: [], externalSources: [], allowedOrigins: [], accessToken: 'tok',
@@ -42,6 +43,7 @@ vi.mock('../_lib/hooks', () => ({
     deleteExperience: async () => {}, isDeleting: false,
     updateExperience: async () => {}, isUpdating: false,
     regenerateToken: hook.regenerateToken, isRegeneratingToken: hook.isRegeneratingToken,
+    turnPreviewOffAndRenewToken: hook.turnPreviewOffAndRenewToken,
     turnPreviewOn: hook.turnPreviewOn, turnPreviewOff: hook.turnPreviewOff, isChangingPreview: hook.isChangingPreview,
   }),
 }));
@@ -66,7 +68,7 @@ describe('the search experience page: the preview page card', () => {
     expect(cardProps[0].turnOn).toBe(hook.turnPreviewOn);
     expect(cardProps[0].turnOff).toBe(hook.turnPreviewOff);
     // The one-step action is the token action, which also ends the link: never the plain turn off
-    expect(cardProps[0].turnOffAndRenewToken).toBe(hook.regenerateToken);
+    expect(cardProps[0].turnOffAndRenewToken).toBe(hook.turnPreviewOffAndRenewToken);
     expect(cardProps[0].turnOffAndRenewToken).not.toBe(hook.turnPreviewOff);
   });
 

@@ -2,7 +2,7 @@
 
 /**
  * How the preview page looks, worked out from the appearance settings the experience already
- * has (a chat experience's embed settings: theme, colours, logo, welcome text). Nothing new is
+ * has (a chat experience's embed settings: theme, colors, logo, welcome text). Nothing new is
  * stored. A search experience keeps no appearance settings, so it gets the plain defaults.
  * The page follows the same rule as the widget: light unless the experience's theme says dark
  * (an 'auto' or unset theme is light too), whatever the visitor's own system is set to.
@@ -14,15 +14,15 @@ import type { EmbedBrandingConfig } from '@/features/embed/build-snippet';
 export type PreviewAppearance = EmbedBrandingConfig & { welcomeDescription?: string; welcomeMessage?: string };
 
 export interface PreviewTheme {
-  /** The header band colour with the text colour that reads on it (the experience's primary colour, or a plain default) */
+  /** The header band color with the text color that reads on it (the experience's primary color, or a plain default) */
   band: { background: string; color: string };
-  /** The page's own colours: dark only when the experience's theme is dark, light otherwise */
+  /** The page's own colors: dark only when the experience's theme is dark, light otherwise */
   page: { background: string; color: string };
-  /** A faint wash of the primary colour over the page, or null */
+  /** A faint wash of the primary color over the page, or null */
   tint: string | null;
-  /** The widget's panel surround with the text colour that reads on it (the experience's background colour, or a plain default) */
+  /** The widget's panel surround with the text color that reads on it (the experience's background color, or a plain default) */
   panel: { backgroundColor: string; color: string };
-  /** An https or http address of the logo, or null */
+  /** An https address of the logo, or null (an http one would be mixed content on the https page) */
   logoUrl: string | null;
   /** The line under the name, or null */
   tagline: string | null;
@@ -54,11 +54,11 @@ export function readableOn(background: string): string {
   return onWhite >= onDark ? '#ffffff' : '#0f172a';
 }
 
-function safeUrl(value: unknown): string | null {
+function safeHttpsUrl(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.toString() : null;
+    return url.protocol === 'https:' ? url.toString() : null;
   } catch {
     return null;
   }
@@ -75,7 +75,7 @@ export function previewTheme(appearance: PreviewAppearance = {}): PreviewTheme {
     page: dark ? DARK_PAGE : LIGHT_PAGE,
     tint: primary ? `color-mix(in srgb, ${primary} 7%, transparent)` : null,
     panel: explicitBackground ? { backgroundColor: explicitBackground, color: readableOn(explicitBackground) } : dark ? DARK_PANEL : LIGHT_PANEL,
-    logoUrl: safeUrl(appearance.logoUrl),
+    logoUrl: safeHttpsUrl(appearance.logoUrl),
     tagline: text(appearance.welcomeDescription, 500) ?? text(appearance.welcomeMessage, 500),
   };
 }

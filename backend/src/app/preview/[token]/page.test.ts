@@ -88,7 +88,7 @@ describe('the preview page of a valid link', () => {
     expect(await text(token)).toContain(experience.name);
   });
 
-  it('themes the page from the chat experience\'s own appearance settings: a header band in its colour, its name and welcome text', async () => {
+  it('themes the page from the chat experience\'s own appearance settings: a header band in its color, its name and welcome text', async () => {
     const experience = await makeChat();
     await testDb.db.update(aiExperiences).set({ accessConfig: { embedConfig: { primaryColor: '#123456', welcomeDescription: 'Ask us anything', logoUrl: 'https://example.com/l.png' } } as never }).where(eq(aiExperiences.id, experience.id));
     const { token } = await turnPreviewOn('chat', experience.id, U);
@@ -99,7 +99,7 @@ describe('the preview page of a valid link', () => {
     expect(html).toContain('src="https://example.com/l.png"');
   });
 
-  it('gives a search experience the plain light look, with no colour of its own', async () => {
+  it('gives a search experience the plain light look, with no color of its own', async () => {
     const experience = await makeSearch();
     const { token } = await turnPreviewOn('search', experience.id, U);
     const html = renderToStaticMarkup((await page(token)) as ReactElement);
@@ -108,25 +108,25 @@ describe('the preview page of a valid link', () => {
   });
 
   // The page and the widget follow one rule, so a visitor's dark system changes neither: no class on the
-  // page may take its colours from the app's own light/dark setting
+  // page may take its colors from the app's own light/dark setting
   it.each([
     ['unset', {} as Record<string, string>, '#ffffff'],
     ['auto', { widgetTheme: 'auto' }, '#ffffff'],
     ['light', { widgetTheme: 'light' }, '#ffffff'],
     ['dark', { widgetTheme: 'dark' }, '#0b1220'],
-  ])('paints the page and the panel itself, the same as the widget, when the theme is %s', async (_name, embedConfig, pageColour) => {
+  ])('paints the page and the panel itself, the same as the widget, when the theme is %s', async (_name, embedConfig, pageColor) => {
     const experience = await makeChat();
     await testDb.db.update(aiExperiences).set({ accessConfig: { embedConfig } as never }).where(eq(aiExperiences.id, experience.id));
     const { token } = await turnPreviewOn('chat', experience.id, U);
     const rendered = (await page(token)) as ReactElement;
     const html = renderToStaticMarkup(rendered);
-    expect(html).toContain(`background-color:${pageColour}`);
+    expect(html).toContain(`background-color:${pageColor}`);
     for (const themed of ['bg-background', 'bg-card', 'bg-primary', 'text-foreground', 'border-border', 'from-primary']) expect(html).not.toContain(themed);
     expect((propsOf(rendered, PreviewWidget)!.config as Record<string, string>).theme).toBe(embedConfig.widgetTheme === 'dark' ? 'dark' : 'light');
     expect(html).toContain(embedConfig.widgetTheme === 'dark' ? 'background-color:#111a2e' : 'background-color:#ffffff;color:#0f172a');
   });
 
-  it("uses the experience's background colour for the panel with readable text, and a wash of its primary colour over the page", async () => {
+  it("uses the experience's background color for the panel with readable text, and a wash of its primary color over the page", async () => {
     const experience = await makeChat();
     await testDb.db.update(aiExperiences).set({ accessConfig: { embedConfig: { primaryColor: '#123456', backgroundColor: '#fafafa', widgetTheme: 'dark' } } as never }).where(eq(aiExperiences.id, experience.id));
     const { token } = await turnPreviewOn('chat', experience.id, U);

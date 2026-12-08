@@ -43,7 +43,7 @@ export function AIExperienceDetail({ id, basePath = '/ai-experiences', listPath 
   const {
     experience, isLoading, isError,
     updateExperience, deleteExperience, regenerateToken,
-    turnPreviewOn, turnPreviewOff,
+    turnPreviewOn, turnPreviewOff, turnPreviewOffAndRenewToken,
     isUpdating, isDeleting, isRegeneratingToken, isChangingPreview,
   } = useAIExperience(id);
 
@@ -274,7 +274,7 @@ export function AIExperienceDetail({ id, basePath = '/ai-experiences', listPath 
           experience={experience}
           turnOn={turnPreviewOn}
           turnOff={turnPreviewOff}
-          turnOffAndRenewToken={regenerateToken}
+          turnOffAndRenewToken={turnPreviewOffAndRenewToken}
           isChanging={isChangingPreview || isRegeneratingToken}
         />
       </div>

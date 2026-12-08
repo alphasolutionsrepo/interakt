@@ -149,6 +149,7 @@ export function SearchExperienceDetail({ id, basePath = '/search-experiences', l
     isRegeneratingToken,
     turnPreviewOn,
     turnPreviewOff,
+    turnPreviewOffAndRenewToken,
     isChangingPreview,
   } = useSearchExperience(id);
 
@@ -480,7 +481,7 @@ export function SearchExperienceDetail({ id, basePath = '/search-experiences', l
           experience={experience}
           turnOn={turnPreviewOn}
           turnOff={turnPreviewOff}
-          turnOffAndRenewToken={regenerateToken}
+          turnOffAndRenewToken={turnPreviewOffAndRenewToken}
           isChanging={isChangingPreview || isRegeneratingToken}
         />
       </div>
