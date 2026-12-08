@@ -69,11 +69,28 @@ describe('a daily counter', () => {
     const { store } = memoryStore();
     const counter = make(store, { now: NOON });
     store.fail = true; // take must not need the store
-    expect(await counter.take('s', 2)).toEqual({ allowed: true, count: 1 });
-    expect(await counter.take('s', 2)).toEqual({ allowed: true, count: 2 });
+    expect(await counter.take('s', 2)).toMatchObject({ allowed: true, count: 1 });
+    expect(await counter.take('s', 2)).toMatchObject({ allowed: true, count: 2 });
     expect(await counter.take('s', 2)).toEqual({ allowed: false, count: 2, retryAfter: 12 * 3600 });
     // A refusal counts nothing
-    expect(await counter.take('s', 3)).toEqual({ allowed: true, count: 3 });
+    expect(await counter.take('s', 3)).toMatchObject({ allowed: true, count: 3 });
+  });
+
+  it('gives a unit back to the day it was taken, not to the day it is given back', async () => {
+    const { store, total } = memoryStore();
+    const clock = { now: Date.parse('2026-12-07T23:59:59Z') };
+    const counter = make(store, clock);
+    const late = await counter.take('s', 5);
+    expect(late).toMatchObject({ allowed: true, day: '2026-12-07' });
+    clock.now = Date.parse('2026-12-08T00:00:01Z');
+    await counter.take('s', 5);
+    await counter.take('s', 5);
+    // The refund comes after midnight: it belongs to the 7th, so the 8th keeps its 2
+    await counter.give('s', '2026-12-07');
+    await counter.sync();
+    expect(total('s', '2026-12-07')).toBe(0);
+    expect(total('s', '2026-12-08')).toBe(2);
+    expect(await counter.today('s')).toBe(2);
   });
 
   it('gives one back: before and after a sync, never below 0, in every copy', async () => {
@@ -82,7 +99,7 @@ describe('a daily counter', () => {
     await counter.take('s', 5);
     await counter.take('s', 5);
     await counter.give('s');
-    expect(await counter.take('s', 2)).toEqual({ allowed: true, count: 2 });
+    expect(await counter.take('s', 2)).toMatchObject({ allowed: true, count: 2 });
     expect(await counter.take('s', 2)).toMatchObject({ allowed: false, count: 2 });
     await counter.sync();
     expect(total('s', '2026-12-07')).toBe(2);
@@ -112,7 +129,7 @@ describe('a daily counter', () => {
     await counter.take('s', 1);
     expect((await counter.take('s', 1)).allowed).toBe(false);
     clock.now = Date.parse('2026-12-08T00:00:00Z');
-    expect(await counter.take('s', 1)).toEqual({ allowed: true, count: 1 });
+    expect(await counter.take('s', 1)).toMatchObject({ allowed: true, count: 1 });
   });
 
   it('saves its counts at a sync and reads back what other copies counted', async () => {
@@ -129,7 +146,7 @@ describe('a daily counter', () => {
     // Both copies now hold the total, and the cap applies to it
     expect(await one.today('s')).toBe(4);
     expect(await two.today('s')).toBe(4);
-    expect(await two.take('s', 5)).toEqual({ allowed: true, count: 5 });
+    expect(await two.take('s', 5)).toMatchObject({ allowed: true, count: 5 });
     expect((await two.take('s', 5)).allowed).toBe(false);
   });
 
@@ -152,7 +169,7 @@ describe('a daily counter', () => {
     await counter.take('s', 100);
     shared.store.fail = true;
     await counter.sync();
-    expect(await counter.take('s', 100)).toEqual({ allowed: true, count: 3 });
+    expect(await counter.take('s', 100)).toMatchObject({ allowed: true, count: 3 });
     shared.store.fail = false;
     await counter.sync();
     expect(shared.total('s', '2026-12-07')).toBe(3);
@@ -198,7 +215,7 @@ describe('a daily counter', () => {
     const syncing = counter.sync();
     await new Promise((r) => setTimeout(r, 0));
     // Two are being sent: one more is allowed, then the cap holds
-    expect(await counter.take('s', 3)).toEqual({ allowed: true, count: 3 });
+    expect(await counter.take('s', 3)).toMatchObject({ allowed: true, count: 3 });
     expect((await counter.take('s', 3)).allowed).toBe(false);
     shared.store.addGate = null;
     open();

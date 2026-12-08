@@ -76,7 +76,7 @@ vi.mock('@/features/telemetry/redact-visitor-text', async (importOriginal) => im
 
 import { prepareSummary, createSummaryStream, SUMMARY_BUSY_CODE } from './summary-stream';
 import { summarySlotsInUse } from './summary-slots';
-import { SUMMARY_REUSE_MAX_ENTRIES, SUMMARY_REUSE_MS } from './summary-reuse';
+import { clearStoredSummaries, SUMMARY_REUSE_MAX_ENTRIES, SUMMARY_REUSE_MS } from './summary-reuse';
 
 const experience = (over: Record<string, unknown> = {}) => ({
   id: 'exp-1', slug: 'shop', indexes: [],
@@ -110,6 +110,7 @@ async function answered(exp = experience(), req = request(), text = 'Jeans are o
 }
 
 beforeEach(() => {
+  clearStoredSummaries();
   model.calls.length = 0;
   spans.list.length = 0;
   vi.clearAllMocks();
@@ -309,6 +310,30 @@ describe('a finished summary', () => {
     expect(await readAll(joiner.stream())).toContain('"type":"error"');
     await settle();
     expect(calls()).toHaveLength(1);
+  });
+
+  it('a failed run started by an admin or MCP caller tells joiners and replays only the plain error, and the starter its own', async () => {
+    const SECRET = 'Incorrect API key provided: provider-secret-detail-not-for-visitors';
+    // Not a public request: the starter is told the explanation
+    const starter = readAll(prepareSummary(experience(), request()).stream());
+    await settle();
+    const live = prepareSummary(experience(), request());
+    expect(live.needsNewCall).toBe(false);
+    const liveJoiner = readAll(live.stream());
+    calls()[0].fail(Object.assign(new Error(SECRET), { name: 'AdapterError', providerKey: 'openai', statusCode: 401 }));
+
+    const errorOf = (text: string) => {
+      const line = text.split('\n').find((l) => l.includes('"type":"error"'))!;
+      return JSON.parse(line.slice(line.indexOf('{')));
+    };
+    expect(errorOf(await starter)).toMatchObject({ code: 'UPSTREAM_AUTH', error: 'OpenAI rejected the credentials.' });
+    const plain = { type: 'error', error: "The AI summary isn't available right now.", code: SUMMARY_BUSY_CODE };
+    const joined = await liveJoiner;
+    expect(errorOf(joined)).toEqual(plain);
+    expect(joined).not.toMatch(/OpenAI|provider-secret-detail/);
+
+    // A request that joined before the failure but listens after it gets the plain one too
+    expect(errorOf(await readAll(live.stream()))).toEqual(plain);
   });
 
   it('is not stored when the reply is empty', async () => {
@@ -511,6 +536,35 @@ describe('at most 100 summaries run at once', () => {
     await Promise.all([a, b]);
     expect(givenSecond).toHaveBeenCalledTimes(1);
     expect(givenFirst).not.toHaveBeenCalled();
+  });
+
+  it('gives the count back for a request counted as new that joins a summary that started meanwhile', async () => {
+    const first = prepareSummary(experience(), request());
+    const second = prepareSummary(experience(), request());
+    expect(second.needsNewCall).toBe(true); // decided before the first started: counted as new
+    const given = vi.fn();
+    second.whenNoModelCall = given;
+    const a = readAll(first.stream());
+    const b = readAll(second.stream());
+    await settle();
+    expect(calls()).toHaveLength(1);
+    calls()[0].say('a'); calls()[0].finish();
+    await Promise.all([a, b]);
+    expect(given).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives the count back for a request counted as new that replays a stored answer', async () => {
+    const first = prepareSummary(experience(), request());
+    const second = prepareSummary(experience(), request());
+    const given = vi.fn();
+    second.whenNoModelCall = given;
+    const a = readAll(first.stream());
+    await settle();
+    calls()[0].say('a'); calls()[0].finish();
+    await a;
+    await readAll(second.stream());
+    expect(calls()).toHaveLength(1);
+    expect(given).toHaveBeenCalledTimes(1);
   });
 
   it('also tells it when every listener leaves while the call waits for a place', async () => {

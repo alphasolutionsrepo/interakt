@@ -44,6 +44,10 @@ export interface SummaryKeyInput {
  * model's ids, not the provider's connection settings (base URL, key, model parameters): those are not known where a
  * summary is prepared (no database step there), so editing a provider keeps its stored answers until they expire
  * (1 hour). The admin playground never reuses.
+ *
+ * To make an edit count at once, changing, disabling or deleting an AI provider or one of its models clears the stored
+ * answers (clearStoredSummaries, called by the ai-providers service; running summaries finish). That clears this app
+ * copy only: other app copies keep their stored answers until they expire (at most 1 hour).
  */
 export function summaryKey(input: SummaryKeyInput): string {
   return createHash('sha256').update(JSON.stringify([
@@ -56,6 +60,8 @@ type RunState = 'running' | 'finished' | 'abandoned';
 interface Listener {
   controller: ReadableStreamDefaultController<Uint8Array>;
   onLeave?: () => void;
+  /** The request that started the run: it may be told more than the visitors who join it */
+  starter: boolean;
 }
 
 export interface RunResult {
@@ -107,6 +113,16 @@ export class SummaryRun {
     for (const listener of this.listeners) listener.controller.enqueue(chunk);
   }
 
+  /**
+   * An error event: the request that started the run gets `own` (its detailed or plain error), every joiner and every
+   * later replay gets `shared` (the plain error), whoever started the run
+   */
+  writeError(own: Uint8Array, shared: Uint8Array): void {
+    if (this.state !== 'running') return;
+    this.events.push(shared);
+    for (const listener of this.listeners) listener.controller.enqueue(listener.starter ? own : shared);
+  }
+
   /** The reply is complete: closes every listener, and keeps the answer for reuse unless it failed or is empty */
   finish(result: RunResult = {}): void {
     if (this.state !== 'running') return;
@@ -122,13 +138,13 @@ export class SummaryRun {
   }
 
   /** A stream of this run's events: what was sent so far, then the live ones. Cancelling it leaves only this listener. */
-  listen(onLeave?: () => void): ReadableStream<Uint8Array> {
+  listen(onLeave?: () => void, starter = false): ReadableStream<Uint8Array> {
     let listener: Listener | undefined;
     return new ReadableStream<Uint8Array>({
       start: (controller) => {
         for (const event of this.events) controller.enqueue(event);
         if (this.state === 'running') {
-          listener = { controller, onLeave };
+          listener = { controller, onLeave, starter };
           this.listeners.add(listener);
         } else {
           controller.close();
@@ -188,6 +204,11 @@ export function storedSummary(key: string): SummaryRun | undefined {
     return undefined;
   }
   return run;
+}
+
+/** Drops every stored answer (a provider or model was changed); running summaries are left to finish */
+export function clearStoredSummaries(): void {
+  reuse().stored.clear();
 }
 
 /** An identical summary being written now, if there is one */

@@ -421,6 +421,20 @@ describe('try_experience', () => {
     expect(model.calls).toBe(1);
   });
 
+  it('still shows a stored summary once the daily cap is reached, while a new one is refused', async () => {
+    const experienceId = await makeExperience({ aiSummary: true });
+    await updateSearchExperience(experienceId, { rateLimitConfig: { searchPerMinute: 60, requestsPerDay: 1 } }, USER);
+    const stored = await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    expect(stored.data.summary).toBeDefined();
+    // The cap is reached now: a different summary is refused ...
+    expect((await call('try_experience', { experienceId, query: 'red', summary: true })).data.summaryFailed).toMatch(/AI summary for today/);
+    // ... and the stored one is still given, not the cap message, and is not a new model call
+    const again = await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    expect(again.data.summaryFailed).toBeUndefined();
+    expect(again.data.summary).toEqual(stored.data.summary);
+    expect(model.calls).toBe(1);
+  });
+
   it('tells a try that joins a running summary that fails that it failed too, and calls the model once', async () => {
     const experienceId = await makeExperience({ aiSummary: true });
     let open!: () => void;
@@ -453,6 +467,18 @@ describe('try_experience', () => {
     await running;
     // Only the summary that reached the model is counted
     expect(await summariesToday(experienceId)).toBe(1);
+  });
+
+  it('gives the daily count back when the per-minute limit refuses a summary after the daily count was taken', async () => {
+    const experienceId = await makeExperience({ aiSummary: true });
+    const check = vi.spyOn(rateLimiter, 'check').mockReturnValue({ allowed: false, remaining: 0, retryAfter: 7 } as never);
+    try {
+      await expect(call('try_experience', { experienceId, query: 'jacket', summary: true })).rejects.toThrow(/more than 10 AI summaries in a minute/);
+    } finally {
+      check.mockRestore();
+    }
+    expect(model.calls).toBe(0);
+    expect(await summariesToday(experienceId)).toBe(0);
   });
 
   it('allows 10 summaries a minute for a person, and refuses the next plainly', async () => {
