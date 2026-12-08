@@ -27,10 +27,17 @@ import { buildSummarySources, citedSources, type SummaryResultInput, type Summar
 import { buildSummarySystemPrompt, formatFieldsForContext } from '@/features/chat/prompt-builder';
 import { resolveSummaryLanguage, summaryLanguageLine } from '@/features/chat/summary-language';
 import { selectFieldPassages } from '@/features/chat/summary-context';
+import { runningSummary, startSummaryRun, storedSummary, summaryKey, type SummaryRun } from '@/features/chat/summary-reuse';
+import { acquireSummarySlot, summaryWaitForSlotMs, type SummarySlot } from '@/features/chat/summary-slots';
 import { contentForLog } from '@/features/telemetry/log-content';
 import { inputsOfRequest, runWithVisitorInputs } from '@/features/telemetry/redact-visitor-text';
 
 const logger = createLogger('summary-stream');
+
+const SUMMARY_TEMPERATURE = 0.3;
+/** What a visitor is told when no place for a model call came free in time (the widget shows its "isn't available right now" note on any error) */
+export const SUMMARY_BUSY_MESSAGE = "The AI summary isn't available right now.";
+export const SUMMARY_BUSY_CODE = 'SUMMARY_BUSY';
 
 // ============================================================================
 // SUMMARY STREAM
@@ -49,8 +56,38 @@ const logger = createLogger('summary-stream');
  */
 export function createSummaryStream(
   experience: SearchExperienceWithIndexes,
-  validated: SummarizeAPIRequest
+  validated: SummarizeAPIRequest,
+  options: PrepareOptions = {}
 ): ReadableStream<Uint8Array> {
+  return prepareSummary(experience, validated, options).stream();
+}
+
+export interface PrepareOptions {
+  /** Always a new model call: no stored answer is used, no running summary joined, nothing stored (the admin playground) */
+  fresh?: boolean;
+}
+
+/** A summary decided once: reused, joined or needing a new model call */
+export interface PreparedSummary {
+  /**
+   * True when stream() makes a new model call, which is what the experience's daily cap counts. False when it
+   * replays a finished answer or joins one being written. Decided here, once, so a caller that charges the cap
+   * for exactly these cannot be wrong when an answer expires or finishes before the stream starts.
+   */
+  needsNewCall: boolean;
+  /** The events. Starts the model call when needsNewCall; call it inside the caller's analytics source and telemetry scope */
+  stream(): ReadableStream<Uint8Array>;
+}
+
+/**
+ * Works out the summary of these results and decides what serves it: a stored answer (kept 1 hour), a
+ * running identical summary to join, or a new model call (see summary-reuse). Call stream() to get the events.
+ */
+export function prepareSummary(
+  experience: SearchExperienceWithIndexes,
+  validated: SummarizeAPIRequest,
+  { fresh = false }: PrepareOptions = {}
+): PreparedSummary {
   const summaryConfig = experience.aiConfig.summary;
 
   // Build the system prompt using prompt builder (Core + Domain + Custom)
@@ -78,52 +115,97 @@ export function createSummaryStream(
     { role: 'user', content: userPrompt },
   ];
 
-  // Create streaming response
-  const encoder = new TextEncoder();
-  // Set when the client goes away (a new search, Stop, a closed page). A cancel is
-  // not a failure: the model request is aborted at once and nothing more is
-  // written to the stream.
-  let cancelled = false;
-  const modelRequest = new AbortController();
-  return new ReadableStream({
+  const maxTokens = summaryConfig.maxTokens ?? 500;
+  const key = fresh ? null : summaryKey({
+    experienceId: experience.id,
+    providerId: experience.aiConfig.providerId,
+    modelId: experience.aiConfig.modelId,
+    maxTokens,
+    temperature: SUMMARY_TEMPERATURE,
+    citations: validated.citations === 'inline' ? 'inline' : 'plain',
+    messages,
+    // The links and ids the client gets are part of the answer, though the model never reads them
+    sources: sources.map(toDocumentReference),
+  });
+  const shared = key ? storedSummary(key) ?? runningSummary(key) : undefined;
+
+  const visitorInputs = () => ({ ...inputsOfRequest(validated), experienceId: experience.id });
+  const spanAttributes = () => ({
+    [ATTR.EXPERIENCE_ID]: experience.id,
+    [ATTR.EXPERIENCE_TYPE]: 'search',
+    [ATTR.EXPERIENCE_SLUG]: experience.slug,
+    [ATTR.SEARCH_RETURNED]: resultsForPrompt.length,
+    ...(shouldLogContent(experience.id) && { [ATTR.SEARCH_QUERY]: validated.query }),
+  });
+
+  return {
+    needsNewCall: !shared,
+    stream: () => {
+      // The answer or running summary found above: listened to even if it has since failed (this request then gets
+      // the same error as its other listeners, and was not counted by the cap). Only when it was abandoned, or when
+      // nothing was found (an identical one may have started meanwhile, from a request that prepared at the same
+      // time), look again: a new call only when there is nothing to listen to. A shared run that was abandoned in
+      // that instant can start one uncounted call; a request that decided "new call" was counted, so at the same
+      // instant the cap can be one too many.
+      const run = shared?.canBeListenedTo ? shared : key ? (runningSummary(key) ?? storedSummary(key)) : undefined;
+      return run ? listenToShared(run) : startNewCall();
+    },
+  };
+
+  /** A reused or joined summary: the same events, a light trace of its own (shown, outcome, reused) and no model call */
+  function listenToShared(run: SummaryRun): ReadableStream<Uint8Array> {
+    let leave!: () => void;
+    const left = new Promise<boolean>((resolve) => { leave = () => resolve(true); });
+    const stream = run.listen(leave);
+    void runWithVisitorInputs(visitorInputs(), () => withSpan(
+      { name: 'search_experience.summary', experienceId: experience.id, attributes: { ...spanAttributes(), [ATTR.SUMMARY_REUSED]: true } },
+      async (span) => {
+        const cancelledFirst = await Promise.race([left, run.settled.then(() => false)]);
+        if (cancelledFirst) span.setAttribute(ATTR.SUMMARY_CANCELLED, true);
+        else if (run.outcome) span.setAttribute(ATTR.SUMMARY_OUTCOME, run.outcome);
+      },
+    )).catch((error) => logger.warn('The trace of a reused summary failed', { experienceId: experience.id, message: (error as Error)?.message }));
+    return stream;
+  }
+
+  /** A new model call, run for this caller and any identical request that joins it */
+  function startNewCall(): ReadableStream<Uint8Array> {
+    const run = startSummaryRun(key);
+    const stream = run.listen();
     // One trace per summary (search_experience.summary), with the model call nested
     // in it, so summaries show on the Traces page next to searches and chat turns.
     // The query and filters the visitor sent are known to the model call and the span below
-    start: (controller) => runWithVisitorInputs({ ...inputsOfRequest(validated), experienceId: experience.id }, () => withSpan(
-      {
-        name: 'search_experience.summary',
-        experienceId: experience.id,
-        attributes: {
-          [ATTR.EXPERIENCE_ID]: experience.id,
-          [ATTR.EXPERIENCE_TYPE]: 'search',
-          [ATTR.EXPERIENCE_SLUG]: experience.slug,
-          [ATTR.SEARCH_RETURNED]: resultsForPrompt.length,
-          ...(shouldLogContent(experience.id) && { [ATTR.SEARCH_QUERY]: validated.query }),
-        },
-      },
-      (span) => streamSummary(controller, span),
-    )),
-    cancel: () => {
-      cancelled = true;
-      modelRequest.abort();
-    },
-  });
+    void runWithVisitorInputs(visitorInputs(), () => withSpan(
+      { name: 'search_experience.summary', experienceId: experience.id, attributes: spanAttributes() },
+      (span) => streamSummary(run, span),
+    )).catch((error) => {
+      // streamSummary answers its own failures; this only keeps a failure of the trace itself from leaving listeners waiting
+      logger.error('A summary run failed', error as Error, { experienceId: experience.id });
+      run.finish({ failed: true });
+    });
+    return stream;
+  }
 
   async function streamSummary(
-    controller: ReadableStreamDefaultController<Uint8Array>,
+    run: SummaryRun,
     span: { setAttribute(key: string, value: boolean | string): unknown },
   ) {
+    const encoder = new TextEncoder();
+    // Set when every listener has gone away (a new search, Stop, a closed page). A cancel is
+    // not a failure: the model request is aborted at once and nothing more is written.
+    const isCancelled = () => run.abort.signal.aborted;
     // Tells an answer from NO_ANSWER as the text arrives; its outcome is what gets recorded
     const gate = new AnswerGate();
     let answer = '';
     let usage: { promptTokens: number; completionTokens: number; totalTokens: number } | undefined;
+    let failed = false;
     const send = (event: ChatStreamEvent | '[DONE]') => {
-      if (cancelled) return;
-      controller.enqueue(encoder.encode(`data: ${event === '[DONE]' ? event : JSON.stringify(event)}\n\n`));
+      if (isCancelled()) return;
+      run.write(encoder.encode(`data: ${event === '[DONE]' ? event : JSON.stringify(event)}\n\n`));
     };
     const finish = async () => {
       await flushTelemetry();
-      if (!cancelled) controller.close();
+      if (!isCancelled()) run.finish({ outcome: gate.outcome, failed });
     };
     // Plain text unless the caller asked for the [n] markers; `answer` (what the citations
     // are read from) always keeps the model's own text
@@ -164,8 +246,19 @@ export function createSummaryStream(
       await finish();
     };
 
+    // A place for the model call, held until it ends (finish, error or abort)
+    let slot: SummarySlot | null = null;
     try {
-      const maxTokens = summaryConfig.maxTokens ?? 500;
+      slot = await acquireSummarySlot(run.abort.signal);
+      if (!slot) {
+        if (isCancelled()) return await endCancelled();
+        // No place came free in time: the visitor sees the same note as for any summary that isn't available
+        logger.warn('A summary gave up waiting for a free place', { experienceId: experience.id, waitedMs: summaryWaitForSlotMs() });
+        failed = true;
+        send({ type: 'error', error: SUMMARY_BUSY_MESSAGE, code: SUMMARY_BUSY_CODE });
+        return await finish();
+      }
+
       logger.info('Starting summary generation', {
         experienceId: experience.id,
         providerId: experience.aiConfig.providerId,
@@ -178,16 +271,16 @@ export function createSummaryStream(
         providerId: experience.aiConfig.providerId ?? undefined,
         modelId: experience.aiConfig.modelId ?? undefined,
         maxTokens,
-        temperature: 0.3, // Lower temperature for summaries
+        temperature: SUMMARY_TEMPERATURE, // Lower temperature for summaries
         feature: 'search_experience_summary',
         // Links the model call to the experience and applies its trace level
         experienceId: experience.id,
-        signal: modelRequest.signal,
+        signal: run.abort.signal,
         // Recorded with the model call's usage, read as the model's stream ends. A reply that
         // ended normally is decided first; after a cancel nothing is decided that was not.
         // An empty reply has no outcome and records none.
         usageMetadata: () => {
-          if (!cancelled) endReply();
+          if (!isCancelled()) endReply();
           return gate.outcome ? { summaryOutcome: gate.outcome } : {};
         },
       });
@@ -197,7 +290,7 @@ export function createSummaryStream(
 
       for await (const chunk of generator) {
         // A cancel aborts the model request; this catches one already in hand
-        if (cancelled) break;
+        if (isCancelled()) break;
 
         // After NO_ANSWER the rest of the reply is read and dropped, not aborted: an abort
         // would be recorded as a cancelled summary
@@ -210,8 +303,10 @@ export function createSummaryStream(
           };
         }
       }
+      // The model call is over: its place goes to the next summary
+      slot.release();
 
-      if (cancelled) return await endCancelled();
+      if (isCancelled()) return await endCancelled();
 
       endReply();
       // None for an empty reply: nothing is shown, so nothing is counted
@@ -232,13 +327,16 @@ export function createSummaryStream(
       });
     } catch (error) {
       // The model call ended because the client went away
-      if (cancelled) return await endCancelled();
+      if (isCancelled()) return await endCancelled();
       recordDecidedOutcome();
 
       // The same body an error response has: a plain message for visitors on a server
       // failure, the explanation for admins, and a request id. describeError logs it.
+      failed = true;
       send({ type: 'error', ...describeError(error, 500, { operation: 'summaryStream', experienceId: experience.id }).body });
       await finish();
+    } finally {
+      slot?.release();
     }
   }
 }

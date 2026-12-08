@@ -5,7 +5,9 @@
  * whole experience and every caller (visitors with its token, the admin playground, AI apps trying
  * it), counted per calendar day in UTC. The search itself is never capped.
  *
- * Every path that makes a summary calls refuseOverDailyCap before it starts the model call. The count is
+ * Every path that makes a summary calls refuseOverDailyCap before it starts the model call. A summary
+ * that is reused from a stored answer or joins one being written makes no model call and is not counted
+ * (the PreparedSummary says which: needsNewCall). The count is
  * kept in memory and synced in the background (dailyCounter), so this adds no database step.
  */
 
@@ -34,8 +36,12 @@ export interface DailyCapRefusal {
   message: string;
 }
 
-/** Counts one summary for today; once the cap is reached it counts nothing and returns why */
-export async function refuseOverDailyCap(experience: CappedExperience): Promise<DailyCapRefusal | null> {
+/**
+ * Counts one summary for today when the summary needs a new model call (a reused or joined one counts nothing);
+ * once the cap is reached it counts nothing and returns why
+ */
+export async function refuseOverDailyCap(experience: CappedExperience, summary: { needsNewCall: boolean }): Promise<DailyCapRefusal | null> {
+  if (!summary.needsNewCall) return null;
   const perDay = summariesPerDay(experience);
   const taken = await dailyCounter().take(summaryScope(experience.id), perDay);
   if (taken.allowed) return null;

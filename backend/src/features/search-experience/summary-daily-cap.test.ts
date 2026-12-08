@@ -25,7 +25,7 @@ function sourceFiles(dir: string): string[] {
 describe('the daily cap on AI summaries', () => {
   it('is checked by every file that starts a summary stream', () => {
     const callers = sourceFiles(SRC)
-      .filter((file) => /\bcreateSummaryStream\(/.test(readFileSync(file, 'utf8')))
+      .filter((file) => /\b(?:createSummaryStream|prepareSummary)\(/.test(readFileSync(file, 'utf8')))
       .map((file) => relative(SRC, file))
       .filter((file) => file !== join('features', 'chat', 'summary-stream.ts'));
     expect(callers.sort()).toEqual([

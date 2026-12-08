@@ -11,7 +11,7 @@ import 'server-only';
 
 import { NextRequest, NextResponse } from 'next/server';
 
-import { createSummaryStream } from './summary-stream';
+import { prepareSummary } from './summary-stream';
 
 import { withAnalyticsSource } from '@/features/analytics/analytics-source-context';
 import { analyticsSourceOfTokenCaller } from '@/features/auth/token-or-session';
@@ -59,14 +59,15 @@ export async function handleSummarize(request: NextRequest): Promise<Response> {
     const body = await readJsonBody(request);
     const validated = summarizeAPIRequestSchema.parse(body);
 
-    // The daily cap on the experience's summaries (the search itself is never capped)
-    const overCap = await refuseOverDailyCap(experience);
+    // The daily cap on the experience's summaries (the search itself is never capped); a stored or running summary is not counted
+    const summary = prepareSummary(experience, validated as SummarizeAPIRequest);
+    const overCap = await refuseOverDailyCap(experience, summary);
     if (overCap) return withCors(apiResponse.tooManyRequests(overCap.retryAfter, overCap.message), experience, origin);
 
     // The summary's model call records where it came from (the stream starts inside this;
     // the admin's own Widget playground is test traffic)
     const source = await analyticsSourceOfTokenCaller(request);
-    const stream = withAnalyticsSource(source, () => createSummaryStream(experience, validated as SummarizeAPIRequest));
+    const stream = withAnalyticsSource(source, () => summary.stream());
 
     const corsHeaders = createCorsHeaders(experience, origin);
     return new Response(stream, {

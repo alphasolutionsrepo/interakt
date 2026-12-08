@@ -52,6 +52,7 @@ export const ATTR = {
   SEARCH_TOTAL_RESULTS: 'alpha.search.total_results',
   SEARCH_RETURNED: 'alpha.search.results_returned',
   SUMMARY_CANCELLED: 'alpha.summary.cancelled', // the client went away before the summary finished
+  SUMMARY_REUSED: 'alpha.summary.reused', // shown from a stored or running identical summary: no model call
   SUMMARY_OUTCOME: 'alpha.summary.outcome', // 'answered' | 'no_answer' (the results did not answer the search)
   SEARCH_HAS_FILTERS: 'alpha.search.has_filters',
   SEARCH_TRIGGER: 'alpha.search.trigger_type', // 'user' | 'ai_tool' | 'ai_step'

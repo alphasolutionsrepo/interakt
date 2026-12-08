@@ -7,6 +7,7 @@ export default defineConfig({
     environment: 'node',
     include: ['src/**/*.test.ts'],
     // Builds the migrated PGlite databases once per run; see pglite-snapshots.ts
+    setupFiles: ['src/shared/test/reset-summary-state.ts'],
     globalSetup: ['src/shared/test/pglite-global-setup.ts'],
     server: {
       // Force Vite to transform next-auth (and its env.js) so our aliases for

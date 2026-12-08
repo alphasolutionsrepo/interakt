@@ -1,0 +1,485 @@
+// src/features/chat/summary-stream.reuse.test.ts
+
+/**
+ * A finished AI summary is reused for 1 hour, identical requests share one model call while it
+ * runs, and only so many model calls run at once. The summary stream and its store are real; the
+ * model is a stub that each test feeds by hand (no model call is made).
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('server-only', () => ({}));
+const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
+vi.mock('@/shared/logger/logger', () => ({ createLogger: () => log }));
+
+interface ModelCall {
+  messages: Array<{ role: string; content: string }>;
+  options: { signal?: AbortSignal; maxTokens?: number; usageMetadata?: () => unknown };
+  say(text: string): void;
+  finish(): void;
+  fail(error: Error): void;
+  ended: boolean;
+}
+const model = vi.hoisted(() => ({ calls: [] as unknown[] }));
+const calls = () => model.calls as ModelCall[];
+
+vi.mock('@/features/ai-service/ai-service.service', () => ({
+  streamChat(messages: ModelCall['messages'], options: ModelCall['options']) {
+    type Item = { chunk: { content: string; done?: boolean; usage?: unknown } } | { error: Error } | { stop: true };
+    const queue: Item[] = [];
+    let wake: (() => void) | undefined;
+    const put = (item: Item) => { queue.push(item); wake?.(); };
+    const call: ModelCall = {
+      messages, options, ended: false,
+      say: (text) => put({ chunk: { content: text } }),
+      finish: () => put({ chunk: { content: '', done: true, usage: { inputTokens: 5, outputTokens: 3, totalTokens: 8 } } }),
+      fail: (error) => put({ error }),
+    };
+    // A real model call ends quietly when its request is aborted
+    options.signal?.addEventListener('abort', () => put({ stop: true }));
+    model.calls.push(call);
+    return (async function* () {
+      try {
+        for (;;) {
+          while (queue.length === 0) await new Promise<void>((resolve) => { wake = resolve; });
+          const item = queue.shift()!;
+          if ('stop' in item) return;
+          if ('error' in item) throw item.error;
+          yield item.chunk;
+          if (item.chunk.done) return;
+        }
+      } finally {
+        call.ended = true;
+        options.usageMetadata?.();
+      }
+    })();
+  },
+}));
+
+const spans = vi.hoisted(() => ({ list: [] as Array<{ name: string; attributes: Record<string, unknown>; set: Record<string, unknown> }> }));
+vi.mock('@/features/telemetry', () => ({
+  ATTR: { SUMMARY_OUTCOME: 'alpha.summary.outcome', SUMMARY_CANCELLED: 'alpha.summary.cancelled', SUMMARY_REUSED: 'alpha.summary.reused' },
+  flushTelemetry: vi.fn(),
+  shouldLogContent: () => false,
+  withSpan: (opts: { name: string; attributes?: Record<string, unknown> }, fn: (s: unknown) => Promise<unknown>) => {
+    const record = { name: opts.name, attributes: opts.attributes ?? {}, set: {} as Record<string, unknown> };
+    spans.list.push(record);
+    return fn({ setAttribute: (k: string, v: unknown) => { record.set[k] = v; } });
+  },
+}));
+vi.mock('@/features/chat/prompt-builder', () => ({ buildSummarySystemPrompt: () => 'system', formatFieldsForContext: () => '' }));
+vi.mock('@/features/telemetry/redact-visitor-text', async (importOriginal) => importOriginal());
+
+import { prepareSummary, createSummaryStream, SUMMARY_BUSY_CODE } from './summary-stream';
+import { summarySlotsInUse } from './summary-slots';
+import { SUMMARY_REUSE_MAX_ENTRIES, SUMMARY_REUSE_MS } from './summary-reuse';
+
+const experience = (over: Record<string, unknown> = {}) => ({
+  id: 'exp-1', slug: 'shop', indexes: [],
+  aiConfig: { providerId: 'prov', modelId: 'model-a', summary: { enabled: true, maxTokens: 500 } },
+  ...over,
+}) as never;
+const request = (over: Record<string, unknown> = {}) => ({
+  query: 'jeans', results: [{ id: 'p1', index: { id: 'i', name: 'i' }, fields: { name: 'Jeans' } }], ...over,
+}) as never;
+
+const decoder = new TextDecoder();
+/** Reads a stream to its end: the events it sent, as text */
+async function readAll(stream: ReadableStream<Uint8Array>): Promise<string> {
+  const reader = stream.getReader();
+  let text = '';
+  for (let r = await reader.read(); !r.done; r = await reader.read()) text += decoder.decode(r.value);
+  return text;
+}
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
+
+/** Runs one whole summary: the model says its piece and finishes */
+async function answered(exp = experience(), req = request(), text = 'Jeans are on sale.') {
+  const stream = prepareSummary(exp, req).stream();
+  const read = readAll(stream);
+  await settle();
+  const call = calls().at(-1)!;
+  call.say(text);
+  call.finish();
+  return read;
+}
+
+beforeEach(() => {
+  model.calls.length = 0;
+  spans.list.length = 0;
+  vi.clearAllMocks();
+});
+afterEach(() => {
+  delete process.env.SUMMARY_MAX_IN_FLIGHT;
+  delete process.env.SUMMARY_WAIT_FOR_SLOT_MS;
+  vi.useRealTimers();
+});
+
+describe('identical requests that arrive while one is running', () => {
+  it('make one model call, and every listener gets the same events', async () => {
+    const first = prepareSummary(experience(), request());
+    const second = prepareSummary(experience(), request());
+    expect(first.needsNewCall).toBe(true);
+    const a = readAll(first.stream());
+    // The first is running now: an identical request that comes after it joins
+    const joiner = prepareSummary(experience(), request());
+    expect(joiner.needsNewCall).toBe(false);
+    const b = readAll(joiner.stream());
+    expect(second.needsNewCall).toBe(true); // decided before the first started: it counted as new
+    await settle();
+    expect(calls()).toHaveLength(1);
+    calls()[0].say('Jeans ');
+    calls()[0].say('are on sale.');
+    calls()[0].finish();
+
+    const [textA, textB] = await Promise.all([a, b]);
+    expect(textA).toContain('"type":"content"');
+    expect(textA.trimEnd().endsWith('data: [DONE]')).toBe(true);
+    expect(textB).toBe(textA);
+    expect(calls()).toHaveLength(1);
+  });
+
+  it('give a late joiner everything sent so far, then the live events', async () => {
+    const a = readAll(prepareSummary(experience(), request()).stream());
+    await settle();
+    calls()[0].say('Jeans ');
+    await settle();
+
+    const late = readAll(prepareSummary(experience(), request()).stream());
+    await settle();
+    calls()[0].say('are on sale.');
+    calls()[0].finish();
+
+    const [textA, textLate] = await Promise.all([a, late]);
+    expect(textLate).toBe(textA);
+    expect(textLate.indexOf('Jeans ')).toBeLessThan(textLate.indexOf('are on sale.'));
+    expect(calls()).toHaveLength(1);
+  });
+
+  it('go on for the others when one listener cancels', async () => {
+    const stayer = readAll(prepareSummary(experience(), request()).stream());
+    const leaver = prepareSummary(experience(), request()).stream().getReader();
+    await settle();
+    calls()[0].say('Jeans ');
+    await settle();
+    await leaver.read();
+    await leaver.cancel('new search');
+
+    expect(calls()[0].options.signal?.aborted).toBe(false);
+    calls()[0].say('are on sale.');
+    calls()[0].finish();
+    const text = await stayer;
+    expect(text).toContain('are on sale.');
+    expect(text).toContain('"type":"done"');
+    expect(calls()).toHaveLength(1);
+  });
+
+  it('abort the model request only when every listener has gone, and store nothing', async () => {
+    const one = prepareSummary(experience(), request()).stream().getReader();
+    const two = prepareSummary(experience(), request()).stream().getReader();
+    await settle();
+    calls()[0].say('Jeans ');
+    await one.cancel();
+    await settle();
+    expect(calls()[0].options.signal?.aborted).toBe(false);
+    await two.cancel();
+    await settle();
+    expect(calls()[0].options.signal?.aborted).toBe(true);
+    expect(calls()[0].ended).toBe(true);
+
+    // Not stored and not joinable: the next identical request is a new call
+    const next = prepareSummary(experience(), request());
+    expect(next.needsNewCall).toBe(true);
+    void next.stream().getReader();
+    await settle();
+    expect(calls()).toHaveLength(2);
+  });
+});
+
+describe('a finished summary', () => {
+  it('is reused for 1 hour, and not after', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const text = await answered();
+    expect(calls()).toHaveLength(1);
+
+    vi.setSystemTime(Date.now() + SUMMARY_REUSE_MS - 1000);
+    const again = prepareSummary(experience(), request());
+    expect(again.needsNewCall).toBe(false);
+    expect(await readAll(again.stream())).toBe(text);
+    expect(calls()).toHaveLength(1);
+
+    vi.setSystemTime(Date.now() + 2000);
+    const expired = prepareSummary(experience(), request());
+    expect(expired.needsNewCall).toBe(true);
+    void expired.stream().getReader();
+    await settle();
+    expect(calls()).toHaveLength(2);
+  });
+
+  it('is a decided summary: an answer that expires before the stream starts is still served, without a new call', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await answered();
+    const again = prepareSummary(experience(), request());
+    vi.setSystemTime(Date.now() + SUMMARY_REUSE_MS + 1000);
+    expect(again.needsNewCall).toBe(false);
+    await readAll(again.stream());
+    expect(calls()).toHaveLength(1);
+  });
+
+  it.each([
+    ['other results', request({ results: [{ id: 'p2', index: { id: 'i', name: 'i' }, fields: { name: 'Shirts' } }] })],
+    ['another query', request({ query: 'shirts' })],
+    ['another language', request({ language: 'da' })],
+    ['another instruction', request({ instruction: 'Be brief' })],
+    ['inline citations', request({ citations: 'inline' })],
+    // Same text, so the same prompt: the links and ids the visitor is sent differ
+    ['the same result with another link', request({ results: [{ id: 'p1', index: { id: 'i', name: 'i' }, fields: { name: 'Jeans' }, url: 'https://elsewhere.test/jeans' }] })],
+    ['the same result under another id', request({ results: [{ id: 'p9', index: { id: 'i', name: 'i' }, fields: { name: 'Jeans' } }] })],
+  ])('is not reused for %s', async (_name, other) => {
+    await answered();
+    const next = prepareSummary(experience(), other);
+    expect(next.needsNewCall).toBe(true);
+    void next.stream().getReader();
+    await settle();
+    expect(calls()).toHaveLength(2);
+  });
+
+  it('is not reused for another model, token limit or experience', async () => {
+    await answered();
+    for (const other of [
+      experience({ aiConfig: { providerId: 'prov', modelId: 'model-b', summary: { enabled: true, maxTokens: 500 } } }),
+      experience({ aiConfig: { providerId: 'prov-2', modelId: 'model-a', summary: { enabled: true, maxTokens: 500 } } }),
+      experience({ aiConfig: { providerId: 'prov', modelId: 'model-a', summary: { enabled: true, maxTokens: 200 } } }),
+      experience({ id: 'exp-2' }),
+    ]) {
+      expect(prepareSummary(other, request()).needsNewCall).toBe(true);
+    }
+  });
+
+  it('replays a NO_ANSWER too', async () => {
+    const stream = prepareSummary(experience(), request()).stream();
+    const read = readAll(stream);
+    await settle();
+    calls()[0].say('NO_');
+    calls()[0].say('ANSWER');
+    calls()[0].finish();
+    const text = await read;
+    expect(text).toContain('"outcome":"no_answer"');
+
+    const again = prepareSummary(experience(), request());
+    expect(again.needsNewCall).toBe(false);
+    expect(await readAll(again.stream())).toBe(text);
+    expect(calls()).toHaveLength(1);
+  });
+
+  it('keeps at most 500 answers, dropping the oldest', async () => {
+    for (let i = 0; i <= SUMMARY_REUSE_MAX_ENTRIES; i++) await answered(experience(), request({ query: `q${i}` }), 'ok');
+    expect(prepareSummary(experience(), request({ query: 'q0' })).needsNewCall).toBe(true);
+    expect(prepareSummary(experience(), request({ query: 'q1' })).needsNewCall).toBe(false);
+    expect(prepareSummary(experience(), request({ query: `q${SUMMARY_REUSE_MAX_ENTRIES}` })).needsNewCall).toBe(false);
+  });
+
+  it('is not stored when the model fails, and the next request asks the model again', async () => {
+    const read = readAll(prepareSummary(experience(), request()).stream());
+    await settle();
+    calls()[0].say('Jeans ');
+    calls()[0].fail(new Error('model unavailable'));
+    expect(await read).toContain('"type":"error"');
+
+    const next = prepareSummary(experience(), request());
+    expect(next.needsNewCall).toBe(true);
+    void next.stream().getReader();
+    await settle();
+    expect(calls()).toHaveLength(2);
+  });
+
+  it('a request that decided to join a summary that then fails gets the same error, and no uncounted model call', async () => {
+    const first = readAll(prepareSummary(experience(), request()).stream());
+    await settle();
+    const joiner = prepareSummary(experience(), request());
+    expect(joiner.needsNewCall).toBe(false); // not counted by the daily cap
+    calls()[0].fail(new Error('model unavailable'));
+    expect(await first).toContain('"type":"error"');
+
+    expect(await readAll(joiner.stream())).toContain('"type":"error"');
+    await settle();
+    expect(calls()).toHaveLength(1);
+  });
+
+  it('is not stored when the reply is empty', async () => {
+    const read = readAll(prepareSummary(experience(), request()).stream());
+    await settle();
+    calls()[0].finish();
+    await read;
+    expect(prepareSummary(experience(), request()).needsNewCall).toBe(true);
+  });
+});
+
+describe('a reused or joined summary is traced as shown, with no model call', () => {
+  it('marks a stored answer reused, with its outcome', async () => {
+    await answered();
+    spans.list.length = 0;
+    await readAll(prepareSummary(experience(), request()).stream());
+    await settle();
+
+    expect(spans.list).toHaveLength(1);
+    expect(spans.list[0].name).toBe('search_experience.summary');
+    expect(spans.list[0].attributes['alpha.summary.reused']).toBe(true);
+    expect(spans.list[0].set['alpha.summary.outcome']).toBe('answered');
+    expect(calls()).toHaveLength(1);
+  });
+
+  it('marks a joiner reused once the run ends, and leaves the first run\'s trace as it is', async () => {
+    const a = readAll(prepareSummary(experience(), request()).stream());
+    const b = readAll(prepareSummary(experience(), request()).stream());
+    await settle();
+    calls()[0].say('Jeans');
+    calls()[0].finish();
+    await Promise.all([a, b]);
+    await settle();
+
+    const original = spans.list.find((s) => !s.attributes['alpha.summary.reused'])!;
+    const joined = spans.list.find((s) => s.attributes['alpha.summary.reused'])!;
+    expect(original.set['alpha.summary.outcome']).toBe('answered');
+    expect(original.attributes['alpha.summary.reused']).toBeUndefined();
+    expect(joined.set['alpha.summary.outcome']).toBe('answered');
+    expect(spans.list).toHaveLength(2);
+  });
+});
+
+describe('the admin playground (fresh)', () => {
+  it('never reuses, joins or stores', async () => {
+    // Another caller's stored answer is not used
+    await answered();
+    const fresh = prepareSummary(experience(), request(), { fresh: true });
+    expect(fresh.needsNewCall).toBe(true);
+    const a = readAll(fresh.stream());
+    // ...nor joined while it runs, by a fresh or an ordinary request
+    const b = prepareSummary(experience(), request(), { fresh: true });
+    const c = prepareSummary(experience(), request());
+    expect(b.needsNewCall).toBe(true);
+    expect(c.needsNewCall).toBe(false); // the stored one from the first call, not the fresh run
+    void b.stream().getReader();
+    await settle();
+    expect(calls()).toHaveLength(3);
+    calls()[1].say('x');
+    calls()[1].finish();
+    calls()[2].say('y');
+    calls()[2].finish();
+    await a;
+
+    // ...and a fresh summary is not stored for others
+    const other = request({ query: 'only fresh' });
+    const run = readAll(prepareSummary(experience(), other, { fresh: true }).stream());
+    await settle();
+    calls().at(-1)!.say('z');
+    calls().at(-1)!.finish();
+    await run;
+    expect(prepareSummary(experience(), other).needsNewCall).toBe(true);
+  });
+});
+
+describe('at most 100 summaries run at once', () => {
+  const FULL = 100;
+  const start = (query: string) => {
+    const stream = prepareSummary(experience(), request({ query })).stream();
+    return { text: readAll(stream), query };
+  };
+
+  it('makes the 101st call wait, and starts it when one finishes', async () => {
+    const runs = Array.from({ length: FULL + 1 }, (_, i) => start(`q${i}`));
+    await settle();
+    expect(calls()).toHaveLength(FULL);
+    expect(summarySlotsInUse()).toEqual({ active: FULL, waiting: 1 });
+
+    calls()[0].say('ok');
+    calls()[0].finish();
+    await runs[0].text;
+    await settle();
+    expect(calls()).toHaveLength(FULL + 1);
+    expect(summarySlotsInUse()).toEqual({ active: FULL, waiting: 0 });
+
+    for (const call of calls().slice(1)) { call.say('ok'); call.finish(); }
+    await Promise.all(runs.map((r) => r.text));
+    expect(summarySlotsInUse()).toEqual({ active: 0, waiting: 0 });
+  });
+
+  it('is joined and reused without a place', async () => {
+    const runs = Array.from({ length: FULL }, (_, i) => start(`q${i}`));
+    await settle();
+    const joiner = prepareSummary(experience(), request({ query: 'q3' }));
+    expect(joiner.needsNewCall).toBe(false);
+    const joined = readAll(joiner.stream());
+    expect(summarySlotsInUse()).toEqual({ active: FULL, waiting: 0 });
+    for (const call of calls()) { call.say('ok'); call.finish(); }
+    await Promise.all([...runs.map((r) => r.text), joined]);
+  });
+
+  it('gives up after 10 seconds with a SUMMARY_BUSY error, leaving the places as they were', async () => {
+    vi.useFakeTimers();
+    const runs = Array.from({ length: FULL }, (_, i) => start(`q${i}`));
+    await vi.advanceTimersByTimeAsync(0);
+    const waiting = start('late');
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(summarySlotsInUse()).toEqual({ active: FULL, waiting: 1 });
+    await vi.advanceTimersByTimeAsync(1_100);
+
+    const text = await waiting.text;
+    const event = JSON.parse(text.split('\n\n').find((p) => p.includes('"type":"error"'))!.slice(6));
+    expect(event).toEqual({ type: 'error', error: "The AI summary isn't available right now.", code: SUMMARY_BUSY_CODE });
+    expect(text.includes('"type":"content"')).toBe(false);
+    expect(calls()).toHaveLength(FULL);
+    expect(summarySlotsInUse()).toEqual({ active: FULL, waiting: 0 });
+    // Nothing is stored for it
+    expect(prepareSummary(experience(), request({ query: 'late' })).needsNewCall).toBe(true);
+    for (const call of calls()) { call.say('ok'); call.finish(); }
+    await Promise.all(runs.map((r) => r.text));
+    expect(summarySlotsInUse()).toEqual({ active: 0, waiting: 0 });
+  });
+
+  it('gives the place back when the model fails', async () => {
+    const run = start('q');
+    await settle();
+    expect(summarySlotsInUse().active).toBe(1);
+    calls()[0].fail(new Error('boom'));
+    await run.text;
+    expect(summarySlotsInUse().active).toBe(0);
+  });
+
+  it('gives the place back when the listener cancels', async () => {
+    const reader = prepareSummary(experience(), request()).stream().getReader();
+    await settle();
+    expect(summarySlotsInUse().active).toBe(1);
+    await reader.cancel();
+    await settle();
+    expect(summarySlotsInUse().active).toBe(0);
+  });
+
+  it('lets the admin playground take a place too', async () => {
+    process.env.SUMMARY_MAX_IN_FLIGHT = '1';
+    const first = readAll(prepareSummary(experience(), request(), { fresh: true }).stream());
+    const second = readAll(prepareSummary(experience(), request({ query: 'two' }), { fresh: true }).stream());
+    await settle();
+    expect(calls()).toHaveLength(1);
+    expect(summarySlotsInUse()).toEqual({ active: 1, waiting: 1 });
+    calls()[0].say('a'); calls()[0].finish();
+    await first;
+    await settle();
+    calls()[1].say('b'); calls()[1].finish();
+    await second;
+  });
+
+  it('stops waiting when its listener leaves', async () => {
+    process.env.SUMMARY_MAX_IN_FLIGHT = '1';
+    const first = readAll(createSummaryStream(experience(), request()));
+    const waiting = createSummaryStream(experience(), request({ query: 'two' })).getReader();
+    await settle();
+    await waiting.cancel();
+    await settle();
+    expect(summarySlotsInUse()).toEqual({ active: 1, waiting: 0 });
+    calls()[0].say('a'); calls()[0].finish();
+    await first;
+    expect(calls()).toHaveLength(1);
+  });
+});

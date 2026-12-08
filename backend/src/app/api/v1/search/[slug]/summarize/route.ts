@@ -17,7 +17,7 @@ import { NextRequest } from 'next/server';
 import { withAnalyticsSource } from '@/features/analytics/analytics-source-context';
 import { searchSummaryAccess } from '@/features/auth/public-access';
 import { authenticateTokenOrSession } from '@/features/auth/token-or-session';
-import { createSummaryStream } from '@/features/chat/summary-stream';
+import { prepareSummary } from '@/features/chat/summary-stream';
 import { publicApiRoute } from '@/features/feature-switches/gate';
 import * as repository from '@/features/search-experience/search-experience.repository';
 import { summarizeAPIRequestSchema } from '@/features/search-experience/search-experience.schemas';
@@ -71,13 +71,15 @@ async function post(
     const validated = summarizeAPIRequestSchema.parse(body);
     const trace = (body as { trace?: unknown })?.trace === true;
 
-    // The daily cap counts every summary, the admin playground's too; the admin is told where to raise it
-    const overCap = await refuseOverDailyCap(experience);
+    // A visitor's summary may be a stored or running one; the admin playground always runs fresh. The daily
+    // cap counts every new model call, the admin playground's too; the admin is told where to raise it
+    const summary = prepareSummary(experience, validated as SummarizeAPIRequest, { fresh: isAdmin });
+    const overCap = await refuseOverDailyCap(experience, summary);
     if (overCap) return apiResponse.tooManyRequests(overCap.retryAfter, overCap.message);
 
     // 5. Same summary stream as the public summarize API
     // The summary's model call records where it came from (the stream starts inside this)
-    const createStream = () => withAnalyticsSource(analyticsSource, () => createSummaryStream(experience, validated as SummarizeAPIRequest));
+    const createStream = () => withAnalyticsSource(analyticsSource, () => summary.stream());
 
     const stream = isAdmin
       ? runWithTelemetryLevel(trace ? 'full' : 'off', createStream)
