@@ -142,14 +142,6 @@ export async function handleCreateVersion(request: NextRequest) {
       isAdmin: access?.isAdmin ?? false,
     });
 
-    logger.info('Template version created via API', {
-      id: template.id,
-      step: template.step,
-      version: template.version,
-      madeDefault: makeDefault ?? false,
-      userId,
-    });
-
     return apiResponse.success(template, 201);
   } catch (error) {
     return apiResponse.error(error, undefined, { operation: 'createVersion' });
@@ -191,13 +183,6 @@ export async function handleRollback(
     }
 
     const result = await service.rollbackSystemDefault(validation.data.targetVersionId, userId);
-
-    logger.info('System default rolled back via API', {
-      step: result.step,
-      newDefaultId: result.id,
-      version: result.version,
-      userId,
-    });
 
     return apiResponse.success(result);
   } catch (error) {

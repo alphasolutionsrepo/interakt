@@ -123,6 +123,7 @@ export async function createVersion(input: {
     version: newVersion.version,
     parentId: parent.id,
     madeDefault: input.makeDefault ?? false,
+    createdBy: input.createdBy,
   });
 
   return newVersion;
@@ -150,6 +151,7 @@ export async function rollbackSystemDefault(targetVersionId: string, promotedBy?
     step: target.step,
     newDefaultId: target.id,
     version: target.version,
+    promotedBy,
   });
 
   return promoted;

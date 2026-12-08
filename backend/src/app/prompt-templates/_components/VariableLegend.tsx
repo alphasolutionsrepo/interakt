@@ -27,16 +27,16 @@ export function VariableLegend({ variables }: { variables: PromptVariable[] }) {
       <CardContent>
         <div className="space-y-3">
           {variables.map((v) => (
-            <div key={v.name} className="flex items-start gap-3">
-              <code className="text-xs font-mono bg-blue-500/10 text-blue-600 px-1.5 py-0.5 rounded shrink-0 mt-0.5">
-                {`{{${v.name}}}`}
-              </code>
-              <div className="min-w-0">
-                <p className="text-sm break-words [overflow-wrap:anywhere]">{v.description}</p>
-                <Badge variant="outline" className={`text-[10px] mt-1 ${SOURCE_COLORS[v.source] ?? ''}`}>
+            <div key={v.name} className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="text-xs font-mono bg-blue-500/10 text-blue-600 px-1.5 py-0.5 rounded break-all">
+                  {`{{${v.name}}}`}
+                </code>
+                <Badge variant="outline" className={`text-[10px] ${SOURCE_COLORS[v.source] ?? ''}`}>
                   {v.source.replace(/_/g, ' ')}
                 </Badge>
               </div>
+              <p className="text-sm text-muted-foreground mt-1 break-words">{v.description}</p>
             </div>
           ))}
         </div>

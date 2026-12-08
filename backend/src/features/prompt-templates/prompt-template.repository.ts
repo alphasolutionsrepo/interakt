@@ -195,7 +195,6 @@ async function promote(tx: Tx, id: string, step: string, promotedBy?: string) {
 
 export async function setSystemDefault(id: string, step: string, promotedBy?: string) {
   const row = await retryOnDuplicate(() => db.transaction((tx) => promote(tx, id, step, promotedBy)));
-  logger.info('System default updated', { id, step, promotedBy });
   return row;
 }
 
@@ -238,7 +237,6 @@ export async function createNextVersion(
     return options.promote ? promote(tx, created.id, created.step, options.promote.by) : created;
   }));
 
-  if (row) logger.info('Prompt template created', { id: row.id, step: row.step, version: row.version });
   return row;
 }
 

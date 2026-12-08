@@ -32,7 +32,11 @@ import { invalidateTemplateCache, resolveTemplate } from './prompt-template.reso
 import * as repo from './prompt-template.repository';
 import { seedSystemDefaults } from './prompt-template.service';
 
+import { type LogLine } from '@/shared/test/log-recorder';
+
 let testDb: AppTestDb;
+const logs = vi.hoisted(() => [] as LogLine[]);
+vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
 let session: { user: { id: string } } | null = null;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; } }));
 vi.mock('@/features/auth/auth.api.handlers', () => ({ auth: async () => session }));
@@ -84,6 +88,7 @@ beforeEach(async () => {
   await testDb.db.delete(aiExperiencePromptOverrides);
   await testDb.db.delete(promptTemplates);
   invalidateTemplateCache();
+  logs.length = 0;
   as(null);
 });
 
@@ -138,6 +143,21 @@ describe('seeding', () => {
       expect(all[1].parentId).toBe(all[0].id);
       // Not a person's choice, so a later shipped change still upgrades it
       expect(all[1].promotedBy).toBeNull();
+    } finally {
+      shipped.content = original;
+    }
+  });
+
+  it('refreshes the resolver cache at once when the seeder upgrades a default', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    expect((await resolveTemplate(PLANNER))?.content).toBe(v1.content); // primes the cache with the old default
+    const shipped = SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === PLANNER)!;
+    const original = shipped.content;
+    shipped.content = `${original}\nUpgraded shipped line.`;
+    try {
+      await seedSystemDefaults();
+      expect((await resolveTemplate(PLANNER))?.content).toBe(shipped.content);
     } finally {
       shipped.content = original;
     }
@@ -455,6 +475,27 @@ describe('who may change prompts', () => {
     expect((await resolveTemplate(PLANNER))?.content).toBe(text);
   });
 
+  it('logs a save once, and a make-live once, with who did it', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    logs.length = 0;
+    const saved = (await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText('Logged save.') })).body!.data;
+    const saveLines = logs.filter((l) => l.level === 'info');
+    expect(saveLines).toHaveLength(1);
+    expect(saveLines[0].context).toMatchObject({ id: saved.id, step: PLANNER, createdBy: admin, madeDefault: false });
+
+    logs.length = 0;
+    expect((await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: saved.id }, { id: v1.id })).status).toBe(200);
+    const liveLines = logs.filter((l) => l.level === 'info' && !/cache invalidated/i.test(l.message));
+    expect(liveLines).toHaveLength(1);
+    expect(liveLines[0].context).toMatchObject({ step: PLANNER, newDefaultId: saved.id, promotedBy: admin });
+
+    logs.length = 0;
+    expect((await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText('Saved live.'), makeDefault: true })).status).toBe(201);
+    expect(logs.filter((l) => l.level === 'info')).toHaveLength(1);
+  });
+
   it('refuses to make a stored version live when it fails the content checks, with the same message as a save', async () => {
     await seedSystemDefaults();
     const [v1] = await rows(PLANNER);
@@ -534,6 +575,21 @@ describe('experience overrides', () => {
 
     expect((await call(overrideStepRoute.DELETE, 'DELETE', `/api/ai-experiences/${exp}/prompt-overrides/${PLANNER}`, undefined, { id: exp, step: PLANNER })).status).toBe(200);
     expect(await testDb.db.select().from(aiExperiencePromptOverrides).where(eq(aiExperiencePromptOverrides.aiExperienceId, exp))).toEqual([]);
+  });
+
+  it('refreshes the resolver cache at once when an override is set and when it is cleared', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    const v2 = (await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText('Override only.') })).body!.data;
+    const exp = await experience();
+    expect((await resolveTemplate(PLANNER, exp))?.content).toBe(v1.content); // primes the cache
+
+    expect((await call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step: PLANNER, templateId: v2.id }, { id: exp })).status).toBe(200);
+    expect((await resolveTemplate(PLANNER, exp))?.content).toBe(v2.content);
+
+    expect((await call(overrideStepRoute.DELETE, 'DELETE', `/api/ai-experiences/${exp}/prompt-overrides/${PLANNER}`, undefined, { id: exp, step: PLANNER })).status).toBe(200);
+    expect((await resolveTemplate(PLANNER, exp))?.content).toBe(v1.content);
   });
 
   it('refuses a caller who can only view chat experiences: set and clear both answer 403', async () => {

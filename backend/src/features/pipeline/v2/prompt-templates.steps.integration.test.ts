@@ -19,10 +19,9 @@ import { aiExperiences } from '@/db/schema/ai-experience.schema';
 import { aiExperiencePromptOverrides, promptTemplates } from '@/db/schema/prompt-templates.schema';
 import { ADMIN_ROLE_ID } from '@/features/access/permissions';
 import { user } from '@/db/schema/users.schema';
-import { shippedDefaultFor } from '@/features/prompt-templates/prompt-template.defaults';
 import { invalidateTemplateCache } from '@/features/prompt-templates/prompt-template.resolver';
 import { seedSystemDefaults, createVersion, setExperienceOverride } from '@/features/prompt-templates/prompt-template.service';
-import { renderStepPrompt } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { renderTemplate } from '@/features/prompt-templates/prompt-template.renderer';
 import type { PromptTemplateStep } from '@/features/prompt-templates/prompt-template.types';
 import { ATTR } from '@/features/telemetry/attribute-keys';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
@@ -34,6 +33,10 @@ const warn = vi.hoisted(() => vi.fn());
 vi.mock('@/shared/logger/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() }),
 }));
+vi.mock('@/features/prompt-templates/prompt-template.renderer', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/features/prompt-templates/prompt-template.renderer')>();
+  return { ...actual, renderTemplate: vi.fn(actual.renderTemplate) };
+});
 const spanAttributes = vi.hoisted(() => vi.fn());
 vi.mock('@/features/telemetry/tracing-utils', () => ({ addSpanAttributes: spanAttributes }));
 
@@ -239,26 +242,33 @@ describe('when the template cannot be read', () => {
     expect(lastAttributes()).toMatchObject({ [ATTR.PROMPT_SOURCE]: 'inline_fallback' });
   });
 
-  it('logs a warning and sends the shipped text when a template fails to render', async () => {
-    await seedSystemDefaults();
-    const shipped = shippedDefaultFor('turn_planner')!.content;
-    const { prompt, source } = await renderStepPrompt('turn_planner', undefined, { toolList: 'x' }, (rendered, content) => {
-      if (content !== shipped) throw new Error('never');
-      return rendered;
-    });
-    expect(source.source).toBe('system_default'); // the seeded text is the shipped text: rendered fine
-    expect(prompt).toContain('x');
+  describe.each(STEPS)('%s: a stored template that fails to render', (step) => {
+    it('sends the shipped text, logs one warning and says inline_fallback on the span', async () => {
+      await seedSystemDefaults();
+      const exp = await experience();
+      const shippedPrompt = await RUNNERS[step](exp); // what the seeded (shipped) text sends
+      const [v1] = await testDb.db.select().from(promptTemplates).where(eq(promptTemplates.step, step as never));
+      const marker = 'BREAKS-THE-RENDER';
+      const v2 = await createVersion({ parentId: v1.id, content: `${v1.content}\n${marker}`, makeDefault: true, isAdmin: true, createdBy: adminId });
 
-    // A version whose text differs: its render throws, the shipped text is used instead
-    const [v1] = await testDb.db.select().from(promptTemplates).where(eq(promptTemplates.step, 'turn_planner'));
-    const v2 = await createVersion({ parentId: v1.id, content: `${shipped}\nchanged`, makeDefault: true, isAdmin: true, createdBy: adminId });
-    expect(v2.isSystemDefault).toBe(true);
-    warn.mockClear();
-    const broken = await renderStepPrompt('turn_planner', undefined, { toolList: 'x' }, (rendered, content) => {
-      if (content !== shipped) throw new Error('never');
-      return rendered;
+      // The renderer module the step-prompt helper uses fails on that stored text only
+      const real = (await vi.importActual<typeof import('@/features/prompt-templates/prompt-template.renderer')>('@/features/prompt-templates/prompt-template.renderer')).renderTemplate;
+      vi.mocked(renderTemplate).mockImplementation((content, variables) => {
+        if (content.includes(marker)) throw new Error('bad template');
+        return real(content, variables);
+      });
+      warn.mockClear();
+      spanAttributes.mockClear();
+      try {
+        const prompt = await RUNNERS[step](exp);
+        expect(prompt).toBe(shippedPrompt);
+        expect(prompt).not.toContain(marker);
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('render'), expect.objectContaining({ step, templateId: v2.id, error: 'bad template' }));
+        expect(lastAttributes()).toMatchObject({ [ATTR.PROMPT_SOURCE]: 'inline_fallback', [ATTR.PROMPT_TEMPLATE_ID]: '', [ATTR.PROMPT_TEMPLATE_VERSION]: 0 });
+      } finally {
+        vi.mocked(renderTemplate).mockImplementation(real);
+      }
     });
-    expect(broken.source.source).toBe('inline_fallback');
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('render'), expect.objectContaining({ step: 'turn_planner', templateId: v2.id }));
   });
 });
