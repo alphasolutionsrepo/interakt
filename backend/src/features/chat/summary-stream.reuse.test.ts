@@ -311,6 +311,30 @@ describe('a finished summary', () => {
     expect(calls()).toHaveLength(1);
   });
 
+  it('a failed run started by an admin or MCP caller tells joiners and replays only the plain error, and the starter its own', async () => {
+    const SECRET = 'Incorrect API key provided: provider-secret-detail-not-for-visitors';
+    // Not a public request: the starter is told the explanation
+    const starter = readAll(prepareSummary(experience(), request()).stream());
+    await settle();
+    const live = prepareSummary(experience(), request());
+    expect(live.needsNewCall).toBe(false);
+    const liveJoiner = readAll(live.stream());
+    calls()[0].fail(Object.assign(new Error(SECRET), { name: 'AdapterError', providerKey: 'openai', statusCode: 401 }));
+
+    const errorOf = (text: string) => {
+      const line = text.split('\n').find((l) => l.includes('"type":"error"'))!;
+      return JSON.parse(line.slice(line.indexOf('{')));
+    };
+    expect(errorOf(await starter)).toMatchObject({ code: 'UPSTREAM_AUTH', error: 'OpenAI rejected the credentials.' });
+    const plain = { type: 'error', error: "The AI summary isn't available right now.", code: SUMMARY_BUSY_CODE };
+    const joined = await liveJoiner;
+    expect(errorOf(joined)).toEqual(plain);
+    expect(joined).not.toMatch(/OpenAI|provider-secret-detail/);
+
+    // A request that joined before the failure but listens after it gets the plain one too
+    expect(errorOf(await readAll(live.stream()))).toEqual(plain);
+  });
+
   it('is not stored when the reply is empty', async () => {
     const read = readAll(prepareSummary(experience(), request()).stream());
     await settle();

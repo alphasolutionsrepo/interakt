@@ -95,3 +95,34 @@ describe('a stored summary and a change to its AI provider', () => {
     expect(modelCalls.count).toBe(2);
   });
 });
+
+describe('a stored summary that uses the system default model and a change of the default', () => {
+  /** An experience with no model of its own: it is answered by the system default */
+  const onDefault = { id: 'exp-default', slug: 'shop', indexes: [], aiConfig: { providerId: null, modelId: null, summary: { enabled: true, maxTokens: 100 } } } as never;
+  async function summarizeOnDefault(): Promise<void> {
+    const reader = prepareSummary(onDefault, request).stream().getReader();
+    while (!(await reader.read()).done) { /* to the end */ }
+  }
+  async function stored(): Promise<{ providerId: string; modelId: number }> {
+    const provider = await providers.createProvider({ providerKey: `d-${Math.random()}`, displayName: 'd', providerType: 'cloud', connectionType: 'openai_compatible', authType: 'none', baseUrl: 'https://gateway.example.edu/v1', isEnabled: true } as never);
+    const model = await providers.createModel({ providerId: provider.id, modelKey: 'chat-d', displayName: 'Chat', modelType: 'chat', isAvailable: true } as never);
+    await summarizeOnDefault();
+    await summarizeOnDefault();
+    expect(modelCalls.count).toBe(1);
+    return { providerId: provider.id, modelId: model.id as number };
+  }
+
+  it('is dropped when the system defaults are updated', async () => {
+    const { providerId, modelId } = await stored();
+    await providers.updateSystemDefaults({ defaultTextProviderId: providerId, defaultTextModelId: modelId } as never);
+    await summarizeOnDefault();
+    expect(modelCalls.count).toBe(2);
+  });
+
+  it('is dropped when the default for one purpose is set', async () => {
+    const { providerId, modelId } = await stored();
+    await providers.setDefaultForPurpose('text', providerId, modelId);
+    await summarizeOnDefault();
+    expect(modelCalls.count).toBe(2);
+  });
+});

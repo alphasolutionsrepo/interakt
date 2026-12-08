@@ -813,6 +813,7 @@ export async function updateSystemDefaults(
     });
 
     await clearSystemDefaultsCache();
+    clearStoredSummaries(); // A summary that uses the default model was written by the old default
 
     logger.info('Updated system defaults', { input });
 
@@ -848,6 +849,7 @@ export async function setDefaultForPurpose(
 
     await repository.setDefault(purpose, providerId, modelId);
     await clearSystemDefaultsCache();
+    clearStoredSummaries(); // A summary that uses the default model was written by the old default
 
     logger.info('Set default for purpose', { purpose, providerId, modelId });
 

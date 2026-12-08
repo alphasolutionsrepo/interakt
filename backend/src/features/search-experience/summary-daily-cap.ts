@@ -55,7 +55,7 @@ export async function refuseOverDailyCap(experience: CappedExperience, summary: 
     summary.whenNoModelCall = () => {
       if (given) return;
       given = true;
-      dailyCounter().give(scope).catch((error: unknown) => logger.warn('A daily summary count could not be given back', { message: (error as Error)?.message }));
+      dailyCounter().give(scope, taken.day).catch((error: unknown) => logger.warn('A daily summary count could not be given back', { message: (error as Error)?.message }));
     };
     return null;
   }

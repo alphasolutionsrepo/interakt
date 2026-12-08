@@ -421,6 +421,20 @@ describe('try_experience', () => {
     expect(model.calls).toBe(1);
   });
 
+  it('still shows a stored summary once the daily cap is reached, while a new one is refused', async () => {
+    const experienceId = await makeExperience({ aiSummary: true });
+    await updateSearchExperience(experienceId, { rateLimitConfig: { searchPerMinute: 60, requestsPerDay: 1 } }, USER);
+    const stored = await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    expect(stored.data.summary).toBeDefined();
+    // The cap is reached now: a different summary is refused ...
+    expect((await call('try_experience', { experienceId, query: 'red', summary: true })).data.summaryFailed).toMatch(/AI summary for today/);
+    // ... and the stored one is still given, not the cap message, and is not a new model call
+    const again = await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    expect(again.data.summaryFailed).toBeUndefined();
+    expect(again.data.summary).toEqual(stored.data.summary);
+    expect(model.calls).toBe(1);
+  });
+
   it('tells a try that joins a running summary that fails that it failed too, and calls the model once', async () => {
     const experienceId = await makeExperience({ aiSummary: true });
     let open!: () => void;

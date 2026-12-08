@@ -186,7 +186,7 @@ export function prepareSummary(
   /** A new model call, run for this caller and any identical request that joins it */
   function startNewCall(): ReadableStream<Uint8Array> {
     const run = startSummaryRun(key);
-    const stream = run.listen();
+    const stream = run.listen(undefined, true);
     // One trace per summary (search_experience.summary), with the model call nested
     // in it, so summaries show on the Traces page next to searches and chat turns.
     // The query and filters the visitor sent are known to the model call and the span below
@@ -362,7 +362,12 @@ export function prepareSummary(
       // The same body an error response has: a plain message for visitors on a server
       // failure, the explanation for admins, and a request id. describeError logs it.
       failed = true;
-      send({ type: 'error', ...describeError(error, 500, { operation: 'summaryStream', experienceId: experience.id }).body });
+      // Joiners and replays get the plain error, whoever started the run (an admin or MCP caller may be told more)
+      if (!isCancelled()) {
+        const own: ChatStreamEvent = { type: 'error', ...describeError(error, 500, { operation: 'summaryStream', experienceId: experience.id }).body };
+        const shared: ChatStreamEvent = { type: 'error', error: SUMMARY_BUSY_MESSAGE, code: SUMMARY_BUSY_CODE };
+        run.writeError(encoder.encode(`data: ${JSON.stringify(own)}\n\n`), encoder.encode(`data: ${JSON.stringify(shared)}\n\n`));
+      }
       await finish();
       return error instanceof Error && error.message ? error.message : 'The AI summary failed';
     } finally {
