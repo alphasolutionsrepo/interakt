@@ -242,6 +242,30 @@ export async function createNextVersion(
 }
 
 /**
+ * The step's version with exactly this text, saving it as a new version (not live) when the
+ * step has none. For newer shipped text on a step whose default a person chose: it is kept
+ * ready to make live, once, however often the app starts. The step's default row is locked
+ * first, so app copies starting together save it once.
+ */
+export async function saveVersionWithContent(data: Omit<NewPromptTemplate, 'version' | 'isSystemDefault'>) {
+  return retryOnDuplicate(() => db.transaction(async (tx) => {
+    await tx
+      .select({ id: promptTemplates.id })
+      .from(promptTemplates)
+      .where(and(eq(promptTemplates.step, data.step), eq(promptTemplates.isSystemDefault, true)))
+      .for('update');
+    const [existing] = await tx
+      .select()
+      .from(promptTemplates)
+      .where(and(eq(promptTemplates.step, data.step), eq(promptTemplates.content, data.content)))
+      .orderBy(desc(promptTemplates.version))
+      .limit(1);
+    if (existing) return { row: existing, created: false };
+    return { row: await insertNumbered(tx, data, false), created: true };
+  }));
+}
+
+/**
  * Overwrite a seeded system-default template's content in place.
  *
  * Used only by seedSystemDefaults to bring an untouched v1 seed row back in line

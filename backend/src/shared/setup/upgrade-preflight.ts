@@ -24,6 +24,7 @@
  * and never blocks startup.
  */
 
+import { shippedDefaultFor } from '@/features/prompt-templates/prompt-template.defaults';
 import { OPERATOR_CHOSEN_SQL } from '@/features/prompt-templates/prompt-template.operator-chosen';
 import { createLogger } from '@/shared/logger/logger';
 
@@ -35,7 +36,7 @@ export interface PreflightFinding {
     | 'inert_pipeline_config'
     | 'inert_agentic_loop_override'
     | 'unmigrated_agentic_config'
-    | 'stale_planner_template';
+    | 'newer_shipped_prompt';
   /** Human-readable explanation including what to do about it. */
   message: string;
   /** Affected experience slugs, capped for log readability. */
@@ -117,33 +118,36 @@ export async function collectUpgradeFindings(): Promise<PreflightFinding[]> {
     });
   }
 
-  // 4. A system default the operator promoted themselves, which a newer shipped
-  // default has since superseded.
-  //
-  // seedSystemDefaults() upgrades shipped defaults automatically by creating a new
-  // version and promoting it — but only when nobody chose the current one. Seeded
-  // rows carry neither createdBy nor promotedBy; a version a person wrote or made the
-  // default through the UI does. Overwriting that would discard a deliberate decision,
-  // so it is reported instead.
-  const operatorOwnedRows = await db.execute(sql`
-    SELECT step FROM prompt_templates
+  // 4. A prompt step whose default a person chose (wrote it, or made it live), while newer
+  // shipped text exists. Seeding leaves the chosen version live and saves the shipped text as a
+  // version that is not live; this names that version so an Admin can make it live.
+  const chosenRows = await db.execute(sql`
+    SELECT step, content FROM prompt_templates
     WHERE is_system_default = true
       AND ${OPERATOR_CHOSEN_SQL}
-      AND step = 'turn_planner'
-      AND content NOT LIKE '%toolWorkflow%'
+    ORDER BY step
   `);
-  const operatorOwned = extractColumn(operatorOwnedRows, 'step');
-  if (operatorOwned.length > 0) {
+  const behind: string[] = [];
+  for (const { step, content } of extractRows<{ step: string; content: string }>(chosenRows)) {
+    const shipped = shippedDefaultFor(step);
+    if (!shipped || shipped.content === content) continue;
+    const savedRows = await db.execute(sql`
+      SELECT version FROM prompt_templates
+      WHERE step = ${step} AND content = ${shipped.content}
+      ORDER BY version DESC LIMIT 1
+    `);
+    const [saved] = extractRows<{ version: number }>(savedRows);
+    behind.push(saved ? `${step} (version ${saved.version})` : step);
+  }
+  if (behind.length > 0) {
     findings.push({
-      code: 'stale_planner_template',
-      count: operatorOwned.length,
-      slugs: operatorOwned.slice(0, MAX_SLUGS_LOGGED),
+      code: 'newer_shipped_prompt',
+      count: behind.length,
+      slugs: behind.slice(0, MAX_SLUGS_LOGGED),
       message:
-        'The system default for these prompt steps was promoted manually, and a newer shipped default exists that ' +
-        'they predate — so it was left untouched rather than overwriting your choice. Tool-sequencing guidance still ' +
-        'applies (the planner appends it when a template omits it), but you cannot control its placement. ' +
-        'To adopt the new default, add {{toolWorkflow}} and {{personaInstructions}} to your version in ' +
-        'Prompt Templates.',
+        'A person chose the default for these prompt steps, and newer shipped text exists. The chosen version ' +
+        'stays live. The new text is saved as the version named next to each step. To use it, open the step in ' +
+        'Prompt Templates, compare the two versions and make the new one live.',
     });
   }
 
@@ -154,12 +158,13 @@ export async function collectUpgradeFindings(): Promise<PreflightFinding[]> {
  * Drizzle's execute() return shape differs between drivers (array vs { rows }).
  * Normalize rather than assume, so this cannot break on a driver swap.
  */
+function extractRows<T>(result: unknown): T[] {
+  return (Array.isArray(result) ? result : ((result as { rows?: unknown[] })?.rows ?? [])) as T[];
+}
+
 function extractColumn(result: unknown, column: string): string[] {
-  const rows = Array.isArray(result)
-    ? result
-    : ((result as { rows?: unknown[] })?.rows ?? []);
-  return rows
-    .map((r) => (r as Record<string, unknown>)?.[column])
+  return extractRows<Record<string, unknown>>(result)
+    .map((r) => r?.[column])
     .filter((v): v is string => typeof v === 'string' && v.length > 0);
 }
 

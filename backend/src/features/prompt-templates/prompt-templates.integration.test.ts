@@ -227,7 +227,39 @@ describe('seeding', () => {
       await seedSystemDefaults();
       const defaults = await defaultOf(PLANNER);
       expect(defaults.map((r) => r.id)).toEqual([made.body!.data.id]);
-      expect(await rows(PLANNER)).toHaveLength(2);
+      // The new shipped text is saved beside it as v3, not live, ready to make live
+      const all = await rows(PLANNER);
+      expect(all.map((r) => [r.version, r.isSystemDefault])).toEqual([[1, false], [2, true], [3, false]]);
+      expect(all[2]).toMatchObject({ content: shipped.content, createdBy: null, promotedBy: null, status: 'active' });
+      // Once: later starts find it and add nothing
+      await seedSystemDefaults();
+      expect(await rows(PLANNER)).toHaveLength(3);
+    } finally {
+      shipped.content = original;
+    }
+  });
+
+  it('saves the newer shipped text once when app copies start together, and not again after an Admin archives it', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: v1.id }, { id: v1.id });
+    const shipped = SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === PLANNER)!;
+    const original = shipped.content;
+    shipped.content = `${original}
+A new shipped line.`;
+    try {
+      // PGlite runs one transaction at a time, so this checks the "already saved" lookup. On
+      // Postgres the lock on the step's default row makes a second copy wait, then find the row.
+      await Promise.all([seedSystemDefaults(), seedSystemDefaults(), seedSystemDefaults()]);
+      const all = await rows(PLANNER);
+      expect(all.filter((r) => r.content === shipped.content)).toHaveLength(1);
+      expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([v1.id]);
+
+      const saved = all.find((r) => r.content === shipped.content)!;
+      await testDb.db.update(promptTemplates).set({ status: 'archived' }).where(eq(promptTemplates.id, saved.id));
+      await seedSystemDefaults();
+      expect(await rows(PLANNER)).toHaveLength(all.length);
     } finally {
       shipped.content = original;
     }
@@ -795,7 +827,10 @@ describe('a default chosen before who-did-it was recorded', () => {
       shipped.content = `${original}\nShipped change two.`;
       await seedSystemDefaults();
       expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([v1.id]);
-      expect(await rows(PLANNER)).toHaveLength(2);
+      // v1 stays live; the new shipped text is saved as v3, not live
+      expect((await rows(PLANNER)).map((r) => [r.version, r.isSystemDefault, r.content])).toEqual([
+        [1, true, expect.any(String)], [2, false, expect.any(String)], [3, false, shipped.content],
+      ]);
     } finally {
       shipped.content = original;
     }
