@@ -60,7 +60,7 @@ export async function handleSummarize(request: NextRequest): Promise<Response> {
     const validated = summarizeAPIRequestSchema.parse(body);
 
     // The daily cap on the experience's summaries (the search itself is never capped); a stored or running summary is not counted
-    const summary = prepareSummary(experience, validated as SummarizeAPIRequest);
+    const summary = await prepareSummary(experience, validated as SummarizeAPIRequest);
     const overCap = await refuseOverDailyCap(experience, summary);
     if (overCap) return withCors(apiResponse.tooManyRequests(overCap.retryAfter, overCap.message), experience, origin);
 

@@ -67,7 +67,8 @@ vi.mock('@/features/telemetry', () => ({
     return fn({ setAttribute: (k: string, v: unknown) => { record.set[k] = v; } });
   },
 }));
-vi.mock('@/features/chat/prompt-builder', () => ({ buildSummarySystemPrompt: () => 'system', formatFieldsForContext: () => '' }));
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({ resolveTemplate: vi.fn().mockResolvedValue(null) }));
+vi.mock('@/features/chat/prompt-builder', () => ({ summarySystemVariables: () => ({}), formatFieldsForContext: () => '' }));
 vi.mock('@/features/telemetry/redact-visitor-text', async (importOriginal) => importOriginal());
 
 import { prepareSummary, createSummaryStream, SUMMARY_BUSY_CODE } from './summary-stream';
@@ -96,7 +97,7 @@ const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
 
 /** Runs one whole summary: the model says its piece and finishes */
 async function answered(exp = experience(), req = request(), text = 'Jeans are on sale.') {
-  const stream = prepareSummary(exp, req).stream();
+  const stream = (await prepareSummary(exp, req)).stream();
   const read = readAll(stream);
   await settle();
   const call = calls().at(-1)!;
@@ -118,12 +119,12 @@ afterEach(() => {
 
 describe('identical requests that arrive while one is running', () => {
   it('make one model call, and every listener gets the same events', async () => {
-    const first = prepareSummary(experience(), request());
-    const second = prepareSummary(experience(), request());
+    const first = (await prepareSummary(experience(), request()));
+    const second = (await prepareSummary(experience(), request()));
     expect(first.needsNewCall).toBe(true);
     const a = readAll(first.stream());
     // The first is running now: an identical request that comes after it joins
-    const joiner = prepareSummary(experience(), request());
+    const joiner = (await prepareSummary(experience(), request()));
     expect(joiner.needsNewCall).toBe(false);
     const b = readAll(joiner.stream());
     expect(second.needsNewCall).toBe(true); // decided before the first started: it counted as new
@@ -141,12 +142,12 @@ describe('identical requests that arrive while one is running', () => {
   });
 
   it('give a late joiner everything sent so far, then the live events', async () => {
-    const a = readAll(prepareSummary(experience(), request()).stream());
+    const a = readAll((await prepareSummary(experience(), request())).stream());
     await settle();
     calls()[0].say('Jeans ');
     await settle();
 
-    const late = readAll(prepareSummary(experience(), request()).stream());
+    const late = readAll((await prepareSummary(experience(), request())).stream());
     await settle();
     calls()[0].say('are on sale.');
     calls()[0].finish();
@@ -158,8 +159,8 @@ describe('identical requests that arrive while one is running', () => {
   });
 
   it('go on for the others when one listener cancels', async () => {
-    const stayer = readAll(prepareSummary(experience(), request()).stream());
-    const leaver = prepareSummary(experience(), request()).stream().getReader();
+    const stayer = readAll((await prepareSummary(experience(), request())).stream());
+    const leaver = (await prepareSummary(experience(), request())).stream().getReader();
     await settle();
     calls()[0].say('Jeans ');
     await settle();
@@ -176,8 +177,8 @@ describe('identical requests that arrive while one is running', () => {
   });
 
   it('abort the model request only when every listener has gone, and store nothing', async () => {
-    const one = prepareSummary(experience(), request()).stream().getReader();
-    const two = prepareSummary(experience(), request()).stream().getReader();
+    const one = (await prepareSummary(experience(), request())).stream().getReader();
+    const two = (await prepareSummary(experience(), request())).stream().getReader();
     await settle();
     calls()[0].say('Jeans ');
     await one.cancel();
@@ -189,7 +190,7 @@ describe('identical requests that arrive while one is running', () => {
     expect(calls()[0].ended).toBe(true);
 
     // Not stored and not joinable: the next identical request is a new call
-    const next = prepareSummary(experience(), request());
+    const next = (await prepareSummary(experience(), request()));
     expect(next.needsNewCall).toBe(true);
     void next.stream().getReader();
     await settle();
@@ -204,13 +205,13 @@ describe('a finished summary', () => {
     expect(calls()).toHaveLength(1);
 
     vi.setSystemTime(Date.now() + SUMMARY_REUSE_MS - 1000);
-    const again = prepareSummary(experience(), request());
+    const again = (await prepareSummary(experience(), request()));
     expect(again.needsNewCall).toBe(false);
     expect(await readAll(again.stream())).toBe(text);
     expect(calls()).toHaveLength(1);
 
     vi.setSystemTime(Date.now() + 2000);
-    const expired = prepareSummary(experience(), request());
+    const expired = (await prepareSummary(experience(), request()));
     expect(expired.needsNewCall).toBe(true);
     void expired.stream().getReader();
     await settle();
@@ -220,7 +221,7 @@ describe('a finished summary', () => {
   it('is a decided summary: an answer that expires before the stream starts is still served, without a new call', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     await answered();
-    const again = prepareSummary(experience(), request());
+    const again = (await prepareSummary(experience(), request()));
     vi.setSystemTime(Date.now() + SUMMARY_REUSE_MS + 1000);
     expect(again.needsNewCall).toBe(false);
     await readAll(again.stream());
@@ -238,7 +239,7 @@ describe('a finished summary', () => {
     ['the same result under another id', request({ results: [{ id: 'p9', index: { id: 'i', name: 'i' }, fields: { name: 'Jeans' } }] })],
   ])('is not reused for %s', async (_name, other) => {
     await answered();
-    const next = prepareSummary(experience(), other);
+    const next = (await prepareSummary(experience(), other));
     expect(next.needsNewCall).toBe(true);
     void next.stream().getReader();
     await settle();
@@ -253,12 +254,12 @@ describe('a finished summary', () => {
       experience({ aiConfig: { providerId: 'prov', modelId: 'model-a', summary: { enabled: true, maxTokens: 200 } } }),
       experience({ id: 'exp-2' }),
     ]) {
-      expect(prepareSummary(other, request()).needsNewCall).toBe(true);
+      expect((await prepareSummary(other, request())).needsNewCall).toBe(true);
     }
   });
 
   it('replays a NO_ANSWER too', async () => {
-    const stream = prepareSummary(experience(), request()).stream();
+    const stream = (await prepareSummary(experience(), request())).stream();
     const read = readAll(stream);
     await settle();
     calls()[0].say('NO_');
@@ -267,7 +268,7 @@ describe('a finished summary', () => {
     const text = await read;
     expect(text).toContain('"outcome":"no_answer"');
 
-    const again = prepareSummary(experience(), request());
+    const again = (await prepareSummary(experience(), request()));
     expect(again.needsNewCall).toBe(false);
     expect(await readAll(again.stream())).toBe(text);
     expect(calls()).toHaveLength(1);
@@ -275,19 +276,19 @@ describe('a finished summary', () => {
 
   it('keeps at most 500 answers, dropping the oldest', async () => {
     for (let i = 0; i <= SUMMARY_REUSE_MAX_ENTRIES; i++) await answered(experience(), request({ query: `q${i}` }), 'ok');
-    expect(prepareSummary(experience(), request({ query: 'q0' })).needsNewCall).toBe(true);
-    expect(prepareSummary(experience(), request({ query: 'q1' })).needsNewCall).toBe(false);
-    expect(prepareSummary(experience(), request({ query: `q${SUMMARY_REUSE_MAX_ENTRIES}` })).needsNewCall).toBe(false);
+    expect((await prepareSummary(experience(), request({ query: 'q0' }))).needsNewCall).toBe(true);
+    expect((await prepareSummary(experience(), request({ query: 'q1' }))).needsNewCall).toBe(false);
+    expect((await prepareSummary(experience(), request({ query: `q${SUMMARY_REUSE_MAX_ENTRIES}` }))).needsNewCall).toBe(false);
   });
 
   it('is not stored when the model fails, and the next request asks the model again', async () => {
-    const read = readAll(prepareSummary(experience(), request()).stream());
+    const read = readAll((await prepareSummary(experience(), request())).stream());
     await settle();
     calls()[0].say('Jeans ');
     calls()[0].fail(new Error('model unavailable'));
     expect(await read).toContain('"type":"error"');
 
-    const next = prepareSummary(experience(), request());
+    const next = (await prepareSummary(experience(), request()));
     expect(next.needsNewCall).toBe(true);
     void next.stream().getReader();
     await settle();
@@ -295,9 +296,9 @@ describe('a finished summary', () => {
   });
 
   it('a request that decided to join a summary that then fails gets the same error, and no uncounted model call', async () => {
-    const first = readAll(prepareSummary(experience(), request()).stream());
+    const first = readAll((await prepareSummary(experience(), request())).stream());
     await settle();
-    const joiner = prepareSummary(experience(), request());
+    const joiner = (await prepareSummary(experience(), request()));
     expect(joiner.needsNewCall).toBe(false); // not counted by the daily cap
     calls()[0].fail(new Error('model unavailable'));
     expect(await first).toContain('"type":"error"');
@@ -308,11 +309,11 @@ describe('a finished summary', () => {
   });
 
   it('is not stored when the reply is empty', async () => {
-    const read = readAll(prepareSummary(experience(), request()).stream());
+    const read = readAll((await prepareSummary(experience(), request())).stream());
     await settle();
     calls()[0].finish();
     await read;
-    expect(prepareSummary(experience(), request()).needsNewCall).toBe(true);
+    expect((await prepareSummary(experience(), request())).needsNewCall).toBe(true);
   });
 });
 
@@ -320,7 +321,7 @@ describe('a reused or joined summary is traced as shown, with no model call', ()
   it('marks a stored answer reused, with its outcome', async () => {
     await answered();
     spans.list.length = 0;
-    await readAll(prepareSummary(experience(), request()).stream());
+    await readAll((await prepareSummary(experience(), request())).stream());
     await settle();
 
     expect(spans.list).toHaveLength(1);
@@ -331,8 +332,8 @@ describe('a reused or joined summary is traced as shown, with no model call', ()
   });
 
   it('marks a joiner reused once the run ends, and leaves the first run\'s trace as it is', async () => {
-    const a = readAll(prepareSummary(experience(), request()).stream());
-    const b = readAll(prepareSummary(experience(), request()).stream());
+    const a = readAll((await prepareSummary(experience(), request())).stream());
+    const b = readAll((await prepareSummary(experience(), request())).stream());
     await settle();
     calls()[0].say('Jeans');
     calls()[0].finish();
@@ -352,12 +353,12 @@ describe('the admin playground (fresh)', () => {
   it('never reuses, joins or stores', async () => {
     // Another caller's stored answer is not used
     await answered();
-    const fresh = prepareSummary(experience(), request(), { fresh: true });
+    const fresh = (await prepareSummary(experience(), request(), { fresh: true }));
     expect(fresh.needsNewCall).toBe(true);
     const a = readAll(fresh.stream());
     // ...nor joined while it runs, by a fresh or an ordinary request
-    const b = prepareSummary(experience(), request(), { fresh: true });
-    const c = prepareSummary(experience(), request());
+    const b = (await prepareSummary(experience(), request(), { fresh: true }));
+    const c = (await prepareSummary(experience(), request()));
     expect(b.needsNewCall).toBe(true);
     expect(c.needsNewCall).toBe(false); // the stored one from the first call, not the fresh run
     void b.stream().getReader();
@@ -371,21 +372,21 @@ describe('the admin playground (fresh)', () => {
 
     // ...and a fresh summary is not stored for others
     const other = request({ query: 'only fresh' });
-    const run = readAll(prepareSummary(experience(), other, { fresh: true }).stream());
+    const run = readAll((await prepareSummary(experience(), other, { fresh: true })).stream());
     await settle();
     calls().at(-1)!.say('z');
     calls().at(-1)!.finish();
     await run;
-    expect(prepareSummary(experience(), other).needsNewCall).toBe(true);
+    expect((await prepareSummary(experience(), other)).needsNewCall).toBe(true);
   });
 });
 
 describe('at most 100 summaries run at once', () => {
   const FULL = 100;
-  const start = (query: string) => {
-    const stream = prepareSummary(experience(), request({ query })).stream();
-    return { text: readAll(stream), query };
-  };
+  const start = (query: string) => ({
+    text: prepareSummary(experience(), request({ query })).then((prepared) => readAll(prepared.stream())),
+    query,
+  });
 
   it('makes the 101st call wait, and starts it when one finishes', async () => {
     const runs = Array.from({ length: FULL + 1 }, (_, i) => start(`q${i}`));
@@ -408,7 +409,7 @@ describe('at most 100 summaries run at once', () => {
   it('is joined and reused without a place', async () => {
     const runs = Array.from({ length: FULL }, (_, i) => start(`q${i}`));
     await settle();
-    const joiner = prepareSummary(experience(), request({ query: 'q3' }));
+    const joiner = (await prepareSummary(experience(), request({ query: 'q3' })));
     expect(joiner.needsNewCall).toBe(false);
     const joined = readAll(joiner.stream());
     expect(summarySlotsInUse()).toEqual({ active: FULL, waiting: 0 });
@@ -432,7 +433,7 @@ describe('at most 100 summaries run at once', () => {
     expect(calls()).toHaveLength(FULL);
     expect(summarySlotsInUse()).toEqual({ active: FULL, waiting: 0 });
     // Nothing is stored for it
-    expect(prepareSummary(experience(), request({ query: 'late' })).needsNewCall).toBe(true);
+    expect((await prepareSummary(experience(), request({ query: 'late' }))).needsNewCall).toBe(true);
     for (const call of calls()) { call.say('ok'); call.finish(); }
     await Promise.all(runs.map((r) => r.text));
     expect(summarySlotsInUse()).toEqual({ active: 0, waiting: 0 });
@@ -448,7 +449,7 @@ describe('at most 100 summaries run at once', () => {
   });
 
   it('gives the place back when the listener cancels', async () => {
-    const reader = prepareSummary(experience(), request()).stream().getReader();
+    const reader = (await prepareSummary(experience(), request())).stream().getReader();
     await settle();
     expect(summarySlotsInUse().active).toBe(1);
     await reader.cancel();
@@ -458,8 +459,8 @@ describe('at most 100 summaries run at once', () => {
 
   it('lets the admin playground take a place too', async () => {
     process.env.SUMMARY_MAX_IN_FLIGHT = '1';
-    const first = readAll(prepareSummary(experience(), request(), { fresh: true }).stream());
-    const second = readAll(prepareSummary(experience(), request({ query: 'two' }), { fresh: true }).stream());
+    const first = readAll((await prepareSummary(experience(), request(), { fresh: true })).stream());
+    const second = readAll((await prepareSummary(experience(), request({ query: 'two' }), { fresh: true })).stream());
     await settle();
     expect(calls()).toHaveLength(1);
     expect(summarySlotsInUse()).toEqual({ active: 1, waiting: 1 });
@@ -472,8 +473,8 @@ describe('at most 100 summaries run at once', () => {
 
   it('stops waiting when its listener leaves', async () => {
     process.env.SUMMARY_MAX_IN_FLIGHT = '1';
-    const first = readAll(createSummaryStream(experience(), request()));
-    const waiting = createSummaryStream(experience(), request({ query: 'two' })).getReader();
+    const first = readAll((await createSummaryStream(experience(), request())));
+    const waiting = (await createSummaryStream(experience(), request({ query: 'two' }))).getReader();
     await settle();
     await waiting.cancel();
     await settle();

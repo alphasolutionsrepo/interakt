@@ -21,6 +21,8 @@
 import { errors as esErrors } from '@elastic/elasticsearch';
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
 
+import { shippedDefaultFor } from '@/features/prompt-templates/prompt-template.defaults';
+import { resolveTemplate } from '@/features/prompt-templates/prompt-template.resolver';
 import { featureSwitchesStub } from '@/shared/test/feature-switches-stub';
 import { reported, type LogLine } from '@/shared/test/log-recorder';
 
@@ -29,6 +31,10 @@ vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-r
 
 vi.mock('@/features/feature-switches/feature-switches.service', async () => (await import('@/shared/test/feature-switches-stub')).featureSwitchesService);
 
+const spanAttributes = vi.hoisted(() => vi.fn());
+vi.mock('@/features/telemetry/tracing-utils', async (importOriginal) => ({ ...(await importOriginal<object>()), addSpanAttributes: spanAttributes }));
+// The live prompt template comes from the database; these tests are DB-free, so it is the shipped default
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({ resolveTemplate: vi.fn().mockResolvedValue(null) }));
 vi.mock('@/features/ai-service', () => ({
     chat: vi.fn(),
 }));
@@ -646,6 +652,58 @@ describe("the visitor's words in the 'Query interpreted' log line", () => {
             originalQuery: QUERY,
             effectiveQuery: 'waterproof jackets',
             filters: ['pricelte200'],
+        });
+    });
+});
+
+describe('a new live version of the query understanding prompt template', () => {
+    const live = (id: string, version: number, extra = '') =>
+        vi.mocked(resolveTemplate).mockResolvedValue({
+            id, version, content: `${shippedDefaultFor('query_interpretation')!.content}${extra}`, source: 'system_default',
+        } as never);
+    afterEach(() => vi.mocked(resolveTemplate).mockResolvedValue(null));
+
+    const interpret = (searchIndexId: string) =>
+        applyQueryInterpretation({ query: QUERY, clientFilters: undefined, searchIndexId, aiConfig: aiConfig(), experienceId: 'exp-1' });
+
+    it('is not answered from the interpretation the old version made', async () => {
+        const searchIndexId = freshIndexId();
+        live('tpl-1', 1);
+        await interpret(searchIndexId);
+        await interpret(searchIndexId);
+        // Same version: the second search is answered from the cache
+        expect(aiService.chat).toHaveBeenCalledTimes(1);
+
+        live('tpl-2', 2, '\n\nAlways prefer waterproof items.');
+        await interpret(searchIndexId);
+        expect(aiService.chat).toHaveBeenCalledTimes(2);
+        const [messages] = vi.mocked(aiService.chat).mock.calls[1];
+        expect(messages[0].content).toContain('Always prefer waterproof items.');
+        expect(vi.mocked(aiService.chat).mock.calls[0][0][0].content).not.toContain('Always prefer waterproof items.');
+
+        // And the new version's answer is kept in its turn
+        await interpret(searchIndexId);
+        expect(aiService.chat).toHaveBeenCalledTimes(2);
+    });
+
+    it('still drops an index\'s cached interpretations when its configuration changes', async () => {
+        const searchIndexId = freshIndexId();
+        live('tpl-1', 1);
+        await interpret(searchIndexId);
+        await invalidateQueryInterpreterCache(searchIndexId);
+        await interpret(searchIndexId);
+        expect(aiService.chat).toHaveBeenCalledTimes(2);
+    });
+
+    it('notes the template id and version on the step\'s span, from the cache or not', async () => {
+        live('tpl-9', 9);
+        spanAttributes.mockClear();
+        const sameIndex = freshIndexId();
+        await interpret(sameIndex);
+        await interpret(sameIndex);
+        expect(spanAttributes).toHaveBeenCalledTimes(2);
+        expect(spanAttributes).toHaveBeenLastCalledWith({
+            'alpha.prompt.step': 'query_interpretation', 'alpha.prompt.template_id': 'tpl-9', 'alpha.prompt.template_version': 9, 'alpha.prompt.source': 'system_default',
         });
     });
 });

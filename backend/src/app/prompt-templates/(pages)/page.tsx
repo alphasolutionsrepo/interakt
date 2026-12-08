@@ -22,7 +22,7 @@ import {
 import { PageHeader } from '@/shared/ui/custom/PageHeader';
 import { PageHeaderSkeleton, TableSkeleton } from '@/shared/ui/custom/skeletons';
 import { usePromptTemplates } from '../_lib/hooks/usePromptTemplates';
-import { STATUS_CONFIG, STEP_LABELS } from '../_lib/template-display';
+import { STATUS_CONFIG, STEP_GROUPS, STEP_LABELS } from '../_lib/template-display';
 import type { PromptTemplateStep, PromptTemplate } from '../_lib/api-client';
 
 // ============================================================================
@@ -85,7 +85,7 @@ function StepGroup({
   return (
     <div className="space-y-3">
       <div className="flex items-center gap-3">
-        <h2 className="text-sm font-semibold">{config.label}</h2>
+        <h3 className="text-sm font-semibold">{config.label}</h3>
         <span className="text-xs text-muted-foreground">{config.description}</span>
         <span className="text-xs text-muted-foreground ml-auto">{templates.length} version{templates.length !== 1 ? 's' : ''}</span>
       </div>
@@ -135,14 +135,18 @@ export default function PromptTemplatesPage() {
             t.content.toLowerCase().includes(lower),
         )
       );
-    })
-    .sort(([a], [b]) => {
-      const order: PromptTemplateStep[] = [
-        'turn_planner', 'param_extraction', 'response_synthesis',
-        'response_synthesis_direct', 'response_synthesis_lightweight', 'agentic_loop',
-      ];
-      return order.indexOf(a as PromptTemplateStep) - order.indexOf(b as PromptTemplateStep);
     });
+
+  // Under a heading for where the step is used, in the order of the groups
+  const groups = STEP_GROUPS
+    .map(({ title, steps }) => ({
+      title,
+      steps: steps.flatMap((step) => {
+        const found = filteredSteps.find(([name]) => name === step);
+        return found ? [found] : [];
+      }),
+    }))
+    .filter(({ steps }) => steps.length > 0);
 
   // Loading state
   if (isLoading) {
@@ -210,14 +214,21 @@ export default function PromptTemplatesPage() {
           </p>
         </div>
       ) : (
-        <div className="space-y-8">
-          {filteredSteps.map(([step, tpls]) => (
-            <StepGroup
-              key={step}
-              step={step as PromptTemplateStep}
-              templates={tpls}
-              onTemplateClick={(id) => router.push(`/prompt-templates/${id}`)}
-            />
+        <div className="space-y-10">
+          {groups.map(({ title, steps }) => (
+            <section key={title} className="space-y-5">
+              <h2 className="text-base font-semibold border-b border-border/60 pb-2">{title}</h2>
+              <div className="space-y-8">
+                {steps.map(([step, tpls]) => (
+                  <StepGroup
+                    key={step}
+                    step={step as PromptTemplateStep}
+                    templates={tpls}
+                    onTemplateClick={(id) => router.push(`/prompt-templates/${id}`)}
+                  />
+                ))}
+              </div>
+            </section>
           ))}
         </div>
       )}

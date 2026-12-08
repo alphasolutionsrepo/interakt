@@ -743,3 +743,75 @@ describe('retryOnDuplicate (two writers saving at the same moment)', () => {
     expect((await rows(PLANNER)).map((r) => r.version)).toEqual([1, 2, 3]);
   });
 });
+
+describe('the search steps (AI summary, query understanding)', () => {
+  const SEARCH = ['search_summary', 'search_summary_request', 'query_interpretation', 'query_rewrite'] as const;
+
+  it('are seeded as version 1 and the live default on first run', async () => {
+    await seedSystemDefaults();
+    for (const step of SEARCH) {
+      const [only, ...rest] = await rows(step);
+      expect(rest).toEqual([]);
+      expect(only).toMatchObject({ version: 1, isSystemDefault: true, content: shippedDefaultFor(step)!.content });
+    }
+  });
+
+  it('are added at an upgrade, without touching the steps that were already there', async () => {
+    await seedSystemDefaults();
+    const before = await testDb.db.select().from(promptTemplates).where(eq(promptTemplates.step, PLANNER));
+    // An install from before these steps: the chat steps only
+    for (const step of SEARCH) await testDb.db.delete(promptTemplates).where(eq(promptTemplates.step, step));
+    invalidateTemplateCache();
+
+    await seedSystemDefaults();
+    for (const step of SEARCH) expect((await defaultOf(step)).map((r) => r.version)).toEqual([1]);
+    expect(await testDb.db.select().from(promptTemplates).where(eq(promptTemplates.step, PLANNER))).toEqual(before);
+  });
+
+  it('can be saved by an editor and made live only by an Admin, like any step', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows('search_summary');
+    const text = `${shippedDefaultFor('search_summary')!.content}\nAlways mention opening hours.`;
+    as(editor);
+    expect((await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: text, makeDefault: true })).status).toBe(403);
+    const saved = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: text });
+    expect(saved.status).toBe(201);
+
+    as(admin);
+    expect((await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: `${text} Second.`, makeDefault: true })).status).toBe(201);
+    expect((await defaultOf('search_summary')).map((r) => r.version)).toEqual([3]);
+  });
+
+  it.each([
+    ['search_summary', 'citingRules', /must use: citingRules/],
+    ['search_summary', 'alwaysApplies', /must use: alwaysApplies/],
+    ['search_summary_request', 'resultsText', /must use: resultsText/],
+    ['search_summary_request', 'noAnswerRule', /must use: noAnswerRule/],
+    ['query_interpretation', 'fieldList', /must use: fieldList/],
+  ])('refuses a %s version that leaves out {{%s}}', async (step, variable, message) => {
+    await seedSystemDefaults();
+    const [v1] = await rows(step);
+    as(admin);
+    const res = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: v1.content.replaceAll(`{{${variable}}}`, ''), makeDefault: true });
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).toMatch(message);
+    expect(await rows(step)).toHaveLength(1);
+  });
+
+  it.each(SEARCH)('cannot be overridden for an experience (%s): set and clear both answer 400', async (step) => {
+    await seedSystemDefaults();
+    const [v1] = await rows(step);
+    const exp = await experience();
+    as(admin);
+    expect((await call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step, templateId: v1.id }, { id: exp })).status).toBe(400);
+    expect((await call(overrideStepRoute.DELETE, 'DELETE', `/api/ai-experiences/${exp}/prompt-overrides/${step}`, undefined, { id: exp, step })).status).toBe(400);
+    expect(await testDb.db.select().from(aiExperiencePromptOverrides)).toEqual([]);
+  });
+
+  it('are refused by the service too, were a caller to bypass the route check', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows('search_summary');
+    const { setExperienceOverride } = await import('./prompt-template.service');
+    await expect(setExperienceOverride(await experience(), 'search_summary', v1.id, admin)).rejects.toThrow(/cannot override/);
+  });
+});

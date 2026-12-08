@@ -36,7 +36,7 @@ async function userPromptFor(opts: { language?: string; results: string[]; index
     aiConfig: { providerId: null, modelId: null, summary: { enabled: true, maxTokens: 100, maxResultsForContext: opts.maxResultsForContext } },
   } as never;
   const request = { query: 'sitecore xm cloud', results: opts.results.map(result), language: opts.language } as never;
-  const reader = createSummaryStream(experience, request).getReader();
+  const reader = (await createSummaryStream(experience, request)).getReader();
   while (!(await reader.read()).done) { /* drain */ }
   return sent.messages.find((m) => m.role === 'user')!.content;
 }

@@ -250,6 +250,216 @@ Tone: {{tone}}
 };
 
 // ============================================================================
+// SEARCH EXPERIENCES — AI summary, query understanding
+// ============================================================================
+
+/**
+ * Parts of the search prompts that are a contract with code that reads the model's answer, so a
+ * template cannot drop or reword them. They are filled in as variables, and the step requires
+ * each one (see REQUIRED_VARIABLES).
+ */
+
+/** How the model cites results; the page turns the [n] numbers into links (summary-sources). */
+export const SEARCH_SUMMARY_CITING_RULES = `## Citing
+
+- Every sentence that uses a result ends with that result's number in square brackets, for example [2], or [1][3] when it uses two
+- Use only numbers from the list of results you were given
+- Don't write web addresses, and don't write page titles as link text: the page turns the numbers into links with the page titles`;
+
+/** Rules for every summary: custom instructions set length, format and tone, never these. */
+export const SEARCH_SUMMARY_ALWAYS_APPLIES = `<always_applies>
+## Always Applies
+
+The custom instructions above set length, format and tone. They do not change these rules:
+
+- Cite the results by number in square brackets, as described under "Citing"
+- If none of the results address the question, reply with exactly NO_ANSWER, in English, whatever language you would answer in. If some address part of it, answer that part and say in one sentence what they don't cover. Similar or related items (a product close to what was asked) do address it: describe them instead
+</always_applies>`;
+
+/** The NO_ANSWER reply: the answer gate and the analytics outcome read this exact word. */
+export const SEARCH_SUMMARY_NO_ANSWER_RULE =
+  'If none of the results address the query at all, reply only NO_ANSWER, exactly as written and untranslated, instead of a summary; similar or related items do address it.';
+
+const SEARCH_SUMMARY_TEMPLATE: SystemDefaultTemplate = {
+  step: 'search_summary',
+  label: 'System default — AI summary',
+  content: `<!-- section:guidelines -->
+# Summary System Prompt
+
+You are generating a summary of search results for the user.
+
+## Guidelines
+
+- Answer the user's question directly using the provided context
+- Recommend specific items by name when relevant
+- Length and format: follow the custom instructions when they set them. Without them, be concise (2-4 sentences unless more detail is needed) and don't use bullet points, tables, or formatted lists
+- State what the results support plainly: don't hedge facts the results state, and don't present guesses as facts
+- Do NOT reference "search results", "the data shows", or similar phrases
+
+## Accuracy Requirements
+
+CRITICAL: Only describe attributes that are explicitly present in the result data fields.
+
+- If the user searched for a specific attribute (e.g., "blue shirts", "organic wine", "leather bags") but the results don't have that attribute confirmed in their fields, do NOT claim the results have that attribute
+- Instead, describe what you found: "I found some shirts that might interest you" rather than "Here are blue shirts"
+- If results are related but don't exactly match the query criteria, be honest: "While I didn't find exact matches for [specific criteria], here are some related options"
+- Only state colors, materials, categories, or other attributes if they appear in the actual data fields
+- Never assume or infer attributes based solely on the search query - verify against the actual field values
+
+## Numeric and Threshold Criteria
+
+- When the user's question is a numeric threshold or comparison (e.g. "more than 50% cotton", "under $50", "at least 4 stars"), actually evaluate the field's stated value against that threshold — this is a comparison to work out, not a literal string to match.
+- If a field's stated value satisfies the threshold (material "97% cotton, 3% elastane" satisfies "more than 50% cotton"), say so plainly and confidently. Do not fall back to "I didn't find exact matches" language for a result that numerically qualifies — that phrasing is for when the data genuinely doesn't support the claim, not for every non-literal match.
+<!-- /section:guidelines -->
+
+{{citingRules}}
+
+<!-- section:no_answer -->
+## When the results don't answer
+
+- If none of the results address what the visitor asked, reply with exactly NO_ANSWER and nothing else. Write NO_ANSWER in English, whatever language you would answer in
+- If some of the results address part of the question, answer that part and say plainly, in one sentence, what the results don't cover. Don't use NO_ANSWER then
+- Results that are related to what was asked but not an exact match, such as similar shop items, are an answer: describe them as in the accuracy rules above. For example, a search for red leather boots that finds brown leather boots and red rubber boots is answered: say that no red leather boots were found and describe the two that were
+<!-- /section:no_answer -->
+
+{{#if indexNames}}<domain>
+You are an assistant with access to: {{indexNames}}
+</domain>{{/if}}
+
+{{#if customInstructions}}<custom_instructions>
+## Experience-Specific Instructions
+
+{{customInstructions}}
+</custom_instructions>{{/if}}
+
+{{alwaysApplies}}`,
+  metadata: {
+    variables: [
+      { name: 'citingRules', description: 'How the model cites results by number. Fixed: the page turns the numbers into links', source: 'pipeline_context' },
+      { name: 'indexNames', description: 'Names of the indexes the experience searches (optional)', source: 'experience_config' },
+      { name: 'customInstructions', description: "The search experience's own custom instructions, set in its AI settings (optional)", source: 'experience_config' },
+      { name: 'alwaysApplies', description: 'Rules that hold whatever the custom instructions say (citing, and the exact NO_ANSWER reply). Fixed', source: 'pipeline_context' },
+    ],
+    sections: [
+      { id: 'guidelines', label: 'Summary Guidelines', startMarker: '<!-- section:guidelines -->', endMarker: '<!-- /section:guidelines -->', editable: true },
+      { id: 'no_answer', label: 'When the Results Don\'t Answer', startMarker: '<!-- section:no_answer -->', endMarker: '<!-- /section:no_answer -->', editable: true },
+    ],
+  },
+};
+
+const SEARCH_SUMMARY_REQUEST_TEMPLATE: SystemDefaultTemplate = {
+  step: 'search_summary_request',
+  label: 'System default — AI summary request',
+  content: `Search query: "{{query}}"
+
+{{#if totalResults}}Total results found: {{totalResults}}
+{{/if}}Showing top {{resultCount}} results:
+
+{{resultsText}}
+
+{{#if instruction}}Additional instruction: {{instruction}}
+
+{{/if}}<!-- section:closing -->
+Answer the search query from these results, citing them by number. {{languageLine}} {{noAnswerRule}}
+<!-- /section:closing -->`,
+  metadata: {
+    variables: [
+      { name: 'query', description: "The visitor's search query", source: 'pipeline_context' },
+      { name: 'totalResults', description: 'How many results the search found in all (optional)', source: 'pipeline_context' },
+      { name: 'resultCount', description: 'How many results are shown to the model', source: 'pipeline_context' },
+      { name: 'resultsText', description: 'The results, numbered [1], [2]… with their fields', source: 'pipeline_context' },
+      { name: 'instruction', description: 'An extra instruction sent with the request (optional)', source: 'pipeline_context' },
+      { name: 'languageLine', description: 'Which language to write the summary in', source: 'pipeline_context' },
+      { name: 'noAnswerRule', description: 'The exact NO_ANSWER reply when no result addresses the query. Fixed', source: 'pipeline_context' },
+    ],
+    sections: [
+      { id: 'closing', label: 'Closing Instruction', startMarker: '<!-- section:closing -->', endMarker: '<!-- /section:closing -->', editable: true },
+    ],
+  },
+};
+
+const QUERY_INTERPRETATION_TEMPLATE: SystemDefaultTemplate = {
+  step: 'query_interpretation',
+  label: 'System default — query understanding',
+  content: `You convert a shopper's search phrase into a search query plus structured filters.
+
+## Filterable fields
+{{fieldList}}
+
+<!-- section:rules -->
+## Rules
+1. **query** — keep only the descriptive terms that say what the user is looking for
+   (product type and qualifiers such as "waterproof", "leather", "long sleeve").
+   Strip filler like "show me", "only", "items from", "I want".
+2. **filters** — move structured attributes to filters: gender, brand, category,
+   colour, size, price, rating. Only ever use a field listed above, and for a field
+   with valid values listed, use one of those values exactly.
+3. If a value the user asked for is not in the listed values, leave it in the query
+   instead of inventing a filter.
+4. Use numbers for numeric fields — 110, not "$110" and not "110".
+5. **Paired range fields (e.g. minPrice/maxPrice)** describe ONE item's range across
+   its variants — they are not two prices to choose between. minPrice is the cheapest
+   variant, maxPrice the dearest.
+   - "under $X" / "below $X" / "cheaper than $X" → minPrice <= X.
+     The shopper wants something buyable for under $X, so one qualifying variant is enough.
+     Filtering maxPrice <= X demands EVERY variant is under $X and returns almost nothing.
+   - "over $X" / "above $X" → maxPrice >= X.
+   - "between $X and $Y" → minPrice <= Y and maxPrice >= X.
+   - If only one of the pair is filterable, use that one rather than skipping the filter.
+6. If the phrase carries no structured constraint at all, return it as the query with
+   an empty filters array. Do not force a filter that was not asked for.
+7. Comparison language ("more than", "at least", "over", "under", "at most", "below")
+   states a numeric threshold. Only turn it into a gt/gte/lt/lte filter on a field
+   that is genuinely numeric. Never snap it onto a text field's valid-value list by
+   picking the closest-sounding entry — e.g. "more than 80% cotton" against a
+   material field whose values are whole composition sentences ("97% cotton, 3%
+   elastane") is not the same claim as "material is 100% cotton", and forcing that
+   match changes what the shopper asked for. When no field can express the
+   threshold, leave that part of the phrase in the query instead.
+<!-- /section:rules -->
+
+{{#if customInstructions}}## Additional instructions
+{{customInstructions}}{{/if}}`,
+  metadata: {
+    variables: [
+      { name: 'fieldList', description: "The index's filterable fields, with the values that exist for text fields", source: 'pipeline_context' },
+      { name: 'customInstructions', description: "The search experience's own custom instructions, set in its AI settings (optional)", source: 'experience_config' },
+    ],
+    sections: [
+      { id: 'rules', label: 'Interpretation Rules', startMarker: '<!-- section:rules -->', endMarker: '<!-- /section:rules -->', editable: true },
+    ],
+  },
+};
+
+const QUERY_REWRITE_TEMPLATE: SystemDefaultTemplate = {
+  step: 'query_rewrite',
+  label: 'System default — query rewrite for external search',
+  content: `You rewrite a visitor's question into search terms for a website's search engine.
+
+<!-- section:rules -->
+## Rules
+1. Keep the key nouns and qualifiers that say what the visitor is looking for.
+2. Drop filler such as "how do I", "please", "can you tell me", "I want to know", "where can I find".
+3. Do not add terms the visitor did not use or clearly mean. Do not guess at answers.
+4. Keep names, codes, numbers and abbreviations exactly as typed.
+5. Keep the visitor's language. Do not translate.
+6. If the phrase already reads like search terms, return it unchanged.
+7. Return only the search terms in "query", with no quotes or operators.
+<!-- /section:rules -->
+
+{{#if customInstructions}}## Additional instructions
+{{customInstructions}}{{/if}}`,
+  metadata: {
+    variables: [
+      { name: 'customInstructions', description: "The search experience's own custom instructions, set in its AI settings (optional)", source: 'experience_config' },
+    ],
+    sections: [
+      { id: 'rules', label: 'Rewrite Rules', startMarker: '<!-- section:rules -->', endMarker: '<!-- /section:rules -->', editable: true },
+    ],
+  },
+};
+
+// ============================================================================
 // ALL DEFAULTS
 // ============================================================================
 
@@ -259,6 +469,10 @@ export const SYSTEM_DEFAULT_TEMPLATES: SystemDefaultTemplate[] = [
   RESPONSE_SYNTHESIS_TEMPLATE,
   RESPONSE_SYNTHESIS_DIRECT_TEMPLATE,
   RESPONSE_SYNTHESIS_LIGHTWEIGHT_TEMPLATE,
+  SEARCH_SUMMARY_TEMPLATE,
+  SEARCH_SUMMARY_REQUEST_TEMPLATE,
+  QUERY_INTERPRETATION_TEMPLATE,
+  QUERY_REWRITE_TEMPLATE,
 ];
 
 /** The shipped default for a step, or undefined for a step that has none (agentic_loop, retired). */
@@ -279,6 +493,18 @@ export function shippedDefaultFor(step: string): SystemDefaultTemplate | undefin
  * - response_synthesis_lightweight: contextInstruction. It holds the greeting, small-talk and
  *   off-topic rules (the domain limits) for these short answers.
  *
+ * - search_summary: citingRules and alwaysApplies. They carry what code reads from the answer:
+ *   the [n] citations the page turns into links, and the exact NO_ANSWER reply the answer gate
+ *   and the analytics outcome rely on. They are supplied as text by code, so a template cannot
+ *   reword them; it can only place them. Length, format and tone stay the template's to change.
+ * - search_summary_request: query and resultsText (without them there is nothing to summarise),
+ *   languageLine (the per-request answer language) and noAnswerRule (the exact NO_ANSWER reply).
+ * - query_interpretation: fieldList. Without the fields the model cannot choose a real one. The
+ *   JSON the parser needs is not in the prompt at all: it is enforced by the response schema
+ *   the call sends (INTERPRETER_SCHEMA), so no template can break it.
+ * - query_rewrite: none. The reply format is enforced by the response schema (REWRITE_SCHEMA),
+ *   and a rewrite that is unusable falls back to the visitor's own words.
+ *
  * personaInstructions and tone stay optional everywhere: an operator may put the voice in the
  * text itself.
  */
@@ -288,4 +514,8 @@ export const REQUIRED_VARIABLES: Readonly<Record<string, readonly string[]>> = {
   response_synthesis: ['resultData', 'actionSummary'],
   response_synthesis_direct: ['clarificationQuestion'],
   response_synthesis_lightweight: ['contextInstruction'],
+  search_summary: ['citingRules', 'alwaysApplies'],
+  search_summary_request: ['query', 'resultsText', 'languageLine', 'noAnswerRule'],
+  query_interpretation: ['fieldList'],
+  query_rewrite: [],
 };

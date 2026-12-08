@@ -66,3 +66,32 @@ describe('contentProblems', () => {
     expect(contentProblems('response_synthesis', '{{resultData}} {{actionSummary}}')).toEqual([]);
   });
 });
+
+describe('the search steps', () => {
+  it('require what code reads from the answer, which a template cannot drop or hide in a condition', () => {
+    const summary = SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === 'search_summary')!.content;
+    expect(contentProblems('search_summary', summary.replace('{{alwaysApplies}}', '')).join(' ')).toMatch(/must use: alwaysApplies/);
+    expect(contentProblems('search_summary', summary.replace('{{citingRules}}', '')).join(' ')).toMatch(/must use: citingRules/);
+    expect(contentProblems('search_summary', summary.replace('{{alwaysApplies}}', '{{#if customInstructions}}{{alwaysApplies}}{{/if}}')).join(' ')).toMatch(/must use: alwaysApplies/);
+
+    const request = SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === 'search_summary_request')!.content;
+    for (const name of ['query', 'resultsText', 'languageLine', 'noAnswerRule']) {
+      expect(contentProblems('search_summary_request', request.replaceAll(`{{${name}}}`, '')).join(' ')).toContain(`must use: ${name}`);
+    }
+  });
+
+  it('lets length, format and tone be changed freely', () => {
+    const summary = SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === 'search_summary')!.content;
+    expect(contentProblems('search_summary', `Answer in one line.\n\n{{citingRules}}\n\n{{alwaysApplies}}`)).toEqual([]);
+    expect(contentProblems('search_summary', summary)).toEqual([]);
+  });
+
+  it('requires the field list of the interpreter, and nothing of the rewrite (its reply format is the response schema)', () => {
+    expect(contentProblems('query_interpretation', 'Convert the phrase.').join(' ')).toMatch(/must use: fieldList/);
+    expect(contentProblems('query_rewrite', 'Rewrite the phrase as search terms.')).toEqual([]);
+  });
+
+  it('refuses a variable of another step', () => {
+    expect(contentProblems('query_rewrite', '{{fieldList}}').join(' ')).toMatch(/do not exist for this step: fieldList/);
+  });
+});

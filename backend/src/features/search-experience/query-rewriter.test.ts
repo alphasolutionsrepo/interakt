@@ -13,12 +13,18 @@ import { resolveTimeoutMs, rewriteQueryForExternalSearch } from './query-interpr
 import { cacheConfig } from '@/config/cache.config';
 import type { SearchExperienceAIConfig } from '@/db/schema/search-experience.schema';
 import * as aiService from '@/features/ai-service';
+import { shippedDefaultFor } from '@/features/prompt-templates/prompt-template.defaults';
+import { resolveTemplate } from '@/features/prompt-templates/prompt-template.resolver';
 import { featureSwitchesStub } from '@/shared/test/feature-switches-stub';
 import { type LogLine } from '@/shared/test/log-recorder';
 
 const logs = vi.hoisted(() => [] as LogLine[]);
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
 vi.mock('@/features/feature-switches/feature-switches.service', async () => (await import('@/shared/test/feature-switches-stub')).featureSwitchesService);
+const spanAttributes = vi.hoisted(() => vi.fn());
+vi.mock('@/features/telemetry/tracing-utils', async (importOriginal) => ({ ...(await importOriginal<object>()), addSpanAttributes: spanAttributes }));
+// The live prompt template comes from the database; these tests are DB-free, so it is the shipped default
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({ resolveTemplate: vi.fn().mockResolvedValue(null) }));
 vi.mock('@/features/ai-service', () => ({ chat: vi.fn() }));
 // Cache keys are logged with every cache log switch on, as in development
 vi.mock('@/config/cache.config', async (importOriginal) => {
@@ -313,5 +319,39 @@ describe('resolveTimeoutMs', () => {
         expect(resolveTimeoutMs({ enabled: true, minWords: 3, timeoutMs: 1500 })).toBe(1500);
         expect(resolveTimeoutMs({ enabled: true, minWords: 3 })).toBe(3000);
         expect(resolveTimeoutMs(undefined)).toBe(3000);
+    });
+});
+
+describe('a new live version of the query rewrite prompt template', () => {
+    const live = (id: string, version: number, extra = '') =>
+        vi.mocked(resolveTemplate).mockResolvedValue({
+            id, version, content: `${shippedDefaultFor('query_rewrite')!.content}${extra}`, source: 'system_default',
+        } as never);
+    afterEach(() => vi.mocked(resolveTemplate).mockResolvedValue(null));
+
+    it('is not answered from the rewrite the old version made', async () => {
+        const experienceId = freshExperience();
+        live('tpl-1', 1);
+        await rewrite(aiConfig(), QUESTION, experienceId);
+        await rewrite(aiConfig(), QUESTION, experienceId);
+        expect(aiService.chat).toHaveBeenCalledTimes(1);
+
+        live('tpl-2', 2, '\n\nNever drop the word "transfer".');
+        await rewrite(aiConfig(), QUESTION, experienceId);
+        expect(aiService.chat).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(aiService.chat).mock.calls[1][0][0].content).toContain('Never drop the word "transfer".');
+        expect(vi.mocked(aiService.chat).mock.calls[0][0][0].content).not.toContain('Never drop the word');
+    });
+
+    it('notes the template id and version on the step\'s span, from the cache or not', async () => {
+        live('tpl-9', 9);
+        spanAttributes.mockClear();
+        const experienceId = freshExperience();
+        await rewrite(aiConfig(), QUESTION, experienceId);
+        await rewrite(aiConfig(), QUESTION, experienceId);
+        expect(spanAttributes).toHaveBeenCalledTimes(2);
+        expect(spanAttributes).toHaveBeenLastCalledWith({
+            'alpha.prompt.step': 'query_rewrite', 'alpha.prompt.template_id': 'tpl-9', 'alpha.prompt.template_version': 9, 'alpha.prompt.source': 'system_default',
+        });
     });
 });

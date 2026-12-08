@@ -302,10 +302,10 @@ B`;
       expect(result).not.toContain('## Pending actions');
     });
 
-    it('all 5 default templates exist and have valid metadata', () => {
+    it('all 9 default templates exist and have valid metadata', () => {
       
 
-      expect(SYSTEM_DEFAULT_TEMPLATES).toHaveLength(5);
+      expect(SYSTEM_DEFAULT_TEMPLATES).toHaveLength(9);
 
       const steps = SYSTEM_DEFAULT_TEMPLATES.map((t: any) => t.step);
       expect(steps).toContain('turn_planner');

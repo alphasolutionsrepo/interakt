@@ -22,7 +22,22 @@ export type PromptTemplateStep =
   | 'response_synthesis'
   | 'response_synthesis_direct'
   | 'response_synthesis_lightweight'
-  | 'agentic_loop';
+  | 'agentic_loop'
+  | 'search_summary'
+  | 'search_summary_request'
+  | 'query_interpretation'
+  | 'query_rewrite';
+
+/**
+ * The steps of the search experience (AI summary, query understanding). They have one template
+ * for the whole app: per-experience overrides apply to chat experiences only, so the search
+ * experience keeps its own custom instructions as a variable.
+ */
+export const SEARCH_PROMPT_STEPS = ['search_summary', 'search_summary_request', 'query_interpretation', 'query_rewrite'] as const;
+
+export function isSearchPromptStep(step: string): boolean {
+  return (SEARCH_PROMPT_STEPS as readonly string[]).includes(step);
+}
 
 /** A resolved template ready for rendering. */
 export interface ResolvedTemplate {

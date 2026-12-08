@@ -15,7 +15,7 @@ Sidebar → **Build → Prompt Templates**.
 
 Templates are grouped by the **pipeline step** they belong to. Inside each group, you see the versions of that template — usually a "v1" that's the system default, plus any versions you've created.
 
-The six groups correspond to the steps in the chat pipeline:
+The first six groups, under **Chat experiences**, correspond to the steps in the chat pipeline:
 
 | Step | When it runs | What its prompt does |
 |---|---|---|
@@ -25,6 +25,21 @@ The six groups correspond to the steps in the chat pipeline:
 | **Response Synthesis Direct** | When no tools are called. | Handles direct clarifications. |
 | **Response Synthesis Lightweight** | For greetings, off-topic messages. | Quick, short responses without invoking the full pipeline. |
 | ~~Turn Planner (Agentic)~~ + ~~Agentic Loop~~ | **Retired.** | The separate agentic engine is gone; one pipeline serves every experience. An override on `agentic_loop` never resolves. |
+
+### Search experiences
+
+The AI behind a **search experience** has prompt templates too. They are listed under their own heading, **Search experiences**, below the chat steps:
+
+| Step | When it runs | What its prompt does |
+|---|---|---|
+| **AI summary** | When a summary of the results is written. | The guidelines the summary follows: tone, length, accuracy and how it cites results. |
+| **AI summary request** | With every summary. | What the AI is asked: the search, the results it reads, and the closing instruction. |
+| **Query understanding** | When a search on your own indexes has query understanding on. | Turns a typed phrase such as "men's t-shirts under 110" into a search plus filters. |
+| **Query rewrite for external search** | When a search on an external source has query understanding on. | Turns a question into the search terms the external site search matches well. |
+
+These are versioned like the chat steps, and an Admin makes a version live. Two differences: they have one prompt for the whole app, so an experience can't override them (the custom instructions you set on the search experience reach the prompt through `{{customInstructions}}`, so keep it where you want them), and a few parts can't be removed because the page depends on them: the numbered citations, the exact `NO_ANSWER` reply when no result answers, and the list of fields the query understanding chooses from. Saving a version that leaves one out is refused with a message that says which.
+
+A new live version applies to the next summary. A summary written with the old version is not shown again for a search that now uses the new one.
 
 You don't have to know what each step does in detail to use Interakt — the defaults work. You only come here when you want to tune behavior.
 

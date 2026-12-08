@@ -22,7 +22,8 @@ vi.mock('@/features/telemetry', () => ({
   ATTR: {}, flushTelemetry: vi.fn(), shouldLogContent: () => false,
   withSpan: (_opts: unknown, fn: (s: unknown) => Promise<unknown>) => fn({ setAttribute: () => {} }),
 }));
-vi.mock('@/features/chat/prompt-builder', () => ({ buildSummarySystemPrompt: () => 'system', formatFieldsForContext: () => '' }));
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({ resolveTemplate: vi.fn().mockResolvedValue(null) }));
+vi.mock('@/features/chat/prompt-builder', () => ({ summarySystemVariables: () => ({}), formatFieldsForContext: () => '' }));
 
 import { createSummaryStream } from './summary-stream';
 
@@ -34,7 +35,7 @@ describe('createSummaryStream', () => {
       filters: [{ field: 'color', operator: 'range', value: { from: 'aaa-111', to: 'bbb-222' } }],
       results: [{ id: 'p1', index: { id: 'i', name: 'i' }, fields: { name: 'Jeans' } }],
     } as never;
-    const reader = createSummaryStream(experience, request).getReader();
+    const reader = (await createSummaryStream(experience, request)).getReader();
     while (!(await reader.read()).done) { /* drain */ }
 
     expect(seen.inputs).toMatchObject({ query: ['jane.doe order 48213'], experienceId: 'exp-1', filterValues: [{ from: 'aaa-111', to: 'bbb-222' }] });
