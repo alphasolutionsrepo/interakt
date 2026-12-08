@@ -168,6 +168,15 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
     summaryTimerRef.current = null;
   };
 
+  /**
+   * Cancel the search still waiting out its typing delay. The ref goes back to null, because
+   * Enter reads it as "a search is waiting".
+   */
+  const cancelPendingSearch = () => {
+    if (debounceRef.current != null) window.clearTimeout(debounceRef.current);
+    debounceRef.current = null;
+  };
+
   /** Stop the summary being written, so the server stops generating it. */
   const cancelSummary = () => {
     clearSummaryTimer();
@@ -181,7 +190,7 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
 
   useEffect(() => {
     return () => {
-      if (debounceRef.current != null) window.clearTimeout(debounceRef.current);
+      cancelPendingSearch();
       clearSummaryTimer();
       // Removed from the page (destroy, or a new init on the same container)
       summaryAbortRef.current?.abort();
@@ -428,7 +437,7 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
     lastChangeAtRef.current = Date.now();
     // Still typing: the summary waits for the pause
     clearSummaryTimer();
-    if (debounceRef.current != null) window.clearTimeout(debounceRef.current);
+    cancelPendingSearch();
     // An emptied field clears at once; a search waits for the visitor to stop typing
     if (!raw.trim()) {
       void runSearch('', null);
@@ -449,10 +458,7 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
     const q = query.value;
     if (!q.trim()) return;
     const waiting = debounceRef.current != null;
-    if (waiting) {
-      window.clearTimeout(debounceRef.current!);
-      debounceRef.current = null;
-    }
+    cancelPendingSearch();
     // A search still waiting out its delay, one that failed (so the visitor can try again), or
     // results shown for another query: search now
     if (waiting || errorMsg.value || lastQueryRef.current !== q) {
@@ -475,7 +481,7 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
     activeChip.value = next;
     lastChangeAtRef.current = Date.now();
     // This search covers the text typed so far: a search still waiting to run would drop the filter
-    if (debounceRef.current != null) window.clearTimeout(debounceRef.current);
+    cancelPendingSearch();
     config.onEvent?.({
       type: 'search:facet_toggled',
       payload: { field, value, selected: !sameChip },
@@ -489,7 +495,7 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
 
   /** Inline mode's clear (×) button: empties the field and the results at once. */
   const clearSearch = () => {
-    if (debounceRef.current != null) window.clearTimeout(debounceRef.current);
+    cancelPendingSearch();
     query.value = '';
     activeChip.value = null;
     void runSearch('', null);
@@ -508,8 +514,8 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
 
   const onInputKeyDown = (e: KeyboardEvent) => {
     // Keys that pick or confirm an input-method composition (Japanese, Chinese, ...) belong
-    // to the input method. Safari reports the confirming Enter with keyCode 229 only
-    if (e.isComposing || e.keyCode === 229) return;
+    // to the input method
+    if (e.isComposing) return;
     const r = results.value;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();

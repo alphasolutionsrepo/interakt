@@ -150,10 +150,7 @@ describe('search widget: Enter and clicks', () => {
     expect(root().querySelectorAll('.ik-result')[0].classList.contains('ik-result--selected')).toBe(true);
   });
 
-  it.each([
-    ['isComposing', { isComposing: true }],
-    ['keyCode 229 (Safari)', { keyCode: 229 }],
-  ])('an Enter or arrow that belongs to an input method (%s) is left to it', async (_label, extra) => {
+  it('an Enter or arrow that belongs to an input-method composition is left to it', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     const counts = stubServer();
     await mount({ aiSummary: false });
@@ -162,7 +159,7 @@ describe('search widget: Enter and clicks', () => {
     press('ArrowDown');
     await flush();
     const composing = (key: string) =>
-      input().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...extra }));
+      input().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, isComposing: true }));
     composing('ArrowDown');
     composing('Enter');
     await flush(50);
@@ -298,6 +295,34 @@ describe('search widget: the pointer and the search button', () => {
 
     expect(open).not.toHaveBeenCalled();
     expect(root().querySelectorAll('.ik-result')).toHaveLength(3);
+  });
+
+  it('the pointer leaving a result takes its highlight away', async () => {
+    stubServer();
+    await mount({ aiSummary: false });
+    setValue('shoes');
+    await flush(500);
+    const second = root().querySelectorAll('.ik-result')[1] as HTMLElement;
+    second.dispatchEvent(new MouseEvent('mouseenter'));
+    await flush();
+    expect(second.classList.contains('ik-result--hover')).toBe(true);
+    second.dispatchEvent(new MouseEvent('mouseleave'));
+    await flush();
+    expect(root().querySelector('.ik-result--hover')).toBeNull();
+  });
+
+  it.each(['Enter', 'the search button'])('%s on an empty field searches nothing and asks for no summary', async (how) => {
+    const counts = stubServer();
+    await mount();
+    setValue('   ');
+    await flush(50);
+    const searchesBefore = counts.searches.length;
+    if (how === 'Enter') press('Enter');
+    else (root().querySelector('.ik-search-btn') as HTMLButtonElement).click();
+    await flush(SUMMARY_STARTS);
+    expect(counts.searches.filter((q) => q.trim())).toEqual([]);
+    expect(counts.searches.length).toBe(searchesBefore);
+    expect(counts.summaries).toBe(0);
   });
 
   it('ArrowDown after hovering selects the first result and Enter opens it', async () => {
@@ -437,6 +462,43 @@ describe('search widget: trying again, and the focus', () => {
     await flush(100);
     const acme = [{ field: 'brand', operator: 'eq', value: 'Acme' }];
     expect(sent).toEqual([null, acme, acme]);
+  });
+
+  it('a category chosen during the typing pause: a later Enter does not search or summarize again', async () => {
+    const counts = { searches: 0, summaries: 0 };
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url.endsWith('/api/v1/search')) {
+        counts.searches++;
+        const facets = [{ field: 'brand', type: 'terms', buckets: [{ key: 'Acme', count: 2 }, { key: 'Bolt', count: 1 }] }];
+        return new Response(JSON.stringify({ success: true, data: { results: hits, total: { value: 3 }, facets } }), { status: 200 });
+      }
+      if (url.endsWith('/api/v1/summarize')) {
+        counts.summaries++;
+        return new Response(new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(sse({ type: 'content', text: 'Fine.' }));
+            controller.enqueue(encoder.encode('data: [DONE]\n\n'));
+            controller.close();
+          },
+        }), { status: 200, headers: { 'Content-Type': 'text/event-stream' } });
+      }
+      return new Response('{}', { status: 200 });
+    }));
+    await mount();
+    setValue('shoes');
+    await flush(500);
+    setValue('shoes red'); // the chips from the first results are still shown
+    await flush(50); // still inside the typing pause
+    const chip = [...root().querySelectorAll<HTMLButtonElement>('.ik-chip--facet')].find((b) => b.textContent?.includes('Acme'))!;
+    chip.click();
+    await flush(SUMMARY_STARTS + 200);
+    expect(root().querySelector('.ik-summary')?.textContent).toContain('Fine.');
+    const before = { ...counts };
+
+    press('Enter');
+    await flush(SUMMARY_STARTS + 200);
+    expect(counts).toEqual(before);
+    expect(root().querySelector('.ik-summary')?.textContent).toContain('Fine.');
   });
 });
 
