@@ -457,7 +457,8 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
     // results shown for another query: search now
     if (waiting || errorMsg.value || lastQueryRef.current !== q) {
       lastChangeAtRef.current = 0; // the summary follows the results at once
-      void runSearch(q, null);
+      // With the category chip shown as chosen (typing already cleared it for a new query)
+      void runSearch(q);
     } else if (!summaryOnClick) {
       startSummaryNow(lastQueryRef.current);
     }

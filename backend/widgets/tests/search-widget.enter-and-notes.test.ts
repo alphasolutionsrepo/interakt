@@ -364,4 +364,34 @@ describe('search widget: trying again, and the focus', () => {
     await flush(100);
     expect(root().activeElement).toBe(input());
   });
+
+  it('after a failed search with a category chosen, Enter searches again with that category', async () => {
+    const sent: Array<unknown> = [];
+    let failNextFiltered = true;
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : {};
+      if (url.endsWith('/api/v1/search')) {
+        sent.push(body.filters ?? null);
+        if (body.filters && failNextFiltered) {
+          failNextFiltered = false;
+          return new Response('{}', { status: 500 });
+        }
+        const facets = [{ field: 'brand', type: 'terms', buckets: [{ key: 'Acme', count: 2 }, { key: 'Bolt', count: 1 }] }];
+        return new Response(JSON.stringify({ success: true, data: { results: hits, total: { value: 3 }, facets } }), { status: 200 });
+      }
+      if (url.endsWith('/api/v1/autocomplete')) return new Response('{}', { status: 200 });
+      return new Response('{}', { status: 404 });
+    }));
+    await mount();
+    setValue('shoes');
+    await flush(500);
+    const chip = [...root().querySelectorAll<HTMLButtonElement>('.ik-chip--facet')].find((b) => b.textContent?.includes('Acme'))!;
+    chip.click();
+    await flush(100);
+    press('Enter');
+    await flush(100);
+    const acme = [{ field: 'brand', operator: 'eq', value: 'Acme' }];
+    expect(sent).toEqual([null, acme, acme]);
+  });
 });
+
