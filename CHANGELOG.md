@@ -96,6 +96,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- When an AI app needs write access, its message now gives the Connected AI apps page's address and says to click your initials at the top right, then Connected AI apps; it used to point to a My account item the user menu doesn't have. The menu button shows the first letter of the email address when a person has no name set.
 - Analytics counts an assistant's searches once. Its searches from before searches were stored still count, added to the stored ones, and the search that started storing isn't counted twice. A period that starts after searches were stored counts the stored ones only. When nothing in the period is stored, all its searches come from its Search tool calls, as before, and the overview no longer reads all of an experience's searches on each load.
 - The experience comparison rates an assistant's zero results by the same rule, so it agrees with the overview.
 - A tool call that threw or had no parameters is recorded as a failed call of its tool, not a Search tool call that ran. A failed Search tool call isn't a zero-result search, so the no-result rate stays within 100%. The analytics Ask chat no longer counts a failed search as successful.

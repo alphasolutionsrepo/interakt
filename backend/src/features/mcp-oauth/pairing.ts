@@ -23,7 +23,7 @@ import { timingSafeEqual, randomInt } from 'node:crypto';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 
 import { PostgresOAuthAdapter } from './oauth-adapter';
-import { PAIRING } from './oauth-config';
+import { CONNECTED_AI_APPS_HREF, CONNECTED_AI_APPS_WAY, PAIRING, publicBaseUrl } from './oauth-config';
 
 import { db } from '@/db/index';
 import { oauthRecords } from '@/db/schema/oauth-records.schema';
@@ -135,5 +135,5 @@ export async function pairingStates(grantIds: string[]): Promise<Map<string, Cha
 export function codeInstructions(appName: string, code: string, secondsLeft: number): string {
   const minutes = Math.ceil(secondsLeft / 60);
   const works = minutes >= PAIRING.codeMinutes ? `${PAIRING.codeMinutes} minutes` : `${minutes} more minute${minutes === 1 ? '' : 's'}`;
-  return `This connection is read-only. To grant ${appName} write access for ${PAIRING.writeAccessDays} days, the person who signed in enters this code in Interakt → My account → Connected AI apps: ${showCode(code)}. The code expires in ${works}.`;
+  return `This connection is read-only. To grant ${appName} write access for ${PAIRING.writeAccessDays} days, the person who signed in opens ${publicBaseUrl()}${CONNECTED_AI_APPS_HREF} (in Interakt, ${CONNECTED_AI_APPS_WAY}) and enters this code: ${showCode(code)}. The code expires in ${works}.`;
 }
