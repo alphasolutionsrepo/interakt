@@ -1,6 +1,7 @@
 'use client';
 
 import { BarChart3 } from 'lucide-react';
+import { useState } from 'react';
 
 import { RESULT_PERIOD_DAYS } from '@/features/prompt-templates/prompt-template.results.constants';
 
@@ -10,7 +11,9 @@ import { emptyMessage, hasAnyCalls, resultRows } from '../_lib/results-display';
 
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 
 // ============================================================================
@@ -59,14 +62,18 @@ export function ResultsTable({ results }: { results: PromptResults }) {
         </TableBody>
       </Table>
       <p className="text-xs text-muted-foreground">
-        Counts answers to visitors. Admin test chats and the playground are left out. Times are the middle value; answers a visitor left unfinished are not counted.
+        {results.includesTests
+          ? 'Counts answers to visitors, plus admin test chats and the playground.'
+          : 'Counts answers to visitors. Admin test chats and the playground are left out; switch on "Include admin tests" to add them.'}
+        {' '}Times are the middle value; answers a visitor left unfinished are not counted.
       </p>
     </div>
   );
 }
 
 export function ResultsByVersion({ templateId, days, onDaysChange }: { templateId: string; days: number; onDaysChange: (days: number) => void }) {
-  const { results, isLoading, isError } = usePromptResults(templateId, days);
+  const [includeTests, setIncludeTests] = useState(false);
+  const { results, isLoading, isError } = usePromptResults(templateId, days, includeTests);
 
   return (
     <Card>
@@ -75,16 +82,22 @@ export function ResultsByVersion({ templateId, days, onDaysChange }: { templateI
           <BarChart3 className="size-4" />
           Results by version
         </CardTitle>
-        <Select value={String(days)} onValueChange={(v) => onDaysChange(Number(v))}>
-          <SelectTrigger className="w-[150px] h-8 text-xs" aria-label="Period">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {RESULT_PERIOD_DAYS.map((d) => (
-              <SelectItem key={d} value={String(d)}>Last {d} days</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2">
+            <Switch id="results-include-tests" checked={includeTests} onCheckedChange={setIncludeTests} />
+            <Label htmlFor="results-include-tests" className="text-xs font-normal">Include admin tests</Label>
+          </div>
+          <Select value={String(days)} onValueChange={(v) => onDaysChange(Number(v))}>
+            <SelectTrigger className="w-[150px] h-8 text-xs" aria-label="Period">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {RESULT_PERIOD_DAYS.map((d) => (
+                <SelectItem key={d} value={String(d)}>Last {d} days</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
       </CardHeader>
       <CardContent>
         {isLoading && <p className="text-sm text-muted-foreground py-4">Loading results...</p>}

@@ -703,6 +703,9 @@ export async function* streamChat(
         if (config && !failed) {
             const complete = lastChunk?.done === true;
             const cancelled = !complete && (!ended || options?.signal?.aborted === true);
+            // The stream ran out with no final chunk and nobody cancelled: the answer was cut
+            // short, so it is not a finished call (results do not count it as one)
+            const cutShort = !complete && !cancelled;
             const usage = complete
                 ? lastChunk!.usage
                 : estimateChatUsage(messages, streamedText, config.modelKey);
@@ -719,7 +722,8 @@ export async function* streamChat(
                 durationMs: Date.now() - startTime,
                 // None when no text arrived (e.g. cancelled while the model read the prompt)
                 timeToFirstToken: firstChunkTime.value || undefined,
-                success: true,
+                success: !cutShort,
+                ...(cutShort && { errorCode: 'NETWORK_ERROR', errorMessage: 'The stream ended before the model finished' }),
                 ...usageContext(options),
                 metadata: {
                     ...options?.usageMetadata?.(),

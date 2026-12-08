@@ -8,7 +8,7 @@
  * first words.
  */
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createAnalyticsTestDb, type AnalyticsTestDb } from '@/shared/test/analytics-test-db';
 
@@ -32,6 +32,7 @@ vi.mock('@/features/ai-providers/ai-providers.service', () => ({
 import { aiUsageEvents } from '@/db/analytics-schema';
 
 import { flushAnalytics } from './ai-service.analytics';
+import { OllamaAdapter } from './adapters';
 import { chat, streamChat } from './ai-service.service';
 
 import { clearQueues, forceFlush, stopAnalyticsCollector } from '@/features/analytics/analytics-collector';
@@ -72,6 +73,7 @@ beforeEach(async () => {
   clearQueues();
   await testDb.reset();
 });
+afterEach(() => vi.restoreAllMocks());
 afterAll(async () => {
   vi.unstubAllGlobals();
   await stopAnalyticsCollector();
@@ -111,5 +113,91 @@ describe('prompt version on the usage row', () => {
     const [row] = await rows();
     expect(row.success).toBe(false);
     expect(row.prompts).toEqual([planner]);
+  });
+
+  it('stores none, not an empty list, for a call whose prompts list is empty', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{"message":{"content":"{}"},"done":true,"prompt_eval_count":10,"eval_count":2}\n')));
+    await chat([{ role: 'user', content: 'Hi' }], { providerId: PROVIDER, modelId: 7, feature: 'topic_gate', prompts: [] });
+
+    const [row] = await rows();
+    expect(row.prompts).toBeNull();
+  });
+
+  it('keeps the prompt on a chat call the caller cancelled, counted as cancelled', async () => {
+    const abort = new AbortController();
+    vi.stubGlobal('fetch', vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new DOMException('aborted', 'AbortError')));
+    })));
+    const call = chat([{ role: 'user', content: 'Hi' }], { providerId: PROVIDER, modelId: 7, feature: 'turn-planner', prompts: summaryPrompts, signal: abort.signal });
+    setTimeout(() => abort.abort(), 20);
+    await expect(call).rejects.toThrow();
+
+    const [row] = await rows();
+    expect(row.prompts).toEqual(summaryPrompts);
+    expect(row.requestMetadata).toMatchObject({ cancelled: true });
+  });
+
+  it('keeps the prompts on a stream the caller walked away from, counted as cancelled', async () => {
+    vi.stubGlobal('fetch', slowStart(0));
+    for await (const chunk of streamChat([{ role: 'user', content: 'Summarize' }], {
+      providerId: PROVIDER, modelId: 7, feature: 'search_experience_summary', prompts: summaryPrompts,
+    })) { void chunk; break; }
+
+    const [row] = await rows();
+    expect(row.prompts).toEqual(summaryPrompts);
+    expect(row.requestMetadata).toMatchObject({ cancelled: true });
+  });
+
+  it('keeps the prompts on a stream that failed, so a bad version shows its failures', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{"error":"bad request"}', { status: 400 })));
+    await expect((async () => {
+      for await (const chunk of streamChat([{ role: 'user', content: 'Summarize' }], {
+        providerId: PROVIDER, modelId: 7, feature: 'search_experience_summary', prompts: summaryPrompts,
+      })) void chunk;
+    })()).rejects.toThrow();
+
+    const [row] = await rows();
+    expect(row.success).toBe(false);
+    expect(row.prompts).toEqual(summaryPrompts);
+  });
+});
+
+describe('a stream that stops before its final chunk', () => {
+  const endsEarly = () => vi.spyOn(OllamaAdapter.prototype, 'streamChat').mockImplementation(async function* () {
+    yield { content: 'Denim', done: false };
+  });
+  const run = async (signal?: AbortSignal) => {
+    for await (const chunk of streamChat([{ role: 'user', content: 'Summarize' }], {
+      providerId: PROVIDER, modelId: 7, feature: 'search_experience_summary', prompts: summaryPrompts, signal,
+    })) void chunk;
+  };
+
+  it('is stored as not successful when nobody cancelled it, so results do not count it as a finished answer', async () => {
+    endsEarly();
+    await run();
+
+    const [row] = await rows();
+    expect(row.success).toBe(false);
+    expect(row.errorCode).toBe('NETWORK_ERROR');
+    expect(row.prompts).toEqual(summaryPrompts);
+    expect(row.requestMetadata).toMatchObject({ usageEstimated: true });
+    expect(row.requestMetadata).not.toMatchObject({ cancelled: true });
+  });
+
+  it('is a cancelled call, not a failure, when the caller aborted', async () => {
+    endsEarly();
+    const abort = new AbortController();
+    abort.abort();
+    await run(abort.signal);
+
+    const [row] = await rows();
+    expect(row.success).toBe(true);
+    expect(row.requestMetadata).toMatchObject({ cancelled: true });
+  });
+
+  it('a stream that finishes normally is still a success', async () => {
+    vi.stubGlobal('fetch', slowStart(0));
+    await run();
+    expect((await rows())[0]).toMatchObject({ success: true });
   });
 });

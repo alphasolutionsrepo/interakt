@@ -4,12 +4,25 @@
 
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { PromptResults, VersionResults } from '../_lib/api-client';
+const hook = vi.hoisted(() => ({
+  state: { results: undefined, isLoading: false, isError: false } as { results: unknown; isLoading: boolean; isError: boolean },
+  calls: [] as Array<[string, number, boolean]>,
+}));
+vi.mock('../_lib/hooks/usePromptTemplates', () => ({
+  usePromptResults: (id: string, days: number, includeTests: boolean) => {
+    hook.calls.push([id, days, includeTests]);
+    return hook.state;
+  },
+}));
+
+import { RESULT_PERIOD_DAYS } from '@/features/prompt-templates/prompt-template.results.constants';
+
+import { resultsUrl, type PromptResults, type VersionResults } from '../_lib/api-client';
 import { emptyMessage, resultRows } from '../_lib/results-display';
 
-import { ResultsTable } from './ResultsByVersion';
+import { ResultsByVersion, ResultsTable } from './ResultsByVersion';
 
 const version = (over: Partial<VersionResults>): VersionResults => ({
   templateId: 'tpl', version: 1, isLive: false, calls: 0,
@@ -62,5 +75,58 @@ describe('results table', () => {
     expect(out).toContain('No answers recorded for this prompt yet in the last 30 days.');
     expect(out).not.toContain('<table');
     expect(emptyMessage(7)).toBe('No answers recorded for this prompt yet in the last 7 days.');
+  });
+});
+
+describe('results card', () => {
+  const card = (days = 30) => renderToStaticMarkup(createElement(ResultsByVersion, { templateId: 'tpl-1', days, onDaysChange: () => {} }));
+  beforeEach(() => {
+    hook.state = { results: undefined, isLoading: false, isError: false };
+    hook.calls = [];
+  });
+
+  it('says it is loading, and shows no table yet', () => {
+    hook.state = { results: undefined, isLoading: true, isError: false };
+    const out = card();
+    expect(out).toContain('Loading results...');
+    expect(out).not.toContain('<table');
+  });
+
+  it('says in plain words when the results could not be loaded', () => {
+    hook.state = { results: undefined, isLoading: false, isError: true };
+    const out = card();
+    expect(out).toContain('The results could not be loaded. Try again in a moment.');
+    expect(out).not.toContain('Loading results');
+  });
+
+  it('shows the table once the results are in, with the period and the admin-tests switch beside it', () => {
+    hook.state = { results: results(summaryVersions, 7), isLoading: false, isError: false };
+    const out = card(7);
+    expect(out).toContain('Results by version');
+    expect(out).toContain('aria-label="Period"');
+    // The period chosen on the page is the period asked for, and the choices are the three the API accepts
+    expect(hook.calls).toEqual([['tpl-1', 7, false]]);
+    expect([...RESULT_PERIOD_DAYS]).toEqual([7, 30, 90]);
+    expect(out).toContain('Include admin tests');
+    expect(out).toContain('<table');
+  });
+
+  it('asks for visitor answers only until the switch is turned on (off by default)', () => {
+    card();
+    expect(hook.calls).toEqual([['tpl-1', 30, false]]);
+    expect(renderToStaticMarkup(createElement(ResultsByVersion, { templateId: 'tpl-1', days: 30, onDaysChange: () => {} }))).toContain('aria-checked="false"');
+  });
+
+  it('turns the note to match: admin tests left out, or added', () => {
+    expect(html(results(summaryVersions))).toContain('Admin test chats and the playground are left out; switch on &quot;Include admin tests&quot;');
+    expect(html({ ...results(summaryVersions), includesTests: true })).toContain('plus admin test chats and the playground');
+  });
+});
+
+describe('results address', () => {
+  it('sends includeTests only when switched on', () => {
+    expect(resultsUrl('abc', 30)).toBe('/api/prompt-templates/abc/results?days=30');
+    expect(resultsUrl('abc', 7, false)).toBe('/api/prompt-templates/abc/results?days=7');
+    expect(resultsUrl('abc', 90, true)).toBe('/api/prompt-templates/abc/results?days=90&includeTests=true');
   });
 });

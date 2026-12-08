@@ -739,6 +739,30 @@ describe('review round 2', () => {
     await testDb.db.execute(sql`DELETE FROM prompt_templates WHERE id = ${template.id}`);
   });
 
+  it('answers the results of a prompt version with the right status for every kind of request', async () => {
+    const inserted = await testDb.db.execute(sql`INSERT INTO prompt_templates (step, version, label, content, metadata, is_system_default) VALUES ('query_rewrite', 97, ${`Results query ${n}`}, 'text', '{"variables":[],"sections":[]}', true) RETURNING id`);
+    const id = (inserted as unknown as { rows: Array<{ id: string }> }).rows[0].id;
+    const get = (path: string, tid = id) => call(promptResultsRoute.GET, 'GET', `/api/prompt-templates/${tid}/results${path}`, undefined, { id: tid });
+    as(await makeUser(await makeRole(`Prompt viewers query ${n}`, ['prompts:view'])));
+
+    // No query: the last 30 days, visitors only
+    expect((await get('')).body?.data).toMatchObject({ days: 30, includesTests: false });
+    // Each period the page offers; nothing else
+    for (const days of [7, 30, 90]) expect((await get(`?days=${days}`)).body?.data).toMatchObject({ days });
+    for (const days of ['14', '0', '-7', 'abc', '30.5']) expect((await get(`?days=${days}`)).status, days).toBe(400);
+    // Admin tests: only the two spellings count, and the answer says what it counted
+    expect((await get('?includeTests=true')).body?.data).toMatchObject({ includesTests: true });
+    expect((await get('?includeTests=false')).body?.data).toMatchObject({ includesTests: false });
+    expect((await get('?includeTests=yes')).status).toBe(400);
+    // Not a prompt: a made-up id and an id that is not an id at all
+    expect((await get('?days=30', '11111111-1111-4111-8111-111111111111')).status).toBe(404);
+    expect((await get('?days=30', 'not-an-id')).status).toBe(404);
+    // Signed out
+    as(null);
+    expect((await get('?days=30')).status).toBe(401);
+    await testDb.db.execute(sql`DELETE FROM prompt_templates WHERE id = ${id}`);
+  });
+
   it("lets a chat editor load the lists the experience's pickers choose from, and nothing more", async () => {
     as(await makeUser(await makeRole(`Chat editors ${n}`, ['ai-experiences:edit'])));
     expect((await call(allToolsRoute.GET, 'GET', '/api/tools/all')).status).toBe(200);
