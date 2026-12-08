@@ -233,6 +233,9 @@ describe('a finished summary', () => {
     ['another language', request({ language: 'da' })],
     ['another instruction', request({ instruction: 'Be brief' })],
     ['inline citations', request({ citations: 'inline' })],
+    // Same text, so the same prompt: the links and ids the visitor is sent differ
+    ['the same result with another link', request({ results: [{ id: 'p1', index: { id: 'i', name: 'i' }, fields: { name: 'Jeans' }, url: 'https://elsewhere.test/jeans' }] })],
+    ['the same result under another id', request({ results: [{ id: 'p9', index: { id: 'i', name: 'i' }, fields: { name: 'Jeans' } }] })],
   ])('is not reused for %s', async (_name, other) => {
     await answered();
     const next = prepareSummary(experience(), other);

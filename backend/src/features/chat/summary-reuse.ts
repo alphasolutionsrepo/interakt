@@ -35,12 +35,14 @@ export interface SummaryKeyInput {
   citations: 'inline' | 'plain';
   /** The system and user prompt: the query, the result text, the language line and any instruction */
   messages: ChatMessage[];
+  /** What the client is sent besides the text: each source's id, index, title and link (a link is not in the prompt) */
+  sources: unknown[];
 }
 
 /** A key for an exact model input (sha256, so nothing of the prompt is kept in the key) */
 export function summaryKey(input: SummaryKeyInput): string {
   return createHash('sha256').update(JSON.stringify([
-    input.experienceId, input.providerId ?? null, input.modelId ?? null, input.maxTokens, input.temperature, input.citations, input.messages,
+    input.experienceId, input.providerId ?? null, input.modelId ?? null, input.maxTokens, input.temperature, input.citations, input.messages, input.sources,
   ])).digest('hex');
 }
 

@@ -124,6 +124,8 @@ export function prepareSummary(
     temperature: SUMMARY_TEMPERATURE,
     citations: validated.citations === 'inline' ? 'inline' : 'plain',
     messages,
+    // The links and ids the client gets are part of the answer, though the model never reads them
+    sources: sources.map(toDocumentReference),
   });
   const shared = key ? storedSummary(key) ?? runningSummary(key) : undefined;
 
