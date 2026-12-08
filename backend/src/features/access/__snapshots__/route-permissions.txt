@@ -150,6 +150,7 @@ PUT    /api/search-experiences/[id]/indexes/[indexId]  search-experiences:edit  
 DELETE /api/search-experiences/[id]/indexes/[indexId]  search-experiences:edit  +built-in  [search]
 POST   /api/search-experiences/[id]/preview  search-experiences:edit  +built-in  [search]
 DELETE /api/search-experiences/[id]/preview  search-experiences:edit  +built-in  [search]
+GET    /api/search-experiences/[id]/summaries-today  search-experiences:view  [search]
 POST   /api/search-experiences/[id]/token  search-experiences:edit  +built-in  [search]
 GET    /api/search-experiences/check-slug  search-experiences:view  [search]
 POST   /api/search-experiences/generate-instructions  playground:use  [ai-summaries]

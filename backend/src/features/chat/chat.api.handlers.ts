@@ -16,6 +16,7 @@ import { createSummaryStream } from './summary-stream';
 import { withAnalyticsSource } from '@/features/analytics/analytics-source-context';
 import { analyticsSourceOfTokenCaller } from '@/features/auth/token-or-session';
 import { createCorsHeaders, openPublicRequest, withCors } from '@/features/search-experience/access-token.middleware';
+import { refuseOverDailyCap } from '@/features/search-experience/summary-daily-cap';
 import {
   summarizeAPIRequestSchema,
 } from '@/features/search-experience/search-experience.schemas';
@@ -57,6 +58,10 @@ export async function handleSummarize(request: NextRequest): Promise<Response> {
   try {
     const body = await readJsonBody(request);
     const validated = summarizeAPIRequestSchema.parse(body);
+
+    // The daily cap on the experience's summaries (the search itself is never capped)
+    const overCap = await refuseOverDailyCap(experience);
+    if (overCap) return withCors(apiResponse.tooManyRequests(overCap.retryAfter, overCap.message), experience, origin);
 
     // The summary's model call records where it came from (the stream starts inside this;
     // the admin's own Widget playground is test traffic)

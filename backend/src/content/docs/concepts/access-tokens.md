@@ -89,11 +89,13 @@ CORS doesn't apply to server-to-server requests — the Origin header is set by 
 Set on the experience, and applied to every request made with its token.
 
 - **Per minute, for each client** — search experiences: searches per minute, `searchPerMinute` (default 60; autocomplete and document reads count too), and AI summaries per minute, `summaryPerMinute`, counted apart (default 30, or `searchPerMinute` when that is lower). AI experiences: chats per minute (default 60).
-- **Per day, for the whole experience** — AI experiences: chat messages per day (default 10,000).
+- **Per day, for the whole experience** — search experiences: AI summaries per day, `requestsPerDay` (default 5,000), counting every summary of the experience: visitors with its token, tests in the playground and AI apps trying it. The day is the calendar day in UTC, and past the limit the search keeps working without a summary until midnight UTC. AI experiences: chat messages per day (default 10,000).
+
+A search experience's three limits are on its edit page, **Security** tab, and its page shows how many AI summaries it made today.
 
 Loading the widget's settings and fetching the embed snippet aren't counted towards either limit.
 
-Exceeding a limit returns HTTP 429 with a `Retry-After` header. Your app should back off and retry. Limits are counted in memory on each server instance.
+Exceeding a limit returns HTTP 429 with a `Retry-After` header. Your app should back off and retry. Limits are counted in memory on each server instance. The daily AI-summary limit is shared: each instance adds its count to the database every 30 seconds and reads back the total, so with several instances it can be passed by what the others count in that time.
 
 A client is the address added by a proxy you run, never one the caller wrote itself. Set `CLIENT_IP_SOURCE` for what is in front of Interakt:
 
