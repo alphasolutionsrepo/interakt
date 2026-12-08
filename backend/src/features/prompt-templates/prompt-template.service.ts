@@ -8,7 +8,7 @@
 
 import { AccessDeniedError } from '@/features/access/access-policy';
 import { PROMPT_DEFAULT_REFUSAL } from '@/features/access/permissions';
-import { NotFoundError, ValidationError } from '@/shared/errors/app-error';
+import { ConflictError, NotFoundError, ValidationError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
 import { contentProblems } from './prompt-template.content-check';
 import { isOperatorChosen } from './prompt-template.operator-chosen';
@@ -18,6 +18,16 @@ import { SYSTEM_DEFAULT_TEMPLATES } from './prompt-template.defaults';
 import type { PromptTemplateStep } from './prompt-template.types';
 
 const logger = createLogger('prompt-template-service');
+
+/** A save that still collided after its retries (others saving at the same moment) is a 409, not a 500. */
+async function saveOrConflict<T>(save: () => Promise<T>): Promise<T> {
+  try {
+    return await save();
+  } catch (error) {
+    if (repo.isDuplicateError(error)) throw new ConflictError('Someone else saved a version of this prompt at the same moment. Please try again.');
+    throw error;
+  }
+}
 
 // ============================================================================
 // READ
@@ -87,7 +97,7 @@ export async function createVersion(input: {
   const problems = contentProblems(parent.step, input.content);
   if (problems.length > 0) throw new ValidationError(problems.join(' '));
 
-  const newVersion = (await repo.createNextVersion(
+  const newVersion = (await saveOrConflict(() => repo.createNextVersion(
     {
       step: parent.step,
       parentId: parent.id,
@@ -98,7 +108,7 @@ export async function createVersion(input: {
       createdBy: input.createdBy,
     },
     input.makeDefault ? { promote: { by: input.createdBy } } : {},
-  ))!;
+  )))!;
   if (input.makeDefault) invalidateTemplateCacheForStep(newVersion.step as PromptTemplateStep);
 
   logger.info('New template version created', {

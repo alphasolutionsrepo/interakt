@@ -79,6 +79,10 @@ describe('migration 0055: one number per version and one default per step', () =
       row(`${A}23`, 'response_synthesis', 1, false, '2026-11-01'),
       row(`${A}24`, 'response_synthesis', 2, true, '2026-11-02'),
       row(`${A}25`, 'param_extraction', 1, true, '2026-11-01'),
+      // A newer version a person saved and never made live: says nothing about who chose the default
+      row(`${A}26`, 'response_synthesis_direct', 1, true, '2026-11-01'),
+      row(`${A}27`, 'response_synthesis_direct', 2, false, '2026-11-03'),
+      `UPDATE prompt_templates SET created_by = '${A}99' WHERE id = '${A}27';`,
     ].join('\n'));
     await production.exec(sqlOf(MIGRATION));
     await rolledBack.exec(sqlOf(MIGRATION));
@@ -116,13 +120,13 @@ describe('migration 0055: one number per version and one default per step', () =
     }
   });
 
-  it('marks a default that is not its step\'s highest version as chosen (promoted_at = updated_at), and no other', async () => {
+  it('marks a default with a newer shipped version as chosen (promoted_at = updated_at), and no other: not one with only a newer version a person saved', async () => {
     const { rows } = await rolledBack.query<{ id: string; promoted_at: Date | null; updated_at: Date }>(
       `SELECT id, promoted_at, updated_at FROM prompt_templates ORDER BY id`,
     );
     const byId = Object.fromEntries(rows.map((r) => [r.id.slice(-2), r]));
     expect(byId['21'].promoted_at).toEqual(byId['21'].updated_at);
-    for (const id of ['22', '23', '24', '25']) expect(byId[id].promoted_at).toBeNull();
+    for (const id of ['22', '23', '24', '25', '26', '27']) expect(byId[id].promoted_at).toBeNull();
   });
 
   it('keeps that rolled-back default when the seeder runs with newer shipped text, and upgrades an untouched one', async () => {

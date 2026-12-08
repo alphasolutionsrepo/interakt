@@ -28,12 +28,17 @@ WHERE "is_system_default"
     WHERE "is_system_default"
     ORDER BY step, "updated_at" DESC, "created_at" DESC, id
   );--> statement-breakpoint
--- 3. A default that is not its step's highest version can only be there because a person rolled
---    back to it. Rollbacks before this migration recorded nobody, so mark them as chosen: the
---    seeder leaves rows with promoted_at set alone.
+-- 3. A default with a newer shipped version (one the seeder made, created_by null) can only be
+--    there because a person rolled back to it: the seeder always makes its newest version the
+--    default. Rollbacks before this migration recorded nobody, so mark them as chosen; the seeder
+--    leaves rows with promoted_at set alone. A newer version a person saved but never made live
+--    says nothing about the default, so it doesn't count.
 UPDATE "prompt_templates" p SET "promoted_at" = p."updated_at"
 WHERE p."is_system_default"
   AND p."promoted_at" IS NULL
-  AND p."version" < (SELECT MAX(q."version") FROM "prompt_templates" q WHERE q."step" = p."step");--> statement-breakpoint
+  AND EXISTS (
+    SELECT 1 FROM "prompt_templates" q
+    WHERE q."step" = p."step" AND q."version" > p."version" AND q."created_by" IS NULL
+  );--> statement-breakpoint
 CREATE UNIQUE INDEX "pt_step_version_unique" ON "prompt_templates" USING btree ("step","version");--> statement-breakpoint
 CREATE UNIQUE INDEX "pt_one_default_per_step" ON "prompt_templates" USING btree ("step") WHERE "prompt_templates"."is_system_default";

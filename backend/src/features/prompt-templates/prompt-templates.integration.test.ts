@@ -298,6 +298,19 @@ describe('new versions', () => {
     const res = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: '99999999-9999-4999-8999-999999999999', content: plannerText() });
     expect(res.status).toBe(404);
   });
+
+  it('answer 409 (try again), not 500, when saves at the same moment still collide after the retries', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    const spy = vi.spyOn(repo, 'createNextVersion').mockRejectedValue(Object.assign(new Error('duplicate key'), { code: '23505' }));
+    try {
+      const res = await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText() });
+      expect(res.status).toBe(409);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 describe('who may change prompts', () => {
