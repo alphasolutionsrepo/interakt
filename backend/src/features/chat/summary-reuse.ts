@@ -87,6 +87,8 @@ export class SummaryRun {
   private settle!: () => void;
   /** When a stored answer stops being reused (set when it is stored) */
   expiresAt = 0;
+  /** The store's generation when the run started: a clear since then means its settings may be out of date */
+  readonly generation = reuse().generation;
 
   constructor(readonly key: string | null) {
     this.settled = new Promise((resolve) => { this.settle = resolve; });
@@ -170,20 +172,27 @@ export class SummaryRun {
 // ── The runs and the store, on globalThis ───────────────────────────────────
 
 interface Reuse {
+  /** Goes up on every clear */
+  generation: number;
   running: Map<string, SummaryRun>;
   /** Insertion order is age: the first is the oldest */
   stored: Map<string, SummaryRun>;
 }
 
 const holder = globalThis as typeof globalThis & { __interaktSummaryReuse?: Reuse };
-const reuse = (): Reuse => (holder.__interaktSummaryReuse ??= { running: new Map(), stored: new Map() });
+const reuse = (): Reuse => {
+  const store = (holder.__interaktSummaryReuse ??= { generation: 0, running: new Map(), stored: new Map() });
+  store.generation ??= 0; // a store made by an earlier copy of this module (dev reload)
+  return store;
+};
 
 function forgetRunning(run: SummaryRun): void {
   if (run.key && reuse().running.get(run.key) === run) reuse().running.delete(run.key);
 }
 
 function remember(run: SummaryRun): void {
-  if (!run.key) return;
+  // Started before a provider or model change: its answer may come from the old settings
+  if (!run.key || run.generation !== reuse().generation) return;
   const { stored } = reuse();
   run.expiresAt = Date.now() + SUMMARY_REUSE_MS;
   stored.delete(run.key);
@@ -206,9 +215,15 @@ export function storedSummary(key: string): SummaryRun | undefined {
   return run;
 }
 
-/** Drops every stored answer (a provider or model was changed); running summaries are left to finish */
+/**
+ * Drops every stored answer (a provider or model was changed). Summaries being written now finish
+ * for the visitors already reading them, but are not stored, and new requests do not join them.
+ */
 export function clearStoredSummaries(): void {
-  reuse().stored.clear();
+  const store = reuse();
+  store.generation++;
+  store.stored.clear();
+  store.running.clear();
 }
 
 /** An identical summary being written now, if there is one */

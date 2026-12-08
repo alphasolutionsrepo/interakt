@@ -7,7 +7,12 @@
  * Postgres (PGlite); the summary stream and its store are real, the model is a stub.
  */
 
+import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import * as providers from './ai-providers.service';
+
+import { aiProviderModels } from '@/db/schema/ai-providers.schema';
 
 vi.mock('server-only', () => ({}));
 let testDb: AppTestDb;
@@ -25,9 +30,13 @@ vi.mock('@/features/telemetry', () => ({
   withSpan: (_opts: unknown, fn: (s: unknown) => Promise<unknown>) => fn({ setAttribute: () => {} }),
 }));
 vi.mock('@/features/chat/prompt-builder', () => ({ buildSummarySystemPrompt: () => 'system', formatFieldsForContext: () => '' }));
+// What the gateway lists when models are discovered
+const listed = vi.hoisted(() => ({ ids: [] as string[] }));
+vi.mock('@/shared/http/same-server-fetch', () => ({
+  fetchOnSameServer: async () => new Response(JSON.stringify({ data: listed.ids.map((id) => ({ id, object: 'model' })) }), { status: 200 }),
+}));
 
 import { prepareSummary } from '@/features/chat/summary-stream';
-import * as providers from './ai-providers.service';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 
 beforeAll(async () => {
@@ -86,6 +95,24 @@ describe('a stored summary and a change to its AI provider', () => {
     await providers.deleteProvider(provider.id);
     await summarize(provider.id, String(model.id));
     expect(modelCalls.count).toBe(2);
+  });
+
+  it('is dropped when model discovery switches one of its models off', async () => {
+    const { provider, model } = await setUp('m-discover');
+    await testDb.db.update(aiProviderModels).set({ isDiscovered: true }).where(eq(aiProviderModels.id, model.id));
+    listed.ids = ['another-model']; // the gateway no longer lists chat-1
+    await providers.discoverModels(provider.id);
+    await summarize(provider.id, String(model.id));
+    expect(modelCalls.count).toBe(2);
+  });
+
+  it('is kept when model discovery switches nothing off', async () => {
+    const { provider, model } = await setUp('m-discover-same');
+    await testDb.db.update(aiProviderModels).set({ isDiscovered: true }).where(eq(aiProviderModels.id, model.id));
+    listed.ids = ['chat-1', 'another-model'];
+    await providers.discoverModels(provider.id);
+    await summarize(provider.id, String(model.id));
+    expect(modelCalls.count).toBe(1);
   });
 
   it('is dropped when one of its models is deleted', async () => {

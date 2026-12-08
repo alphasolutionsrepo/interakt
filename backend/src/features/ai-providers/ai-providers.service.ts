@@ -1363,6 +1363,8 @@ async function saveDiscoveredModels(providerId: string, report: ProviderReport, 
   for (const model of modelsToMarkUnavailable) {
     await repository.updateModelAvailability(model.id, false, true);
   }
+  // A stored summary may come from a model just switched off
+  if (modelsToMarkUnavailable.length > 0) clearStoredSummaries();
 
   await clearModelCache(providerId);
 

@@ -284,6 +284,18 @@ describe('a finished summary', () => {
     expect(prepareSummary(experience(), request({ query: `q${SUMMARY_REUSE_MAX_ENTRIES}` })).needsNewCall).toBe(false);
   }, 30_000); // 501 whole summaries: about 3 s here, past the 5 s default on a slower machine
 
+  it('a summary being written when a provider or model changes finishes for its readers, but is not stored or joined', async () => {
+    const first = readAll(prepareSummary(experience(), request()).stream());
+    await settle();
+    clearStoredSummaries(); // what a provider, model or default change does
+    // A request after the change starts its own call instead of joining the old one
+    expect(prepareSummary(experience(), request()).needsNewCall).toBe(true);
+    calls()[0].say('Old settings.');
+    calls()[0].finish();
+    expect(await first).toContain('Old settings.');
+    expect(prepareSummary(experience(), request()).needsNewCall).toBe(true);
+  });
+
   it('is not stored when the model fails, and the next request asks the model again', async () => {
     const read = readAll(prepareSummary(experience(), request()).stream());
     await settle();
