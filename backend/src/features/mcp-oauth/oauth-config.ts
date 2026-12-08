@@ -20,6 +20,10 @@ export const ADMIN_SCOPE = 'mcp:admin';
 export const OFFLINE_SCOPE = 'offline_access';
 
 export const adminMcpUrl = (): string => `${publicBaseUrl()}${ADMIN_MCP_PATH}`;
+/** The page where each person sees, grants write access to and disconnects their AI apps (user menu → Connected AI apps) */
+export const CONNECTED_AI_APPS_HREF = '/account/ai-apps';
+/** How a person finds that page, in words an AI app can pass on: there is no "My account" item in the menu */
+export const CONNECTED_AI_APPS_WAY = 'click your initials at the top right, then Connected AI apps';
 /** The guide "Connect Claude or ChatGPT to manage Interakt" (src/content/docs/guides/connect-claude-or-chatgpt.md) */
 export const ADMIN_CONNECT_GUIDE_HREF = '/docs/guides/connect-claude-or-chatgpt';
 export const adminPrmUrl = (): string => `${publicBaseUrl()}/.well-known/oauth-protected-resource${ADMIN_MCP_PATH}`;

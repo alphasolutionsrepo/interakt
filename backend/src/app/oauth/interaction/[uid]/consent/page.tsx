@@ -15,7 +15,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { auth } from '@/features/auth/auth.api.handlers';
 import { connectedAfterAllow, isProblem, PROBLEM_TEXT, problemFor, showConsent, type InteractionStep, type Problem } from '@/features/mcp-oauth/interaction-flow';
 import { currentRequest } from '@/features/mcp-oauth/interaction-request';
-import { CONNECTION_LIFETIME_TEXT, CONNECTION_LIFETIME_TEXT_NO_REFRESH, OAUTH_PATHS } from '@/features/mcp-oauth/oauth-config';
+import { CONNECTED_AI_APPS_HREF, CONNECTION_LIFETIME_TEXT, CONNECTION_LIFETIME_TEXT_NO_REFRESH, OAUTH_PATHS } from '@/features/mcp-oauth/oauth-config';
 import { isInteractionUid } from '@/features/mcp-oauth/oauth-paths';
 import { overBrowserStepLimit, refuseIfAiAppsOff } from '@/features/mcp-oauth/oauth-route';
 
@@ -52,7 +52,7 @@ function ConnectedPage({ appName }: { appName: string }) {
           <CardDescription>{appName} can now use Interakt as you. You can close this tab, or go back to {appName}.</CardDescription>
         </CardHeader>
         <CardContent>
-          <Link href="/account/ai-apps" className="text-sm underline">Connected AI apps</Link>
+          <Link href={CONNECTED_AI_APPS_HREF} className="text-sm underline">Connected AI apps</Link>
         </CardContent>
       </Card>
     </Shell>
