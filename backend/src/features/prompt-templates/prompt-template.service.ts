@@ -11,6 +11,7 @@ import { PROMPT_DEFAULT_REFUSAL } from '@/features/access/permissions';
 import { NotFoundError, ValidationError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
 import { contentProblems } from './prompt-template.content-check';
+import { isOperatorChosen } from './prompt-template.operator-chosen';
 import * as repo from './prompt-template.repository';
 import { invalidateTemplateCache, invalidateTemplateCacheForStep } from './prompt-template.resolver';
 import { SYSTEM_DEFAULT_TEMPLATES } from './prompt-template.defaults';
@@ -223,7 +224,7 @@ export async function seedSystemDefaults() {
       continue;
     }
 
-    const operatorChosen = Boolean(existing.createdBy || existing.promotedBy);
+    const operatorChosen = isOperatorChosen(existing);
 
     // Already current. A label-only difference is corrected in place rather than by
     // versioning: the label is not part of the versioned artifact, and a row whose label

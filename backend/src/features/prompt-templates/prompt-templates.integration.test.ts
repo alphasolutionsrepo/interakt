@@ -365,6 +365,26 @@ describe('who may change prompts', () => {
     expect(defaults[0].promotedBy).toBe(admin);
   });
 
+  it('refreshes the resolver cache at once when a version is made live by the rollback route', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    const v2 = (await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText('Cached change.') })).body!.data;
+    expect((await resolveTemplate(PLANNER))?.content).toBe(v1.content); // primes the cache
+    expect((await call(rollbackRoute.POST, 'POST', `/api/prompt-templates/${v1.id}/rollback`, { targetVersionId: v2.id }, { id: v1.id })).status).toBe(200);
+    expect((await resolveTemplate(PLANNER))?.content).toBe(v2.content);
+  });
+
+  it('refreshes the resolver cache at once when a version is saved and made live in one request', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    expect((await resolveTemplate(PLANNER))?.content).toBe(v1.content); // primes the cache
+    const text = plannerText('Saved live.');
+    expect((await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: text, makeDefault: true })).status).toBe(201);
+    expect((await resolveTemplate(PLANNER))?.content).toBe(text);
+  });
+
   it('answers 400 for a target in another step', async () => {
     await seedSystemDefaults();
     const [planner] = await rows(PLANNER);
@@ -446,6 +466,31 @@ describe('experience overrides', () => {
     expect((await call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step: PLANNER, templateId: ghost }, { id: exp })).status).toBe(404);
   });
 
+  it('names what was not found: the experience for a missing experience, the template when it is deleted after being read', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    const created = (await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText('Doomed.') })).body!.data;
+    const exp = await experience();
+    const ghost = '99999999-9999-4999-8999-999999999999';
+
+    const noExperience = await call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${ghost}/prompt-overrides`, { step: PLANNER, templateId: v1.id }, { id: ghost });
+    expect(noExperience.status).toBe(404);
+    expect(JSON.stringify(noExperience.body)).toContain('Experience not found');
+
+    // Another Admin deletes the template between the service reading it and the write
+    const realGetById = repo.getById;
+    const spy = vi.spyOn(repo, 'getById').mockImplementationOnce(async (id: string) => {
+      const row = await realGetById(id);
+      await testDb.db.delete(promptTemplates).where(eq(promptTemplates.id, id));
+      return row;
+    });
+    const noTemplate = await call(overrideRoute.PUT, 'PUT', `/api/ai-experiences/${exp}/prompt-overrides`, { step: PLANNER, templateId: created.id }, { id: exp });
+    spy.mockRestore();
+    expect(noTemplate.status).toBe(404);
+    expect(JSON.stringify(noTemplate.body)).toContain('Template not found');
+  });
+
   it('is what the step resolves to for that experience only (param extraction included)', async () => {
     await seedSystemDefaults();
     const [v1] = await rows('param_extraction');
@@ -469,5 +514,61 @@ describe('seeding does not need a flag on every call', () => {
       expect(await defaultOf(step)).toHaveLength(1);
       expect((await rows(step)).length).toBeLessThanOrEqual(1);
     }
+  });
+});
+
+describe('a default chosen before who-did-it was recorded', () => {
+  it('is kept by the seeder when it carries only promoted_at (what the migration backfills for a rollback)', async () => {
+    await seedSystemDefaults();
+    const shipped = SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === PLANNER)!;
+    const original = shipped.content;
+    try {
+      shipped.content = `${original}\nShipped change one.`;
+      await seedSystemDefaults(); // v2, promoted by the seeder: not a person's choice
+      const [v1, v2] = await rows(PLANNER);
+      expect(v2.isSystemDefault).toBe(true);
+      expect(v2.promotedAt).toBeNull();
+
+      // A rollback to v1 as the old code recorded it: no who, no when. The migration backfills promoted_at.
+      await testDb.db.update(promptTemplates).set({ isSystemDefault: false }).where(eq(promptTemplates.id, v2.id));
+      await testDb.db.update(promptTemplates).set({ isSystemDefault: true, promotedAt: new Date() }).where(eq(promptTemplates.id, v1.id));
+
+      shipped.content = `${original}\nShipped change two.`;
+      await seedSystemDefaults();
+      expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([v1.id]);
+      expect(await rows(PLANNER)).toHaveLength(2);
+    } finally {
+      shipped.content = original;
+    }
+  });
+});
+
+describe('retryOnDuplicate (two writers saving at the same moment)', () => {
+  const duplicate = () => Object.assign(new Error('duplicate key'), { code: '23505' });
+
+  it('retries after a duplicate-key error and returns the second attempt', async () => {
+    const write = vi.fn().mockRejectedValueOnce(duplicate()).mockResolvedValueOnce('saved');
+    expect(await repo.retryOnDuplicate(write)).toBe('saved');
+    expect(write).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not retry an error that is not a duplicate', async () => {
+    const write = vi.fn().mockRejectedValue(new Error('connection lost'));
+    await expect(repo.retryOnDuplicate(write)).rejects.toThrow('connection lost');
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up after 3 attempts and surfaces the duplicate error', async () => {
+    const write = vi.fn().mockRejectedValue(duplicate());
+    await expect(repo.retryOnDuplicate(write)).rejects.toThrow('duplicate key');
+    expect(write).toHaveBeenCalledTimes(3);
+  });
+
+  it('gives two saves from the same parent at once two consecutive versions', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const make = (label: string) => repo.createNextVersion({ step: PLANNER, parentId: v1.id, label, content: plannerText(label), metadata: v1.metadata, status: 'active' });
+    await Promise.all([make('a'), make('b')]);
+    expect((await rows(PLANNER)).map((r) => r.version)).toEqual([1, 2, 3]);
   });
 });

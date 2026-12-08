@@ -105,8 +105,24 @@ export function malformedPlaceholders(content: string): string[] {
   return [...new Set(bad)];
 }
 
-/** Variables a template must use for its step to work, that it does not. */
+/**
+ * Variables a template must use for its step to work, that it does not. A use inside an
+ * `{{#if}}` block does not count: the block is dropped when its condition is empty, and the
+ * step would run without the variable. The exception is a block that checks the variable itself
+ * (`{{#if x}}...{{x}}...{{/if}}`): it is dropped only when `x` is empty, so there is nothing to lose.
+ */
 export function missingRequired(content: string, required: readonly string[]): string[] {
-  const referenced = new Set(referencedVariables(content));
-  return required.filter((name) => !referenced.has(name));
+  const used = new Set<string>();
+  const add = (text: string, only?: string) => {
+    for (const m of text.matchAll(/\{\{\s*(\w+)\s*\}\}/g)) if (only === undefined || m[1] === only) used.add(m[1]);
+  };
+  let outside = '';
+  let last = 0;
+  for (const block of content.matchAll(/\{\{\s*#if\s+(\w+)\s*\}\}([\s\S]*?)(?:\{\{\s*\/if\s*\}\}|$)/g)) {
+    outside += content.slice(last, block.index);
+    add(block[2], block[1]);
+    last = block.index + block[0].length;
+  }
+  add(outside + content.slice(last));
+  return required.filter((name) => !used.has(name));
 }

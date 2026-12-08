@@ -32,6 +32,6 @@ export function contentProblems(step: string, content: string): string[] {
     problems.push(`These variables do not exist for this step: ${unknown.join(', ')}. Available: ${shipped.metadata.variables.map((v) => v.name).join(', ')}.`);
   }
   const missing = missingRequired(content, REQUIRED_VARIABLES[step] ?? []);
-  if (missing.length > 0) problems.push(`The prompt must use: ${missing.join(', ')}.`);
+  if (missing.length > 0) problems.push(`The prompt must use: ${missing.join(', ')}. Place ${missing.length === 1 ? 'it' : 'them'} where it is always shown, not inside an {{#if ...}} block for a different variable, which can be left out.`);
   return problems;
 }

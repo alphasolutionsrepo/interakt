@@ -36,8 +36,17 @@ describe('malformedPlaceholders', () => {
 });
 
 describe('missingRequired', () => {
-  it('counts a variable used only in a condition as used', () => {
-    expect(missingRequired('{{#if a}}x{{/if}}', ['a', 'b'])).toEqual(['b']);
+  it('does not count a variable used only inside an {{#if}} block, which may be dropped', () => {
+    expect(missingRequired('{{#if a}}x{{/if}}', ['a', 'b'])).toEqual(['a', 'b']);
+    expect(missingRequired('{{#if b}}{{a}}{{/if}}', ['a'])).toEqual(['a']);
+    // A block that checks the variable itself is dropped only when it is empty: nothing is lost
+    expect(missingRequired('{{#if a}}Q: {{a}}{{/if}}', ['a'])).toEqual([]);
+    expect(missingRequired('{{#if a}}x{{/if}} {{a}}', ['a'])).toEqual([]);
+    expect(missingRequired('{{#if a}}x{{/if}} {{b}} {{#if c}}{{b}}', ['a', 'b'])).toEqual(['a']);
+  });
+  it('refuses a saved version whose required variables are only inside {{#if}} blocks', () => {
+    const problems = contentProblems('response_synthesis', '{{#if resultData}}x{{/if}}{{#if actionSummary}}y{{/if}}');
+    expect(problems.join(' ')).toMatch(/must use: resultData, actionSummary.*not inside an \{\{#if/);
   });
 });
 

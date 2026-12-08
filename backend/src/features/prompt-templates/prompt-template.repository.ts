@@ -8,7 +8,7 @@ import { eq, and, desc, max } from 'drizzle-orm';
 import { db } from '@/db/index';
 import { promptTemplates, aiExperiencePromptOverrides } from '@/db/schema/prompt-templates.schema';
 import type { NewPromptTemplate } from '@/db/schema/prompt-templates.schema';
-import { PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, pgCode } from '@/shared/db/pg-error';
+import { PG_FOREIGN_KEY_VIOLATION, PG_UNIQUE_VIOLATION, pgCode, pgConstraint } from '@/shared/db/pg-error';
 import { NotFoundError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
 
@@ -181,7 +181,7 @@ async function promote(tx: Tx, id: string, step: string, promotedBy?: string) {
   const now = new Date();
   const [row] = await tx
     .update(promptTemplates)
-    .set({ isSystemDefault: true, promotedBy: promotedBy ?? null, promotedAt: now, updatedAt: now })
+    .set({ isSystemDefault: true, promotedBy: promotedBy ?? null, promotedAt: promotedBy ? now : null, updatedAt: now })
     .where(and(
       eq(promptTemplates.id, id),
       eq(promptTemplates.step, step as any),
@@ -200,7 +200,7 @@ export async function setSystemDefault(id: string, step: string, promotedBy?: st
 }
 
 /** Tries a few times when two writers collide on the unique indexes; the next try sees the other's row. */
-async function retryOnDuplicate<T>(write: () => Promise<T>, attempts = 3): Promise<T> {
+export async function retryOnDuplicate<T>(write: () => Promise<T>, attempts = 3): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
       return await write();
@@ -336,7 +336,10 @@ export async function setExperienceOverride(
     return row;
   } catch (error) {
     // The experience (or the template, deleted since it was read) is gone
-    if (pgCode(error) === PG_FOREIGN_KEY_VIOLATION) throw new NotFoundError('Experience not found');
+    if (pgCode(error) === PG_FOREIGN_KEY_VIOLATION) {
+      const constraint = pgConstraint(error) ?? '';
+      throw new NotFoundError(constraint.includes('template_id') ? 'Template not found' : 'Experience not found');
+    }
     throw error;
   }
 }

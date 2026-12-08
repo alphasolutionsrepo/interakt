@@ -24,6 +24,7 @@
  * and never blocks startup.
  */
 
+import { OPERATOR_CHOSEN_SQL } from '@/features/prompt-templates/prompt-template.operator-chosen';
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('upgrade-preflight');
@@ -127,7 +128,7 @@ export async function collectUpgradeFindings(): Promise<PreflightFinding[]> {
   const operatorOwnedRows = await db.execute(sql`
     SELECT step FROM prompt_templates
     WHERE is_system_default = true
-      AND (created_by IS NOT NULL OR promoted_by IS NOT NULL)
+      AND ${OPERATOR_CHOSEN_SQL}
       AND step = 'turn_planner'
       AND content NOT LIKE '%toolWorkflow%'
   `);

@@ -11,7 +11,13 @@ import fs from 'fs';
 import path from 'path';
 
 import { PGlite } from '@electric-sql/pglite';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { drizzle } from 'drizzle-orm/pglite';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+
+import * as schema from '../../../db/schema';
+
+let seederDb: unknown;
+vi.mock('@/db/index', () => ({ get db() { return seederDb; } }));
 
 const MIGRATIONS = path.resolve(__dirname, '../../../db/drizzle');
 const MIGRATION = '0055_prompt_template_integrity';
@@ -43,9 +49,11 @@ const summary = async (client: PGlite, step: string) =>
 describe('migration 0055: one number per version and one default per step', () => {
   let production: PGlite;
   let raced: PGlite;
+  let rolledBack: PGlite;
   beforeAll(async () => {
     production = await before();
     raced = await before();
+    rolledBack = await before();
     // What production holds: v1 of every step, with v2 as the default for two of them
     await production.exec([
       row(`${A}01`, 'turn_planner', 1, false, '2026-11-01'),
@@ -63,10 +71,20 @@ describe('migration 0055: one number per version and one default per step', () =
       row(`${A}15`, 'turn_planner', 3, false, '2026-11-06'),
       row(`${A}16`, 'response_synthesis', 1, true, '2026-11-01'),
     ].join('\n'));
+    // Rollbacks made before this migration recorded nobody: turn_planner went back to v1 (not its highest),
+    // response_synthesis is at its highest version, and param_extraction was never rolled back
+    await rolledBack.exec([
+      row(`${A}21`, 'turn_planner', 1, true, '2026-11-01', '2026-11-20'),
+      row(`${A}22`, 'turn_planner', 2, false, '2026-11-02'),
+      row(`${A}23`, 'response_synthesis', 1, false, '2026-11-01'),
+      row(`${A}24`, 'response_synthesis', 2, true, '2026-11-02'),
+      row(`${A}25`, 'param_extraction', 1, true, '2026-11-01'),
+    ].join('\n'));
     await production.exec(sqlOf(MIGRATION));
+    await rolledBack.exec(sqlOf(MIGRATION));
     await raced.exec(sqlOf(MIGRATION));
   }, 120_000);
-  afterAll(async () => { await production.close(); await raced.close(); });
+  afterAll(async () => { await production.close(); await raced.close(); await rolledBack.close(); });
 
   it('leaves production-shaped data as it is', async () => {
     expect(await summary(production, 'turn_planner')).toEqual([['01', 1, false], ['02', 2, true]]);
@@ -96,6 +114,33 @@ describe('migration 0055: one number per version and one default per step', () =
       );
       expect(rows.map((r) => r.column_name).sort()).toEqual(['promoted_at', 'promoted_by', 'updated_by']);
     }
+  });
+
+  it('marks a default that is not its step\'s highest version as chosen (promoted_at = updated_at), and no other', async () => {
+    const { rows } = await rolledBack.query<{ id: string; promoted_at: Date | null; updated_at: Date }>(
+      `SELECT id, promoted_at, updated_at FROM prompt_templates ORDER BY id`,
+    );
+    const byId = Object.fromEntries(rows.map((r) => [r.id.slice(-2), r]));
+    expect(byId['21'].promoted_at).toEqual(byId['21'].updated_at);
+    for (const id of ['22', '23', '24', '25']) expect(byId[id].promoted_at).toBeNull();
+  });
+
+  it('keeps that rolled-back default when the seeder runs with newer shipped text, and upgrades an untouched one', async () => {
+    const { SYSTEM_DEFAULT_TEMPLATES } = await import('./prompt-template.defaults');
+    const { seedSystemDefaults } = await import('./prompt-template.service');
+    // The seeder against this database. Every step's v1 content differs from the shipped text, so it would supersede an untouched default
+    seederDb = drizzle(rolledBack, { schema });
+    for (const step of ['turn_planner', 'response_synthesis', 'param_extraction']) {
+      expect(SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === step)).toBeDefined();
+    }
+    await seedSystemDefaults();
+
+    const defaults = async (step: string) =>
+      (await rolledBack.query<{ id: string }>(`SELECT id FROM prompt_templates WHERE step = '${step}' AND is_system_default`)).rows.map((r) => r.id.slice(-2));
+    expect(await defaults('turn_planner')).toEqual(['21']); // the rollback stays
+    // Untouched defaults (the highest version, or the only one) are upgraded to the shipped text
+    expect(await defaults('response_synthesis')).not.toEqual(['24']);
+    expect(await defaults('param_extraction')).not.toEqual(['25']);
   });
 
   it('refuses a repeated version and a second default from then on', async () => {

@@ -226,8 +226,17 @@ describe('when the template cannot be read', () => {
     vi.spyOn(testDb.db, 'select').mockImplementationOnce(() => { throw new Error('connection lost'); });
     const prompt = await RUNNERS.response_synthesis_lightweight(exp);
     expect(prompt).toContain('You are a shop assistant.');
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('shipped default'), expect.objectContaining({ step: 'response_synthesis_lightweight', experienceId: exp }));
+    expect(warn).toHaveBeenCalledTimes(1); // once, and as a failed lookup, not as "no template"
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Could not look up'), expect.objectContaining({ step: 'response_synthesis_lightweight', experienceId: exp, error: 'connection lost' }));
     expect(lastAttributes()).toMatchObject({ [ATTR.PROMPT_SOURCE]: 'inline_fallback', [ATTR.PROMPT_TEMPLATE_ID]: '', [ATTR.PROMPT_TEMPLATE_VERSION]: 0 });
+  });
+
+  it('does not warn when the database simply has no template for the step', async () => {
+    const exp = await experience();
+    const prompt = await RUNNERS.response_synthesis_lightweight(exp);
+    expect(prompt).toContain('You are a shop assistant.');
+    expect(warn).not.toHaveBeenCalled();
+    expect(lastAttributes()).toMatchObject({ [ATTR.PROMPT_SOURCE]: 'inline_fallback' });
   });
 
   it('logs a warning and sends the shipped text when a template fails to render', async () => {

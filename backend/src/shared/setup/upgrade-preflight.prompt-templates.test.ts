@@ -46,6 +46,11 @@ describe('stale planner template note', () => {
     expect(await stale()).toHaveLength(1);
   });
 
+  it('names a default that carries only a promotion time (a rollback made before who-did-it was recorded)', async () => {
+    await plannerDefault({ promotedAt: new Date() });
+    expect(await stale()).toHaveLength(1);
+  });
+
   it('says nothing about an untouched seeded default, which the seeder upgrades itself', async () => {
     await plannerDefault({});
     expect(await stale()).toEqual([]);

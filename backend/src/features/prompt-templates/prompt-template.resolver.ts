@@ -88,8 +88,12 @@ export async function resolveTemplate(
     );
     return template;
   } catch (error) {
-    const err = error instanceof Error ? error : new Error(String(error));
-    logger.error('Failed to resolve template, returning null', err, { step, experienceId });
+    // The one log of a failed lookup: the caller treats null as "use the shipped text"
+    logger.warn('Could not look up the prompt template, using the shipped default', {
+      step,
+      experienceId,
+      error: error instanceof Error ? error.message : String(error),
+    });
     return null;
   }
 }
