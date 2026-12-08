@@ -7,8 +7,11 @@
  *
  * The expected text is in fixtures/legacy-search-prompts.json: the old builders' output, taken
  * before they were removed. The one difference is whitespace: a template renders through the
- * shared renderer, which trims the ends and keeps at most one blank line in a row, where the old
- * code could leave two (after the summary guidelines file, and where a total was left out).
+ * shared renderer, which trims the template's own text at the ends and keeps at most one blank
+ * line in a row, where the old code could leave two (after the summary guidelines file, and where a
+ * total was left out). Inserted values (query, results, instructions) are not touched by that, so
+ * every case where the template's own whitespace does not differ is compared byte for byte; only
+ * the cases listed in TEMPLATE_WHITESPACE go through asRendered.
  */
 
 import { describe, expect, it, vi } from 'vitest';
@@ -26,8 +29,10 @@ import legacy from './fixtures/legacy-search-prompts.json';
 import { shippedDefaultFor } from './prompt-template.defaults';
 import { renderTemplate } from './prompt-template.renderer';
 
-/** What the renderer does to any prompt: trim the ends, at most one blank line in a row */
+/** What the renderer does to the template's own text: trim the ends, at most one blank line in a row */
 const asRendered = (text: string) => text.replace(/\n{3,}/g, '\n\n').trim();
+/** Request cases where the old text had the extra blank line (no total in the request) */
+const TEMPLATE_WHITESPACE = new Set(['plain', 'instruction', 'language']);
 const shipped = (step: string) => shippedDefaultFor(step)!.content;
 
 const experience = (indexes: Array<[string | null, string]>, customInstructions?: string) => ({
@@ -66,6 +71,7 @@ describe('AI summary (search_summary): the shipped default renders to the old sy
   it.each(legacy.system)('$name', ({ name, expected }) => {
     const [indexes, customInstructions] = SYSTEM_INPUTS[name];
     const rendered = renderTemplate(shipped('search_summary'), summarySystemVariables(experience(indexes, customInstructions)));
+    // Every system case differs only by the template's own blank line after the guidelines file
     expect(rendered).toBe(asRendered(expected));
   });
 
@@ -85,7 +91,7 @@ describe('AI summary request (search_summary_request): the shipped default rende
     const rendered = renderTemplate(shipped('search_summary_request'), summaryRequestVariables(
       input.query, input.results as never, input.totalResults, input.instruction, input.contextChars, input.language ?? null,
     ));
-    expect(rendered).toBe(asRendered(expected));
+    expect(rendered).toBe(TEMPLATE_WHITESPACE.has(name) ? asRendered(expected) : expected);
   });
 
   it('is the old request to the byte whenever it has a total (without one the old text had an extra blank line)', () => {
