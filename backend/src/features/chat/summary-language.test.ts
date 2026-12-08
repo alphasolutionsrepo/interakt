@@ -8,6 +8,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const sent = vi.hoisted(() => ({ messages: [] as Array<{ role: string; content: string }> }));
+vi.mock('@/features/prompt-templates/prompt-template.resolver', async () => (await import('@/shared/test/prompt-template-resolver-stub')).promptTemplateResolver);
 vi.mock('@/features/ai-service/ai-service.service', () => ({
   async *streamChat(messages: Array<{ role: string; content: string }>) {
     sent.messages = messages;

@@ -13,6 +13,7 @@ import {
 } from '@/features/chat/summary-answers.test-support';
 
 const model = vi.hoisted(() => ({ pieces: [] as string[], recorded: undefined as unknown, outcomeAttribute: undefined as unknown }));
+vi.mock('@/features/prompt-templates/prompt-template.resolver', async () => (await import('@/shared/test/prompt-template-resolver-stub')).promptTemplateResolver);
 vi.mock('@/features/ai-service/ai-service.service', async () => {
   const support = await import('@/features/chat/summary-answers.test-support');
   return {
