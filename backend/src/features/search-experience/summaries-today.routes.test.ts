@@ -46,8 +46,8 @@ describe('GET /api/search-experiences/:id/summaries-today', () => {
   it('gives a viewer today\'s count, the cap and the next midnight UTC', async () => {
     as('search-experiences:view');
     const experience = await make({ searchPerMinute: 60, requestsPerDay: 7 });
-    await refuseOverDailyCap(experience);
-    await refuseOverDailyCap(experience);
+    await refuseOverDailyCap(experience, { needsNewCall: true });
+    await refuseOverDailyCap(experience, { needsNewCall: true });
     const res = await get(experience.id);
     expect(res.status).toBe(200);
     const { data } = (await res.json()) as { data: { today: number; perDay: number; resetsAt: string } };

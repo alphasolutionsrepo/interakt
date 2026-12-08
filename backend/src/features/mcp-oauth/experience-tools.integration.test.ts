@@ -292,6 +292,9 @@ async function makeExperience(extra: Record<string, unknown> = {}): Promise<stri
   return out.data.experienceId as string;
 }
 
+/** Phrases the test documents hold: each is a different summary (a repeated one is reused) */
+const PHRASES = ['jacket', 'jacke', 'jack', 'jac', 'ja', 'warm', 'light', 'red', 'blue', '10', 'a'];
+
 describe('try_experience', () => {
   it('is refused on a connection without write access, before any search or summary, and works once it has it', async () => {
     const experienceId = await makeExperience({ aiSummary: true });
@@ -347,7 +350,7 @@ describe('try_experience', () => {
     expect(out.data.note).toBe('The summary spent AI tokens.');
 
     model.pieces = ['x'.repeat(2000)];
-    const long = await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    const long = await call('try_experience', { experienceId, query: 'warm', summary: true });
     expect(long.data.summary.text.length).toBeLessThanOrEqual(601);
     expect(long.data.summary.text.endsWith('…')).toBe(true);
   });
@@ -388,20 +391,34 @@ describe('try_experience', () => {
     const experienceId = await makeExperience({ aiSummary: true });
     await updateSearchExperience(experienceId, { rateLimitConfig: { searchPerMinute: 60, requestsPerDay: 1 } }, USER);
     expect((await call('try_experience', { experienceId, query: 'jacket', summary: true })).data.summary).toBeDefined();
-    const out = await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    const out = await call('try_experience', { experienceId, query: 'jack', summary: true });
     expect(out.data.summaryFailed).toBe('The summary failed: This search experience made its 1 AI summary for today. Summaries start again at midnight UTC; searches keep working. An admin can raise the limit on the search experience\'s page.');
     expect(out.data.top).toHaveLength(2);
     expect(model.calls).toBe(1);
     // A summary refused by the daily cap does not use up the person's 10 a minute
-    for (let i = 0; i < 10; i++) expect((await call('try_experience', { experienceId, query: 'jacket', summary: true })).data.summaryFailed).toMatch(/AI summary for today/);
+    for (let i = 0; i < 10; i++) expect((await call('try_experience', { experienceId, query: PHRASES[i + 1], summary: true })).data.summaryFailed).toMatch(/AI summary for today/);
+    expect(model.calls).toBe(1);
+  });
+
+  it('shows a summary it already has without a new model call and without counting it against the daily cap', async () => {
+    const experienceId = await makeExperience({ aiSummary: true });
+    await updateSearchExperience(experienceId, { rateLimitConfig: { searchPerMinute: 60, requestsPerDay: 1 } }, USER);
+    const first = await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    // The same summary again: reused, so the cap of 1 is not used up by it
+    const again = await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    expect(again.data.summary).toEqual(first.data.summary);
+    expect(model.calls).toBe(1);
+    // Another summary is a new model call, and the cap refuses it
+    const other = await call('try_experience', { experienceId, query: 'red', summary: true });
+    expect(other.data.summaryFailed).toMatch(/AI summary for today/);
     expect(model.calls).toBe(1);
   });
 
   it('allows 10 summaries a minute for a person, and refuses the next plainly', async () => {
     const experienceId = await makeExperience({ aiSummary: true });
-    for (let i = 0; i < 10; i++) await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    for (let i = 0; i < 10; i++) await call('try_experience', { experienceId, query: PHRASES[i], summary: true });
     expect(model.calls).toBe(10);
-    await expect(call('try_experience', { experienceId, query: 'jacket', summary: true })).rejects.toThrow(/more than 10 AI summaries in a minute\. Try again in \d+ seconds/);
+    await expect(call('try_experience', { experienceId, query: PHRASES[10], summary: true })).rejects.toThrow(/more than 10 AI summaries in a minute\. Try again in \d+ seconds/);
     expect(model.calls).toBe(10);
     // Searching without a summary is not limited
     expect((await call('try_experience', { experienceId, query: 'jacket' })).data.total).toBe(2);

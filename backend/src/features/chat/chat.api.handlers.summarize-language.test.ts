@@ -7,7 +7,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 const createSummaryStream = vi.hoisted(() => vi.fn());
-vi.mock('./summary-stream', () => ({ createSummaryStream }));
+vi.mock('./summary-stream', () => ({
+  prepareSummary: (...args: unknown[]) => ({ needsNewCall: false, stream: () => createSummaryStream(...args) }),
+}));
 vi.mock('@/features/analytics/analytics-source-context', () => ({ withAnalyticsSource: (_s: unknown, fn: () => unknown) => fn() }));
 vi.mock('@/features/auth/token-or-session', () => ({ analyticsSourceOfTokenCaller: async () => 'widget' }));
 vi.mock('@/features/search-experience/access-token.middleware', async (importOriginal) => ({
