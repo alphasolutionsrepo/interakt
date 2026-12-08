@@ -3,7 +3,7 @@
 /**
  * How many AI summaries this app copy writes at once. A summary that needs a new model call takes
  * a place (SUMMARY_MAX_IN_FLIGHT, default 100) from the call's start to its end. When all places are
- * taken it waits its turn (first come, first served) for up to SUMMARY_WAIT_FOR_SLOT_MS (default
+ * taken it waits its turn (first come, first served; the line holds at most as many as there are places, a request past that is told busy at once) for up to SUMMARY_WAIT_FOR_SLOT_MS (default
  * 10 seconds), then gives up. Summaries that join a running one or reuse a stored answer take none.
  *
  * Kept on globalThis so every bundled copy of this module (Next.js can load one per route) shares one count.
@@ -63,6 +63,8 @@ export function acquireSummarySlot(signal?: AbortSignal): Promise<SummarySlot | 
   const state = slots();
   if (signal?.aborted) return Promise.resolve(null);
   if (state.active < summaryMaxInFlight() && state.waiting.length === 0) return Promise.resolve(takeOne(state));
+  // The line is as long as there are places: past that, busy at once
+  if (state.waiting.length >= summaryMaxInFlight()) return Promise.resolve(null);
   return new Promise((resolve) => {
     const waiter: Waiter = {
       grant: () => {
