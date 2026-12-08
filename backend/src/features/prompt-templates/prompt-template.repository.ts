@@ -241,6 +241,17 @@ export async function createNextVersion(
   return row;
 }
 
+/** The step's newest version with exactly this text, or undefined */
+export async function latestWithContent(step: string, content: string, executor: Pick<typeof db, 'select'> = db) {
+  const [row] = await executor
+    .select()
+    .from(promptTemplates)
+    .where(and(eq(promptTemplates.step, step as any), eq(promptTemplates.content, content)))
+    .orderBy(desc(promptTemplates.version))
+    .limit(1);
+  return row;
+}
+
 /**
  * The step's version with exactly this text, saving it as a new version (not live) when the
  * step has none. For newer shipped text on a step whose default a person chose: it is kept
@@ -254,12 +265,7 @@ export async function saveVersionWithContent(data: Omit<NewPromptTemplate, 'vers
       .from(promptTemplates)
       .where(and(eq(promptTemplates.step, data.step), eq(promptTemplates.isSystemDefault, true)))
       .for('update');
-    const [existing] = await tx
-      .select()
-      .from(promptTemplates)
-      .where(and(eq(promptTemplates.step, data.step), eq(promptTemplates.content, data.content)))
-      .orderBy(desc(promptTemplates.version))
-      .limit(1);
+    const existing = await latestWithContent(data.step, data.content, tx);
     if (existing) return { row: existing, created: false };
     return { row: await insertNumbered(tx, data, false), created: true };
   }));

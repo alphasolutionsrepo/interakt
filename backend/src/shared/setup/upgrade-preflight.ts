@@ -24,8 +24,7 @@
  * and never blocks startup.
  */
 
-import { shippedDefaultFor } from '@/features/prompt-templates/prompt-template.defaults';
-import { OPERATOR_CHOSEN_SQL } from '@/features/prompt-templates/prompt-template.operator-chosen';
+import { pendingShippedText } from '@/features/prompt-templates/prompt-template.pending-shipped';
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('upgrade-preflight');
@@ -121,24 +120,8 @@ export async function collectUpgradeFindings(): Promise<PreflightFinding[]> {
   // 4. A prompt step whose default a person chose (wrote it, or made it live), while newer
   // shipped text exists. Seeding leaves the chosen version live and saves the shipped text as a
   // version that is not live; this names that version so an Admin can make it live.
-  const chosenRows = await db.execute(sql`
-    SELECT step, content FROM prompt_templates
-    WHERE is_system_default = true
-      AND ${OPERATOR_CHOSEN_SQL}
-    ORDER BY step
-  `);
-  const behind: string[] = [];
-  for (const { step, content } of extractRows<{ step: string; content: string }>(chosenRows)) {
-    const shipped = shippedDefaultFor(step);
-    if (!shipped || shipped.content === content) continue;
-    const savedRows = await db.execute(sql`
-      SELECT version FROM prompt_templates
-      WHERE step = ${step} AND content = ${shipped.content}
-      ORDER BY version DESC LIMIT 1
-    `);
-    const [saved] = extractRows<{ version: number }>(savedRows);
-    behind.push(saved ? `${step} (version ${saved.version})` : step);
-  }
+  const behind = (await pendingShippedText()).map(({ step, version }) =>
+    version == null ? step : `${step} (version ${version})`);
   if (behind.length > 0) {
     findings.push({
       code: 'newer_shipped_prompt',
@@ -158,13 +141,12 @@ export async function collectUpgradeFindings(): Promise<PreflightFinding[]> {
  * Drizzle's execute() return shape differs between drivers (array vs { rows }).
  * Normalize rather than assume, so this cannot break on a driver swap.
  */
-function extractRows<T>(result: unknown): T[] {
-  return (Array.isArray(result) ? result : ((result as { rows?: unknown[] })?.rows ?? [])) as T[];
-}
-
 function extractColumn(result: unknown, column: string): string[] {
-  return extractRows<Record<string, unknown>>(result)
-    .map((r) => r?.[column])
+  const rows = Array.isArray(result)
+    ? result
+    : ((result as { rows?: unknown[] })?.rows ?? []);
+  return rows
+    .map((r) => (r as Record<string, unknown>)?.[column])
     .filter((v): v is string => typeof v === 'string' && v.length > 0);
 }
 

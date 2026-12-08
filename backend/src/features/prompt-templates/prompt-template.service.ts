@@ -324,13 +324,12 @@ async function seedStep(def: (typeof SYSTEM_DEFAULT_TEMPLATES)[number]): Promise
       metadata: def.metadata,
       status: 'active',
     });
-    if (created) {
-      logger.info('Saved newer shipped prompt text as a version, not live: a person chose the default', {
-        step: def.step,
-        version: row.version,
-        liveVersion: existing.version,
-      });
-    }
+    if (!created) return 'skipped'; // saved on an earlier start, or a person already has it
+    logger.info('Saved newer shipped prompt text as a version, not live: a person chose the default', {
+      step: def.step,
+      version: row.version,
+      liveVersion: existing.version,
+    });
     return 'operatorOwned';
   }
 

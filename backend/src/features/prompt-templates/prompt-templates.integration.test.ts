@@ -239,6 +239,17 @@ describe('seeding', () => {
     }
   });
 
+  it('adds nothing and warns about nothing on a restart when a person wrote their own default and the shipped text is unchanged', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    as(admin);
+    await call(promptsRoute.POST, 'POST', '/api/prompt-templates', { parentId: v1.id, content: plannerText(), makeDefault: true });
+    logs.length = 0;
+    await seedSystemDefaults();
+    expect(await rows(PLANNER)).toHaveLength(2);
+    expect(logs.filter((l) => l.level === 'warn' && /shipped/i.test(l.message))).toEqual([]);
+  });
+
   it('saves the newer shipped text once when app copies start together, and not again after an Admin archives it', async () => {
     await seedSystemDefaults();
     const [v1] = await rows(PLANNER);

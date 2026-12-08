@@ -58,7 +58,7 @@ export async function loadStepTemplate(step: PromptTemplateStep, experienceId?: 
         source: { templateId: template.id, version: template.version, source: template.source },
       };
     }
-    // A failed lookup was already logged (once, as a warning) by the resolver
+    // A failed lookup was already logged (once, as an error) by the resolver
     logger.debug('No prompt template stored for step, using the shipped default', { step, experienceId });
   } catch (error) {
     logger.warn('Could not load the prompt template, using the shipped default', {
