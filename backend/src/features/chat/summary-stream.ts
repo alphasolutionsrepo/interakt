@@ -42,6 +42,8 @@ export const SUMMARY_BUSY_MESSAGE = "The AI summary isn't available right now.";
 export const SUMMARY_BUSY_CODE = 'SUMMARY_BUSY';
 /** How long the two summary prompt templates may take to read before the shipped text is used (the model call must not wait on the database) */
 export const SUMMARY_PROMPT_LOAD_MS = 1500;
+/** A shared run that failed, as joiners and replays see it: plain, and not mistaken for "busy" */
+export const SUMMARY_FAILED_CODE = 'SUMMARY_FAILED';
 
 // ============================================================================
 // SUMMARY STREAM
@@ -379,7 +381,7 @@ export async function prepareSummary(
       // Joiners and replays get the plain error, whoever started the run (an admin or MCP caller may be told more)
       if (!isCancelled()) {
         const own: ChatStreamEvent = { type: 'error', ...describeError(error, 500, { operation: 'summaryStream', experienceId: experience.id }).body };
-        const shared: ChatStreamEvent = { type: 'error', error: SUMMARY_BUSY_MESSAGE, code: SUMMARY_BUSY_CODE };
+        const shared: ChatStreamEvent = { type: 'error', error: SUMMARY_BUSY_MESSAGE, code: SUMMARY_FAILED_CODE };
         run.writeError(encoder.encode(`data: ${JSON.stringify(own)}\n\n`), encoder.encode(`data: ${JSON.stringify(shared)}\n\n`));
       }
       await finish();
