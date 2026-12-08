@@ -51,8 +51,9 @@ const turnPreviewOn = () => {};
 const turnPreviewOff = () => {};
 const regenerateToken = async () => {};
 const turnPreviewOffAndRenewToken = async () => {};
+const busy = { isChangingPreview: false, isRegeneratingToken: false };
 vi.mock('../_lib/hooks/useAIExperiences', () => ({
-  useAIExperience: () => ({ experience, isLoading: false, isError: false, turnPreviewOn, turnPreviewOff, isChangingPreview: false, regenerateToken, turnPreviewOffAndRenewToken, isRegeneratingToken: false }),
+  useAIExperience: () => ({ experience, isLoading: false, isError: false, turnPreviewOn, turnPreviewOff, regenerateToken, turnPreviewOffAndRenewToken, ...busy }),
 }));
 // Stands in for the card (tested alone) and records what the page gives it
 const cardProps: Record<string, unknown>[] = [];
@@ -110,5 +111,20 @@ describe('the chat experience page: the preview page', () => {
     page(false);
     expect(cardProps).toHaveLength(1);
     expect(cardProps[0]).toMatchObject({ kind: 'chat', experience, turnOn: turnPreviewOn, turnOff: turnPreviewOff, turnOffAndRenewToken: turnPreviewOffAndRenewToken, isChanging: false });
+  });
+
+  it.each([
+    ['the preview is changing', { isChangingPreview: true, isRegeneratingToken: false }],
+    ['the token is being replaced', { isChangingPreview: false, isRegeneratingToken: true }],
+  ])('holds the card while %s', (_label, state) => {
+    uiAccess.hold('ai-experiences:view');
+    Object.assign(busy, state);
+    cardProps.length = 0;
+    try {
+      page(false);
+    } finally {
+      Object.assign(busy, { isChangingPreview: false, isRegeneratingToken: false });
+    }
+    expect(cardProps[0].isChanging).toBe(true);
   });
 });
