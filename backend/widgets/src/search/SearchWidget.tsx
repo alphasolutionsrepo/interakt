@@ -42,6 +42,14 @@ const SEARCH_DELAY_MS = 300;
  */
 const SUMMARY_PAUSE_MS = 1000;
 
+/** Shown in the summary's place when there is no summary, so "Summarizing…" never just disappears. */
+const SUMMARY_NOTES = {
+  noAnswer: "No AI summary for this search: the results don't answer it directly.",
+  failed: "The AI summary isn't available right now.",
+  // The server answers 429 for a minute limit and for the daily limit alike
+  paused: 'AI summaries are paused for now. Please try again later.',
+} as const;
+
 export const SearchDropinUI = {
   /** The open-search shortcut as this visitor's keyboard shows it: '⌘K' or 'Ctrl+K'. */
   shortcutLabel(): string {
@@ -130,9 +138,13 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
   const activeChip = useSignal<{ field: string; value: string } | null>(null);
   /** Index of the currently-highlighted result for keyboard navigation. -1 = none. */
   const selected = useSignal<number>(-1);
+  /** The result under the pointer: a highlight only. Enter never opens it; `selected` does that. */
+  const hovered = useSignal<number>(-1);
   /** AI-generated summary text streamed from /api/v1/summarize for the current query. */
   const summary = useSignal<string>('');
   const summaryStreaming = useSignal<boolean>(false);
+  /** A short note shown in the summary's place when there is no summary to show (never a silent gap). */
+  const summaryNote = useSignal<string | null>(null);
   /** Set to false after a 403/404 so we stop attempting summaries for this session. */
   const summaryEnabled = useRef<boolean>(true);
   const summaryOnClick = config.summaryTrigger === 'button';
@@ -156,6 +168,15 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
     summaryTimerRef.current = null;
   };
 
+  /**
+   * Cancel the search still waiting out its typing delay. The ref goes back to null, because
+   * Enter reads it as "a search is waiting".
+   */
+  const cancelPendingSearch = () => {
+    if (debounceRef.current != null) window.clearTimeout(debounceRef.current);
+    debounceRef.current = null;
+  };
+
   /** Stop the summary being written, so the server stops generating it. */
   const cancelSummary = () => {
     clearSummaryTimer();
@@ -163,12 +184,13 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
     summaryAbortRef.current?.abort();
     summaryAbortRef.current = null;
     summary.value = '';
+    summaryNote.value = null;
     summaryStreaming.value = false;
   };
 
   useEffect(() => {
     return () => {
-      if (debounceRef.current != null) window.clearTimeout(debounceRef.current);
+      cancelPendingSearch();
       clearSummaryTimer();
       // Removed from the page (destroy, or a new init on the same container)
       summaryAbortRef.current?.abort();
@@ -271,9 +293,11 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
         facets.value = searchResult.facets;
       }
       suggestions.value = suggestionsList;
-      // Auto-select the first result so Enter always does something.
-      selected.value = results.value.length > 0 ? 0 : -1;
-      // New results start at the top, with the first (highlighted) result in view
+      // Nothing is selected until the visitor moves to a result with the arrow keys (or the
+      // pointer), so Enter runs the search instead of opening the first link.
+      selected.value = -1;
+      hovered.value = -1;
+      // New results start at the top
       if (bodyRef.current) bodyRef.current.scrollTop = 0;
       config.onEvent?.({
         type: 'search:results',
@@ -333,6 +357,7 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
     const ac = new AbortController();
     summaryAbortRef.current = ac;
     summary.value = '';
+    summaryNote.value = null;
     summaryStreaming.value = true;
     const sent = hits.slice(0, 10);
     summarySources.value = sent.map((h) => {
@@ -370,6 +395,7 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
           // The results do not answer it: no overview, and no asking again for this query.
           // Any text already shown is taken back.
           summary.value = '';
+          summaryNote.value = SUMMARY_NOTES.noAnswer;
           summaryDeclinedFor.value = q;
           config.onEvent?.({ type: 'search:summary_no_answer', payload: { query: q } });
         }
@@ -379,13 +405,22 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
         // Summarize not enabled for this experience — stop trying.
         summaryEnabled.current = false;
       }
+      const notOffered = err instanceof ApiError && (err.status === 403 || err.status === 404);
       // A summary that stopped partway is taken away rather than left looking finished: the
-      // results stay, and the visitor can ask again. Silent otherwise; summary is a
-      // progressive enhancement.
-      if (summaryAbortRef.current === ac && !ac.signal.aborted) summary.value = '';
+      // results stay, and the visitor can ask again. A short note says why there is no summary
+      // (nothing when the visitor typed on and the request was cancelled, or when this experience
+      // doesn't offer summaries at all).
+      if (summaryAbortRef.current === ac && !ac.signal.aborted) {
+        summary.value = '';
+        if (!notOffered) summaryNote.value = err instanceof ApiError && err.status === 429 ? SUMMARY_NOTES.paused : SUMMARY_NOTES.failed;
+      }
     } finally {
       if (summaryAbortRef.current === ac) {
         summaryStreaming.value = false;
+        // The stream ended with no text and no outcome: say so rather than vanish
+        if (!ac.signal.aborted && summary.value === '' && summaryNote.value === null && summaryDeclinedFor.value !== q && summaryEnabled.current) {
+          summaryNote.value = SUMMARY_NOTES.failed;
+        }
         // Nothing came back (an error or an empty answer): the visitor can ask again
         if (!ac.signal.aborted && summary.value === '' && summaryForRef.current === q && summaryDeclinedFor.value !== q) summaryForRef.current = null;
       }
@@ -394,18 +429,45 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
 
   const onInput = (raw: string) => {
     query.value = raw;
+    // What was selected or hovered belonged to the old text: Enter must not open it
+    selected.value = -1;
+    hovered.value = -1;
     // New queries reset the chip so the full facet set gets reloaded.
     activeChip.value = null;
     lastChangeAtRef.current = Date.now();
     // Still typing: the summary waits for the pause
     clearSummaryTimer();
-    if (debounceRef.current != null) window.clearTimeout(debounceRef.current);
+    cancelPendingSearch();
     // An emptied field clears at once; a search waits for the visitor to stop typing
     if (!raw.trim()) {
       void runSearch('', null);
       return;
     }
-    debounceRef.current = window.setTimeout(() => runSearch(raw, null), SEARCH_DELAY_MS);
+    debounceRef.current = window.setTimeout(() => {
+      debounceRef.current = null;
+      void runSearch(raw, null);
+    }, SEARCH_DELAY_MS);
+  };
+
+  /**
+   * Enter with no result selected: run the search for what is typed now (a search still waiting
+   * out its delay runs at once) and, in 'pause' mode, ask for the summary without waiting for
+   * the pause. With summaryTrigger 'button' only the button asks for the summary.
+   */
+  const submitSearch = () => {
+    const q = query.value;
+    if (!q.trim()) return;
+    const waiting = debounceRef.current != null;
+    cancelPendingSearch();
+    // A search still waiting out its delay, one that failed (so the visitor can try again), or
+    // results shown for another query: search now
+    if (waiting || errorMsg.value || lastQueryRef.current !== q) {
+      lastChangeAtRef.current = 0; // the summary follows the results at once
+      // With the category chip shown as chosen (typing already cleared it for a new query)
+      void runSearch(q);
+    } else if (!summaryOnClick) {
+      startSummaryNow(lastQueryRef.current);
+    }
   };
 
   /**
@@ -419,7 +481,7 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
     activeChip.value = next;
     lastChangeAtRef.current = Date.now();
     // This search covers the text typed so far: a search still waiting to run would drop the filter
-    if (debounceRef.current != null) window.clearTimeout(debounceRef.current);
+    cancelPendingSearch();
     config.onEvent?.({
       type: 'search:facet_toggled',
       payload: { field, value, selected: !sameChip },
@@ -433,7 +495,7 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
 
   /** Inline mode's clear (×) button: empties the field and the results at once. */
   const clearSearch = () => {
-    if (debounceRef.current != null) window.clearTimeout(debounceRef.current);
+    cancelPendingSearch();
     query.value = '';
     activeChip.value = null;
     void runSearch('', null);
@@ -450,20 +512,38 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
     if (url) window.open(url, '_blank', 'noopener,noreferrer');
   };
 
+  /**
+   * Safari ends an input-method composition before the keydown of the Enter that confirmed it,
+   * which then reports isComposing false and keyCode 229. Remembered until that keydown has run
+   */
+  const compositionJustEndedRef = useRef(false);
+  const onCompositionEnd = () => {
+    compositionJustEndedRef.current = true;
+    window.setTimeout(() => { compositionJustEndedRef.current = false; }, 0);
+  };
+
   const onInputKeyDown = (e: KeyboardEvent) => {
+    // Keys that pick or confirm an input-method composition (Japanese, Chinese, ...) belong
+    // to the input method. keyCode 229 alone is not enough: some on-screen keyboards report it
+    // for ordinary keys
+    if (e.isComposing || (e.keyCode === 229 && compositionJustEndedRef.current)) return;
     const r = results.value;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       if (r.length === 0) return;
       const before = selected.value;
+      // Up on the first result goes back to nothing selected, where Enter searches
       selected.value = e.key === 'ArrowDown'
         ? Math.min(before + 1, r.length - 1)
-        : Math.max(before - 1, 0);
-      // Only a real move scrolls: Up on the first result leaves the area where the visitor put it
+        : Math.max(before - 1, -1);
+      // Only a real move scrolls. Back to nothing selected finds no row, so the area stays put
       if (selected.value !== before) scrollSelectedIntoView();
     } else if (e.key === 'Enter') {
       const idx = selected.value;
-      if (idx >= 0 && idx < r.length) {
+      if (!(idx >= 0 && idx < r.length)) {
+        e.preventDefault();
+        submitSearch();
+      } else {
         e.preventDefault();
         // Opens a result with a link and reports the choice, as before. Without a link, Enter
         // also asks for the summary now (with summaryTrigger 'button', only the button does)
@@ -511,7 +591,19 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
       {!isInline && <div class="ik-backdrop" onClick={close} />}
       <div class="ik-search-panel">
         <div class="ik-search-row">
-          <SearchIcon />
+          <button
+            type="button"
+            class="ik-search-btn"
+            aria-label="Search"
+            // The search box keeps the focus, so typing, the arrow keys and Enter go on working
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              submitSearch();
+              inputRef.current?.focus();
+            }}
+          >
+            <SearchIcon />
+          </button>
           <input
             ref={inputRef}
             class="ik-search-input"
@@ -520,6 +612,7 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
             value={query.value}
             onInput={(e) => onInput((e.currentTarget as HTMLInputElement).value)}
             onKeyDown={onInputKeyDown}
+            onCompositionEnd={onCompositionEnd}
             autoFocus
             aria-autocomplete="list"
             aria-activedescendant={
@@ -572,6 +665,9 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
           {(summary.value || summaryStreaming.value) && (
             <AiSummary text={summary.value} streaming={summaryStreaming.value} sources={summarySources.value} />
           )}
+          {summaryNote.value && !summary.value && !summaryStreaming.value && (
+            <div class="ik-summary-note" role="status">{summaryNote.value}</div>
+          )}
           {summaryOnClick && !summary.value && !summaryStreaming.value && !loading.value
             && query.value.trim() !== '' && query.value === lastQueryRef.current && summaryDeclinedFor.value !== query.value && startsSummary() && (
             <button type="button" class="ik-summary-ask" onClick={() => startSummaryNow(lastQueryRef.current)}>
@@ -585,7 +681,8 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
             displayConfig={displayConfig.value}
             query={query.value}
             selectedIndex={selected.value}
-            onHover={(idx) => (selected.value = idx)}
+            hoverIndex={hovered.value}
+            onHover={(idx) => (hovered.value = idx)}
             onClick={(hit) => openResult(hit)}
           />
         </div>
@@ -602,8 +699,12 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
                 <Kbd label="↑" />
                 <Kbd label="↓" />
                 to navigate
-                <Kbd label="↵" />
-                to open
+                {selected.value >= 0 && (
+                  <>
+                    <Kbd label="↵" />
+                    to open
+                  </>
+                )}
               </span>
               {config.seeAllUrl && results.value.length < total.value && (
                 <a
@@ -636,6 +737,7 @@ interface ResultsListProps {
   displayConfig: DisplayConfig | null;
   query: string;
   selectedIndex: number;
+  hoverIndex: number;
   onHover: (index: number) => void;
   onClick: (hit: SearchResultHit) => void;
   listRef: { current: HTMLUListElement | null };
@@ -646,6 +748,7 @@ function ResultsList({
   displayConfig,
   query,
   selectedIndex,
+  hoverIndex,
   onHover,
   onClick,
   listRef,
@@ -668,6 +771,7 @@ function ResultsList({
           displayConfig={displayConfig}
           index={i}
           selected={i === selectedIndex}
+          hovered={i === hoverIndex}
           onHover={onHover}
           onClick={onClick}
         />
@@ -681,6 +785,7 @@ interface ResultItemProps {
   displayConfig: DisplayConfig | null;
   index: number;
   selected: boolean;
+  hovered: boolean;
   onHover: (index: number) => void;
   onClick: (hit: SearchResultHit) => void;
 }
@@ -690,11 +795,12 @@ function ResultItem({
   displayConfig,
   index,
   selected,
+  hovered,
   onHover,
   onClick,
 }: ResultItemProps) {
   const rendered = renderResultFields(hit, displayConfig);
-  const klass = `ik-result${selected ? ' ik-result--selected' : ''}`;
+  const klass = `ik-result${selected ? ' ik-result--selected' : ''}${hovered ? ' ik-result--hover' : ''}`;
 
   return (
     <li
@@ -703,6 +809,7 @@ function ResultItem({
       role="option"
       aria-selected={selected}
       onMouseEnter={() => onHover(index)}
+      onMouseLeave={() => onHover(-1)}
     >
       <button type="button" class="ik-result-link" onClick={() => onClick(hit)}>
         {rendered.image && (
