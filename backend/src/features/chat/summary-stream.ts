@@ -77,6 +77,12 @@ export interface PreparedSummary {
   needsNewCall: boolean;
   /** The events. Starts the model call when needsNewCall; call it inside the caller's analytics source and telemetry scope */
   stream(): ReadableStream<Uint8Array>;
+  /**
+   * Set by the caller that counted this summary against the daily cap (refuseOverDailyCap). stream() calls it when
+   * its new call never reached the model (no place came free in time, or every listener left while it waited), so
+   * that summary does not use up one of the day's summaries. Not called for a reused or joined summary.
+   */
+  whenNoModelCall?: () => void;
 }
 
 /**
@@ -138,7 +144,7 @@ export function prepareSummary(
     ...(shouldLogContent(experience.id) && { [ATTR.SEARCH_QUERY]: validated.query }),
   });
 
-  return {
+  const prepared: PreparedSummary = {
     needsNewCall: !shared,
     stream: () => {
       // The answer or running summary found above: listened to even if it has since failed (this request then gets
@@ -151,6 +157,7 @@ export function prepareSummary(
       return run ? listenToShared(run) : startNewCall();
     },
   };
+  return prepared;
 
   /** A reused or joined summary: the same events, a light trace of its own (shown, outcome, reused) and no model call */
   function listenToShared(run: SummaryRun): ReadableStream<Uint8Array> {
@@ -158,11 +165,17 @@ export function prepareSummary(
     const left = new Promise<boolean>((resolve) => { leave = () => resolve(true); });
     const stream = run.listen(leave);
     void runWithVisitorInputs(visitorInputs(), () => withSpan(
-      { name: 'search_experience.summary', experienceId: experience.id, attributes: { ...spanAttributes(), [ATTR.SUMMARY_REUSED]: true } },
-      async (span) => {
+      { name: 'search_experience.summary', experienceId: experience.id, attributes: { ...spanAttributes(), [ATTR.SUMMARY_REUSED]: true }, errorFor: (failure: string | undefined) => failure },
+      async (span): Promise<string | undefined> => {
         const cancelledFirst = await Promise.race([left, run.settled.then(() => false)]);
-        if (cancelledFirst) span.setAttribute(ATTR.SUMMARY_CANCELLED, true);
-        else if (run.outcome) span.setAttribute(ATTR.SUMMARY_OUTCOME, run.outcome);
+        if (cancelledFirst) {
+          span.setAttribute(ATTR.SUMMARY_CANCELLED, true);
+          return undefined;
+        }
+        if (run.outcome) span.setAttribute(ATTR.SUMMARY_OUTCOME, run.outcome);
+        // The run this request listened to failed: its trace says so too
+        if (run.busy) span.setAttribute(ATTR.SUMMARY_BUSY, true);
+        return run.failed ? (run.busy ? busyFailure() : 'The shared AI summary failed') : undefined;
       },
     )).catch((error) => logger.warn('The trace of a reused summary failed', { experienceId: experience.id, message: (error as Error)?.message }));
     return stream;
@@ -176,7 +189,7 @@ export function prepareSummary(
     // in it, so summaries show on the Traces page next to searches and chat turns.
     // The query and filters the visitor sent are known to the model call and the span below
     void runWithVisitorInputs(visitorInputs(), () => withSpan(
-      { name: 'search_experience.summary', experienceId: experience.id, attributes: spanAttributes() },
+      { name: 'search_experience.summary', experienceId: experience.id, attributes: spanAttributes(), errorFor: (failure: string | undefined) => failure },
       (span) => streamSummary(run, span),
     )).catch((error) => {
       // streamSummary answers its own failures; this only keeps a failure of the trace itself from leaving listeners waiting
@@ -186,10 +199,16 @@ export function prepareSummary(
     return stream;
   }
 
+  /** What the trace says when no place came free in time */
+  function busyFailure(): string {
+    return `No place free for the AI summary within ${Math.round(summaryWaitForSlotMs() / 1000)} seconds`;
+  }
+
+  /** Returns why the summary failed, for its trace (the span ends in error), or nothing */
   async function streamSummary(
     run: SummaryRun,
     span: { setAttribute(key: string, value: boolean | string): unknown },
-  ) {
+  ): Promise<string | undefined> {
     const encoder = new TextEncoder();
     // Set when every listener has gone away (a new search, Stop, a closed page). A cancel is
     // not a failure: the model request is aborted at once and nothing more is written.
@@ -199,13 +218,14 @@ export function prepareSummary(
     let answer = '';
     let usage: { promptTokens: number; completionTokens: number; totalTokens: number } | undefined;
     let failed = false;
+    let busy = false;
     const send = (event: ChatStreamEvent | '[DONE]') => {
       if (isCancelled()) return;
       run.write(encoder.encode(`data: ${event === '[DONE]' ? event : JSON.stringify(event)}\n\n`));
     };
     const finish = async () => {
       await flushTelemetry();
-      if (!isCancelled()) run.finish({ outcome: gate.outcome, failed });
+      if (!isCancelled()) run.finish({ outcome: gate.outcome, failed, busy });
     };
     // Plain text unless the caller asked for the [n] markers; `answer` (what the citations
     // are read from) always keeps the model's own text
@@ -239,11 +259,12 @@ export function prepareSummary(
       if (gate.outcome) span.setAttribute(ATTR.SUMMARY_OUTCOME, gate.outcome);
     };
     // A cancel is not a failure: mark the trace, note it, and end quietly
-    const endCancelled = async () => {
+    const endCancelled = async (): Promise<undefined> => {
       recordDecidedOutcome();
       span.setAttribute(ATTR.SUMMARY_CANCELLED, true);
       logger.info('Summary cancelled by the client', { experienceId: experience.id });
       await finish();
+      return undefined;
     };
 
     // A place for the model call, held until it ends (finish, error or abort)
@@ -251,12 +272,17 @@ export function prepareSummary(
     try {
       slot = await acquireSummarySlot(run.abort.signal);
       if (!slot) {
+        // Never reached the model: the day's count taken for it is given back
+        prepared.whenNoModelCall?.();
         if (isCancelled()) return await endCancelled();
         // No place came free in time: the visitor sees the same note as for any summary that isn't available
         logger.warn('A summary gave up waiting for a free place', { experienceId: experience.id, waitedMs: summaryWaitForSlotMs() });
         failed = true;
+        busy = true;
+        span.setAttribute(ATTR.SUMMARY_BUSY, true);
         send({ type: 'error', error: SUMMARY_BUSY_MESSAGE, code: SUMMARY_BUSY_CODE });
-        return await finish();
+        await finish();
+        return busyFailure();
       }
 
       logger.info('Starting summary generation', {
@@ -325,6 +351,7 @@ export function prepareSummary(
         ...contentForLog({ query: validated.query }, experience.id, { maxChars: 50 }),
         resultCount: validated.results.length,
       });
+      return undefined;
     } catch (error) {
       // The model call ended because the client went away
       if (isCancelled()) return await endCancelled();
@@ -335,6 +362,7 @@ export function prepareSummary(
       failed = true;
       send({ type: 'error', ...describeError(error, 500, { operation: 'summaryStream', experienceId: experience.id }).body });
       await finish();
+      return error instanceof Error && error.message ? error.message : 'The AI summary failed';
     } finally {
       slot?.release();
     }

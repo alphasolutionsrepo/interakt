@@ -51,6 +51,7 @@ export const ATTR = {
   SEARCH_PROVIDER: 'alpha.search.provider', // 'elasticsearch' | 'azure_ai_search'
   SEARCH_TOTAL_RESULTS: 'alpha.search.total_results',
   SEARCH_RETURNED: 'alpha.search.results_returned',
+  SUMMARY_BUSY: 'alpha.summary.busy', // no place for the model call came free in time: nothing was generated
   SUMMARY_CANCELLED: 'alpha.summary.cancelled', // the client went away before the summary finished
   SUMMARY_REUSED: 'alpha.summary.reused', // shown from a stored or running identical summary: no model call
   SUMMARY_OUTCOME: 'alpha.summary.outcome', // 'answered' | 'no_answer' (the results did not answer the search)

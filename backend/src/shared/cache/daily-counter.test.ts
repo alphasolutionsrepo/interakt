@@ -76,6 +76,29 @@ describe('a daily counter', () => {
     expect(await counter.take('s', 3)).toEqual({ allowed: true, count: 3 });
   });
 
+  it('gives one back: before and after a sync, never below 0, in every copy', async () => {
+    const { store, total } = memoryStore();
+    const counter = make(store, { now: NOON });
+    await counter.take('s', 5);
+    await counter.take('s', 5);
+    await counter.give('s');
+    expect(await counter.take('s', 2)).toEqual({ allowed: true, count: 2 });
+    expect(await counter.take('s', 2)).toMatchObject({ allowed: false, count: 2 });
+    await counter.sync();
+    expect(total('s', '2026-12-07')).toBe(2);
+    // After the count was saved the give is saved too
+    await counter.give('s');
+    await counter.sync();
+    expect(total('s', '2026-12-07')).toBe(1);
+    // Nothing counted: nothing to give back
+    await counter.give('never');
+    await counter.give('s');
+    await counter.give('s');
+    await counter.sync();
+    expect(total('s', '2026-12-07')).toBe(0);
+    expect(total('never', '2026-12-07')).toBe(0);
+  });
+
   it('counts each scope apart', async () => {
     const counter = make(memoryStore().store, { now: NOON });
     await counter.take('a', 1);

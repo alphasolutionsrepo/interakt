@@ -8,12 +8,12 @@
  */
 
 import { NextRequest } from 'next/server';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger([]));
 
-const counter = vi.hoisted(() => ({ takes: 0, limit: Infinity, caller: 'token' as 'token' | 'admin', modelCalls: 0, gate: undefined as Promise<void> | undefined }));
+const counter = vi.hoisted(() => ({ takes: 0, limit: Infinity, caller: 'token' as 'token' | 'admin', source: 'widget', modelCalls: 0, gate: undefined as Promise<void> | undefined }));
 vi.mock('@/shared/cache/daily-counter', () => ({
   dailyCounter: () => ({
     take: async (_scope: string, limit: number) => {
@@ -21,6 +21,7 @@ vi.mock('@/shared/cache/daily-counter', () => ({
       counter.takes += 1;
       return { allowed: true, count: counter.takes };
     },
+    give: async () => { counter.takes -= 1; },
   }),
 }));
 vi.mock('@/features/ai-service/ai-service.service', () => ({
@@ -40,8 +41,8 @@ vi.mock('@/features/chat/prompt-builder', () => ({ buildSummarySystemPrompt: () 
 vi.mock('@/features/feature-switches/gate', () => ({ publicApiRoute: (handler: unknown) => handler }));
 vi.mock('@/features/auth/public-access', () => ({ searchSummaryAccess: () => ({}) }));
 vi.mock('@/features/auth/token-or-session', () => ({
-  authenticateTokenOrSession: async () => ({ caller: counter.caller, refused: null, analyticsSource: 'widget' }),
-  analyticsSourceOfTokenCaller: async () => 'widget',
+  authenticateTokenOrSession: async () => ({ caller: counter.caller, refused: null, analyticsSource: counter.source }),
+  analyticsSourceOfTokenCaller: async () => counter.source,
 }));
 vi.mock('@/features/analytics/analytics-source-context', () => ({ withAnalyticsSource: (_s: unknown, fn: () => unknown) => fn() }));
 
@@ -66,7 +67,11 @@ const viaSlug = (query?: string) => slugRoute(new NextRequest('http://localhost/
 const viaPublic = (query?: string) => handleSummarize(new NextRequest('http://localhost/api/v1/summarize', { method: 'POST', body: body(query) }));
 
 beforeEach(() => {
-  Object.assign(counter, { takes: 0, limit: Infinity, caller: 'token', modelCalls: 0, gate: undefined });
+  Object.assign(counter, { takes: 0, limit: Infinity, caller: 'token', source: 'widget', modelCalls: 0, gate: undefined });
+});
+afterEach(() => {
+  delete process.env.SUMMARY_MAX_IN_FLIGHT;
+  delete process.env.SUMMARY_WAIT_FOR_SLOT_MS;
 });
 
 describe.each([['the slug route', viaSlug], ['/api/v1/summarize', viaPublic]] as const)('%s', (_name, call) => {
@@ -104,10 +109,37 @@ describe.each([['the slug route', viaSlug], ['/api/v1/summarize', viaPublic]] as
     expect(counter.takes).toBe(1);
   });
 
+  it('gives the daily count back for a summary that ends busy, and keeps it for the one that ran', async () => {
+    process.env.SUMMARY_MAX_IN_FLIGHT = '1';
+    process.env.SUMMARY_WAIT_FOR_SLOT_MS = '0';
+    let open!: () => void;
+    counter.gate = new Promise<void>((resolve) => { open = resolve; });
+    const running = await call('first');
+    const busy = await call('second');
+    const text = await busy.text();
+    expect(text).toContain('SUMMARY_BUSY');
+    expect(counter.modelCalls).toBe(1);
+    // Only the summary that reached the model is counted
+    expect(counter.takes).toBe(1);
+    open();
+    await running.text();
+    expect(counter.takes).toBe(1);
+  });
+
   it('writes one summary when identical requests arrive at the same moment', async () => {
     const [a, b] = await Promise.all([call(), call()]);
     await Promise.all([a.text(), b.text()]);
     expect(counter.modelCalls).toBe(1);
+  });
+});
+
+describe.each([['the slug route', viaSlug], ['/api/v1/summarize', viaPublic]] as const)('a token call the Test page marks as the admin\'s, on %s', (_name, call) => {
+  it('always runs fresh, like the admin playground', async () => {
+    counter.source = 'admin_test';
+    await (await call()).text();
+    await (await call()).text();
+    expect(counter.modelCalls).toBe(2);
+    expect(counter.takes).toBe(2);
   });
 });
 
