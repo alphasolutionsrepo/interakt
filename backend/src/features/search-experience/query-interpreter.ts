@@ -457,8 +457,8 @@ export async function interpretQuery(
     const timeoutMs = resolveTimeoutMs(config);
     try {
         // The live prompt template, read first: its id is part of the shared-call id the time limit
-        // below is keyed on. The read is bounded by the same limit: one that has not finished in
-        // time gives the shipped text (see loadSearchStepTemplate), and the model call gets what is left
+        // below is keyed on. The read is bounded by half the limit: one that has not finished in
+        // time gives the shipped text (see loadSearchStepTemplate), and the model call gets the rest
         const template = await loadSearchStepTemplate('query_interpretation', timeoutMs);
         // Field loading counts toward the limit too: the search waits for all of it
         const result = await waitForSharedCall(interpretationCallId(options, config, template), remainingMs(timeoutMs, startedAt), () => interpretWithModel(options, config, template));
@@ -517,7 +517,7 @@ function interpretationCallId(options: InterpretQueryOptions, config: SearchExpe
  * version goes into the cache key (see templateKeyPart), so it is read before the cache is.
  */
 async function loadSearchStepTemplate(step: 'query_interpretation' | 'query_rewrite', timeoutMs: number): Promise<LoadedStepTemplate> {
-    const template = await loadStepTemplateWithin(step, timeoutMs);
+    const template = await loadStepTemplateWithin(step, Math.floor(timeoutMs / 2));
     recordPromptSource(step, template.source);
     return template;
 }
@@ -652,8 +652,8 @@ export async function rewriteQueryForExternalSearch(options: {
             return done('skipped');
         }
         // The live prompt template, read first: its id is part of the cache key, so a new live
-        // version is never answered from what the old one wrote. Bounded by the same limit as in
-        // interpretQuery, and the model call gets what is left of it
+        // version is never answered from what the old one wrote. Bounded by half the limit as in
+        // interpretQuery, and the model call gets the rest of it
         const template = await loadSearchStepTemplate('query_rewrite', timeoutMs);
         const cacheKey = `${experienceId ?? 'no-exp'}:${aiConfig.providerId ?? 'default'}:${aiConfig.modelId ?? 'default'}:${fingerprint(config.customInstructions)}:${templateKeyPart(template)}:${queryKeyPart(query)}`;
 

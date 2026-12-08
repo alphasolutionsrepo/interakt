@@ -157,6 +157,17 @@ describe('filter interpretation with the seeded template', () => {
         expect(systemPrompt()).toContain(shippedDefaultFor('query_interpretation')!.content.split('\n')[0]);
     });
 
+    it('leaves the model call time when the read hangs: a 50 ms model inside a 300 ms limit still interprets', async () => {
+        vi.mocked(resolveTemplate).mockImplementationOnce(() => new Promise(() => {}));
+        vi.mocked(aiService.chat).mockImplementation(async () => {
+            await new Promise((r) => setTimeout(r, 50));
+            return { message: { content: JSON.stringify({ query: 'waterproof jackets', filters: [] }) } } as never;
+        });
+        const result = await interpret(300);
+        expect(result.interpretation?.outcome).toBe('interpreted');
+        expect(sourceOf('query_interpretation')).toBe('inline_fallback');
+    });
+
     it('still uses the stored version when the read is fast', async () => {
         await operatorVersion('query_interpretation', 'Always prefer waterproof items.');
         modelReplies({ query: 'waterproof jackets', filters: [] });
@@ -208,5 +219,16 @@ describe('search-terms rewrite with the seeded template', () => {
         expect(result.outcome).toBe('rewritten');
         expect(sourceOf('query_rewrite')).toBe('inline_fallback');
         expect(systemPrompt()).toContain("search terms for a website's search engine");
+    });
+
+    it('leaves the model call time when the read hangs: a 50 ms model inside a 300 ms limit still rewrites', async () => {
+        vi.mocked(resolveTemplate).mockImplementationOnce(() => new Promise(() => {}));
+        vi.mocked(aiService.chat).mockImplementation(async () => {
+            await new Promise((r) => setTimeout(r, 50));
+            return { message: { content: JSON.stringify({ query: 'apply financial aid transfer student' }) } } as never;
+        });
+        const result = await rewrite(300);
+        expect(result.outcome).toBe('rewritten');
+        expect(sourceOf('query_rewrite')).toBe('inline_fallback');
     });
 });

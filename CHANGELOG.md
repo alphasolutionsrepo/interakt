@@ -59,7 +59,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
-- The search AI summary and query-understanding prompts are now prompt templates (AI summary, AI summary request, Query understanding, Query rewrite for external search): versioned, editable on the Prompt Templates page and made live by an Admin, shipped with the same text as before. Main database migration `0056` adds the four steps (`npm run db:migrate`).
+- The search AI summary and query-understanding prompts are now prompt templates (AI summary, AI summary request, Query understanding, Query rewrite for external search): versioned, editable on the Prompt Templates page and made live by an Admin, shipped with the same text as before. In every prompt template (chat steps too) only the template's own text is tidied (runs of blank lines collapse, the ends are trimmed); inserted text (query, results, instructions, tool output) is sent unchanged. Main database migration `0056` adds the four steps (`npm run db:migrate`).
 - Search experiences with AI summaries on are now limited to 5,000 summaries a day unless their `requestsPerDay` says otherwise (it was accepted before but not applied). Before upgrading, check the limit on busy experiences: past it, their summaries stop until midnight UTC while search keeps working.
 - When a database query fails, log lines and error details keep the query but no longer include the values it was sent, only how many there were.
 - Azure AI Search: a new index starts on English, so its prose fields use `en.microsoft` instead of `standard.lucene`. A field's own Azure analyzer name is now sent to Azure and applies from the index's next reindex.
