@@ -63,6 +63,9 @@ export const BUILT_IN_MESSAGE = 'This is a built-in experience, which has no pre
  */
 export const STILL_OPEN_NOTE = 'Someone who already opened the page can keep using the experience until its access token is replaced: choose the Turn off and make a new access token button to end the link and replace the token together.';
 
+/** The same, for a preview that is already off: the card's one action is gone, so the header's button replaces the token */
+export const STILL_OPEN_WHEN_OFF_NOTE = 'Someone who opened the page while it was on can keep using the experience until its access token is replaced: choose Regenerate Token at the top of this page.';
+
 /** The one action that turns the preview off and makes a new access token (the server does it with the Regenerate Token route) */
 export const RENEW_LABEL = 'Turn off and make a new access token';
 export const RENEW_WARNING =

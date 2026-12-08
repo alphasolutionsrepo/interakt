@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { PreviewPageCard } from './PreviewPageCard';
 
 import { UI_ACTIONS } from '@/features/access/ui-actions';
-import { RENEW_LABEL, RENEW_WARNING, STILL_OPEN_NOTE } from '@/features/preview-page/preview-link';
+import { RENEW_LABEL, RENEW_WARNING, STILL_OPEN_NOTE, STILL_OPEN_WHEN_OFF_NOTE } from '@/features/preview-page/preview-link';
 import { controlState, textOf } from '@/shared/test/rendered-controls';
 import { uiAccess } from '@/shared/test/ui-access-stub';
 
@@ -52,8 +52,11 @@ describe('the Preview page card', () => {
   it('says, wherever it offers to turn the page off, that people who opened it keep the experience until the token is regenerated', () => {
     uiAccess.asAdmin();
     expect(STILL_OPEN_NOTE).toContain(RENEW_LABEL);
-    // Off: before it is turned on, and in the confirmation
-    expect(textOf(render())).toContain(`Turning it off ends the link at once. ${STILL_OPEN_NOTE}`);
+    // Off: the card has no one-step action then, so it points to the header's Regenerate Token
+    expect(textOf(render())).toContain(`Turning it off ends the link at once. ${STILL_OPEN_WHEN_OFF_NOTE}`);
+    expect(textOf(render())).not.toContain(RENEW_LABEL);
+    expect(STILL_OPEN_WHEN_OFF_NOTE).toContain('Regenerate Token');
+    // The confirmation to turn it on: once on, the card offers the one-step action
     expect(dialog.description).toContain(`the link stops working at once. ${STILL_OPEN_NOTE}`);
     // On: next to Turn off, and in the confirmation for a new link
     expect(textOf(render(on({ previewExpiresAt: future() })))).toContain(STILL_OPEN_NOTE);

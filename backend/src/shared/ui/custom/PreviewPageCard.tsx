@@ -7,7 +7,7 @@ import { useBrowserOrigin } from '@/shared/hooks';
 
 import { ConfirmationDialog } from '@/components/ui/confirmation-dialog';
 import { Badge } from '@/components/ui/badge';
-import { BUILT_IN_MESSAGE, formatPreviewEnd, isPreviewExpired, PREVIEW_LINK_DAYS, previewPath, RENEW_LABEL, RENEW_WARNING, STILL_OPEN_NOTE } from '@/features/preview-page/preview-link';
+import { BUILT_IN_MESSAGE, formatPreviewEnd, isPreviewExpired, PREVIEW_LINK_DAYS, previewPath, RENEW_LABEL, RENEW_WARNING, STILL_OPEN_NOTE, STILL_OPEN_WHEN_OFF_NOTE } from '@/features/preview-page/preview-link';
 import { ActionButton } from '@/shared/access/ActionControls';
 import { AreaOffNote } from '@/shared/access/AreaOffNote';
 import { useAccess } from '@/shared/access/useAccess';
@@ -66,7 +66,7 @@ export function PreviewPageCard({ kind, experience, turnOn, turnOff, turnOffAndR
           {!isOn && (
             <p className="text-sm text-muted-foreground">
               Off. Turning it on makes a link to a page that shows this experience. Anyone with the link can {things} it for {PREVIEW_LINK_DAYS} days,
-              without signing in. Turning it off ends the link at once. {STILL_OPEN_NOTE}
+              without signing in. Turning it off ends the link at once. {STILL_OPEN_WHEN_OFF_NOTE}
             </p>
           )}
           {working && (
