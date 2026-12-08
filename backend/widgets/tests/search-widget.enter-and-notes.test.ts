@@ -169,6 +169,34 @@ describe('search widget: Enter and clicks', () => {
     expect(root().querySelectorAll('.ik-result')[0].classList.contains('ik-result--selected')).toBe(true);
   });
 
+  it("Safari's order: the composition ends, then the confirming Enter (keyCode 229) is left alone", async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    stubServer();
+    await mount({ aiSummary: false });
+    setValue('shoes');
+    await flush(500);
+    press('ArrowDown');
+    await flush();
+    input().dispatchEvent(new CompositionEvent('compositionend', { data: 'にほん', bubbles: true }));
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true }));
+    await flush(50);
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('keyCode 229 with no composition just ended (some on-screen keyboards) still works as Enter', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    stubServer();
+    await mount({ aiSummary: false });
+    setValue('shoes');
+    await flush(500);
+    input().dispatchEvent(new CompositionEvent('compositionend', { data: 'shoes', bubbles: true }));
+    await flush(); // a later key, not the one that ended the composition
+    press('ArrowDown');
+    input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true }));
+    await flush(50);
+    expect(open).toHaveBeenCalledWith('https://example.com/1', '_blank', 'noopener,noreferrer');
+  });
+
   it('a click opens the result', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     stubServer();

@@ -512,10 +512,21 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
     if (url) window.open(url, '_blank', 'noopener,noreferrer');
   };
 
+  /**
+   * Safari ends an input-method composition before the keydown of the Enter that confirmed it,
+   * which then reports isComposing false and keyCode 229. Remembered until that keydown has run
+   */
+  const compositionJustEndedRef = useRef(false);
+  const onCompositionEnd = () => {
+    compositionJustEndedRef.current = true;
+    window.setTimeout(() => { compositionJustEndedRef.current = false; }, 0);
+  };
+
   const onInputKeyDown = (e: KeyboardEvent) => {
     // Keys that pick or confirm an input-method composition (Japanese, Chinese, ...) belong
-    // to the input method
-    if (e.isComposing) return;
+    // to the input method. keyCode 229 alone is not enough: some on-screen keyboards report it
+    // for ordinary keys
+    if (e.isComposing || (e.keyCode === 229 && compositionJustEndedRef.current)) return;
     const r = results.value;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
@@ -601,6 +612,7 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
             value={query.value}
             onInput={(e) => onInput((e.currentTarget as HTMLInputElement).value)}
             onKeyDown={onInputKeyDown}
+            onCompositionEnd={onCompositionEnd}
             autoFocus
             aria-autocomplete="list"
             aria-activedescendant={
