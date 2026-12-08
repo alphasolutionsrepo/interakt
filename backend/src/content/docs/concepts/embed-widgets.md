@@ -54,7 +54,7 @@ Both widget cards have a live preview and an editor. Changes to the editor updat
 
 ### Keyboard and clicks in the search widget
 
-Results appear as the visitor types. Pressing **Enter**, or the magnifier button beside the field, runs the search for what is typed (and, with the default `summaryTrigger: 'pause'`, asks for the AI summary at once); it does not open a link. Hovering a result only highlights it. A result opens when the visitor clicks it, or moves to it with the **↑** and **↓** keys and presses **Enter**.
+Results appear as the visitor types. Pressing **Enter**, or the magnifier button beside the field, runs the search for what is typed (and, with the default `summaryTrigger: 'pause'`, asks for the AI summary at once); it does not open a link. Hovering a result only highlights it. A result opens when the visitor clicks it, or moves to it with the **↑** and **↓** keys and presses **Enter**. **↑** on the first result goes back to no result selected, so **Enter** searches again.
 
 ### The AI summary in the search widget
 

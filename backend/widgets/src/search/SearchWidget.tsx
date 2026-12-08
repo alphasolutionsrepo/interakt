@@ -507,15 +507,19 @@ function SearchApp({ config, apiBaseUrl, onTurnedOff }: SearchAppProps) {
   };
 
   const onInputKeyDown = (e: KeyboardEvent) => {
+    // Keys that pick or confirm an input-method composition (Japanese, Chinese, ...) belong
+    // to the input method. Safari reports the confirming Enter with keyCode 229 only
+    if (e.isComposing || e.keyCode === 229) return;
     const r = results.value;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       if (r.length === 0) return;
       const before = selected.value;
+      // Up on the first result goes back to nothing selected, where Enter searches
       selected.value = e.key === 'ArrowDown'
         ? Math.min(before + 1, r.length - 1)
-        : Math.max(before - 1, 0);
-      // Only a real move scrolls: Up on the first result leaves the area where the visitor put it
+        : Math.max(before - 1, -1);
+      // Only a real move scrolls. Back to nothing selected finds no row, so the area stays put
       if (selected.value !== before) scrollSelectedIntoView();
     } else if (e.key === 'Enter') {
       const idx = selected.value;

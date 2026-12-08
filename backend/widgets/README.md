@@ -134,7 +134,8 @@ With `'button'`, an **AI summary** button above the results starts it.
 No result is selected when results arrive. **Enter**, or the magnifier button
 beside the field (a real button labelled "Search"), runs the search for what is
 typed (it opens no link); hovering a result only highlights it; a result opens when clicked, or when the visitor moves to
-it with ↑ / ↓ and presses Enter. When there is no summary to show, a short note
+it with ↑ / ↓ and presses Enter (↑ on the first result goes back to none
+selected). When there is no summary to show, a short note
 takes its place (the results don't answer the search, or the summary isn't
 available right now) so "Summarizing…" never just disappears.
 

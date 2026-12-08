@@ -127,6 +127,51 @@ describe('search widget: Enter and clicks', () => {
     expect(open).toHaveBeenCalledWith('https://example.com/2', '_blank', 'noopener,noreferrer');
   });
 
+  it('ArrowUp on the first result goes back to nothing selected, and Enter then opens nothing', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    stubServer();
+    await mount({ aiSummary: false });
+    setValue('shoes');
+    await flush(500);
+    press('ArrowDown');
+    press('ArrowUp');
+    await flush();
+    expect(root().querySelector('.ik-result--selected')).toBeNull();
+    expect(input().getAttribute('aria-activedescendant')).toBeNull();
+
+    press('ArrowUp'); // nothing selected stays nothing selected
+    press('Enter');
+    await flush(50);
+    expect(open).not.toHaveBeenCalled();
+    expect(root().querySelectorAll('.ik-result')).toHaveLength(3);
+
+    press('ArrowDown');
+    await flush();
+    expect(root().querySelectorAll('.ik-result')[0].classList.contains('ik-result--selected')).toBe(true);
+  });
+
+  it.each([
+    ['isComposing', { isComposing: true }],
+    ['keyCode 229 (Safari)', { keyCode: 229 }],
+  ])('an Enter or arrow that belongs to an input method (%s) is left to it', async (_label, extra) => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    const counts = stubServer();
+    await mount({ aiSummary: false });
+    setValue('shoes');
+    await flush(500);
+    press('ArrowDown');
+    await flush();
+    const composing = (key: string) =>
+      input().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, ...extra }));
+    composing('ArrowDown');
+    composing('Enter');
+    await flush(50);
+
+    expect(open).not.toHaveBeenCalled();
+    expect(counts.searches).toEqual(['shoes']);
+    expect(root().querySelectorAll('.ik-result')[0].classList.contains('ik-result--selected')).toBe(true);
+  });
+
   it('a click opens the result', async () => {
     const open = vi.spyOn(window, 'open').mockReturnValue(null);
     stubServer();
