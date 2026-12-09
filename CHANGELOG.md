@@ -58,6 +58,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Search widget: Enter, or the magnifier button (now a real "Search" button), now runs the search instead of opening the first result's link; hovering a result only highlights it. No result is selected until the visitor moves to one with the arrow keys; a result opens when clicked, or with Enter after the arrow keys (↑ on the first result goes back to none selected). When there is no AI summary to show (the results don't answer the search, the summary failed, or the daily limit is reached), a short note appears in its place instead of "Summarizing…" vanishing.
 - Search experiences with AI summaries on are now limited to 5,000 summaries a day unless their `requestsPerDay` says otherwise (it was accepted before but not applied). Before upgrading, check the limit on busy experiences: past it, their summaries stop until midnight UTC while search keeps working.
 - When a database query fails, log lines and error details keep the query but no longer include the values it was sent, only how many there were.
 - Azure AI Search: a new index starts on English, so its prose fields use `en.microsoft` instead of `standard.lucene`. A field's own Azure analyzer name is now sent to Azure and applies from the index's next reindex.
