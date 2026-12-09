@@ -12,7 +12,11 @@
  * See: docs/platform-evolution/DETERMINISTIC-PIPELINE-V2.md § D3
  */
 
-import { createLogger } from '@/shared/logger/logger';
+import { classifyLlmFailure } from '../fallback-messages';
+import type { PipelineStreamEvent } from '../pipeline.types';
+import { stepFailure } from '../turn-abandoned';
+
+import type { ChatFn } from './turn-planner';
 import type {
   SynthesisInput,
   SynthesisResult,
@@ -21,12 +25,13 @@ import type {
   PresetPayload,
   ModuleResult,
 } from './v2.types';
+
 import type { ToolDisplayConfig } from '@/db/schema/tools.schema';
 import type { ChatMessage } from '@/features/ai-service/ai-service.types';
-import type { ChatFn } from './turn-planner';
-import type { PipelineStreamEvent } from '../pipeline.types';
-import { classifyLlmFailure } from '../fallback-messages';
-import { stepFailure } from '../turn-abandoned';
+import { renderStepPrompt } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { createLogger } from '@/shared/logger/logger';
+
+
 
 const logger = createLogger('v2:response-synthesis');
 
@@ -483,42 +488,15 @@ async function synthesizeFromResults(
     ? input.remainingActions.map((a) => `- ${a.intent}`).join('\n')
     : '';
 
-  // Try DB-backed template first
-  let systemPrompt: string | undefined;
-  try {
-    const { resolveTemplate, renderTemplate } = await import('@/features/prompt-templates');
-    const template = await resolveTemplate('response_synthesis', input.experienceId);
-    if (template) {
-      systemPrompt = renderTemplate(template.content, {
-        personaInstructions: persona.systemInstructions,
-        actionSummary,
-        resultData,
-        preset,
-        presetInstructions: PRESET_INSTRUCTIONS[preset],
-        pendingActions,
-        tone: persona.tone ?? 'professional',
-      });
-    }
-  } catch {
-    // Template system not available — fall through to inline
-  }
-
-  // Fallback: inline prompt (identical to v1 template content)
-  if (!systemPrompt) {
-    systemPrompt = persona.systemInstructions;
-    systemPrompt += `\n\n## What was done\n${actionSummary}`;
-    systemPrompt += `\n\n## Results data\n${resultData}`;
-    systemPrompt += `\n\n## Response format\nThe client will display a "${preset}" UI component alongside your text.\n${PRESET_INSTRUCTIONS[preset]}`;
-
-    if (pendingActions) {
-      systemPrompt += `\n\n## Pending actions\nThese actions were planned but not yet executed. Mention them as suggestions:\n${pendingActions}`;
-    }
-
-    systemPrompt += `\n\n## Rules
-- Use ONLY the provided results. Do not invent or hallucinate information.
-- Tone: ${persona.tone ?? 'professional'}
-- If results are empty, say so honestly and suggest alternatives.`;
-  }
+  const { prompt: systemPrompt } = await renderStepPrompt('response_synthesis', input.experienceId, {
+    personaInstructions: persona.systemInstructions,
+    actionSummary,
+    resultData,
+    preset,
+    presetInstructions: PRESET_INSTRUCTIONS[preset],
+    pendingActions,
+    tone: persona.tone ?? 'professional',
+  });
 
   const messages: ChatMessage[] = [
     { role: 'system', content: systemPrompt },
@@ -545,31 +523,11 @@ async function synthesizeDirectResponse(
 ): Promise<string> {
   const persona = input.personaConfig;
 
-  // Try DB-backed template first
-  let systemPrompt: string | undefined;
-  try {
-    const { resolveTemplate, renderTemplate } = await import('@/features/prompt-templates');
-    const template = await resolveTemplate('response_synthesis_direct', input.experienceId);
-    if (template) {
-      systemPrompt = renderTemplate(template.content, {
-        personaInstructions: persona.systemInstructions,
-        tone: persona.tone ?? 'professional',
-        clarificationQuestion: input.clarificationQuestion ?? '',
-      });
-    }
-  } catch {
-    // Template system not available — fall through to inline
-  }
-
-  // Fallback: inline prompt
-  if (!systemPrompt) {
-    systemPrompt = persona.systemInstructions;
-    systemPrompt += `\n\nTone: ${persona.tone ?? 'professional'}`;
-
-    if (input.clarificationQuestion) {
-      systemPrompt += `\n\nThe user's intent is unclear. Ask them this clarification question in your voice: "${input.clarificationQuestion}"`;
-    }
-  }
+  const { prompt: systemPrompt } = await renderStepPrompt('response_synthesis_direct', input.experienceId, {
+    personaInstructions: persona.systemInstructions,
+    tone: persona.tone ?? 'professional',
+    clarificationQuestion: input.clarificationQuestion ?? '',
+  });
 
   const messages: ChatMessage[] = [
     { role: 'system', content: systemPrompt },
@@ -664,26 +622,11 @@ export async function synthesizeLightweightResponse(
     }
   }
 
-  // Try DB-backed template first
-  let systemPrompt: string | undefined;
-  try {
-    const { resolveTemplate, renderTemplate } = await import('@/features/prompt-templates');
-    const template = await resolveTemplate('response_synthesis_lightweight', input.experienceId);
-    if (template) {
-      systemPrompt = renderTemplate(template.content, {
-        personaInstructions: persona.systemInstructions,
-        tone,
-        contextInstruction,
-      });
-    }
-  } catch {
-    // Template system not available — fall through to inline
-  }
-
-  // Fallback: inline prompt
-  if (!systemPrompt) {
-    systemPrompt = `${persona.systemInstructions}\n\nTone: ${tone}\n\n${contextInstruction}`;
-  }
+  const { prompt: systemPrompt } = await renderStepPrompt('response_synthesis_lightweight', input.experienceId, {
+    personaInstructions: persona.systemInstructions,
+    tone,
+    contextInstruction,
+  });
 
   try {
     const aiResult = await deps.chat(

@@ -15,16 +15,20 @@
  * See: docs/platform-evolution/DETERMINISTIC-PIPELINE-V2.md § D1
  */
 
-import { redactedError } from '@/features/telemetry/log-content';
-import { createLogger } from '@/shared/logger/logger';
+import { stepFailure } from '../turn-abandoned';
+
 import type {
   TurnPlannerInput,
   TurnPlan,
   ToolSummary,
   ModuleResult,
 } from './v2.types';
+
 import type { ChatMessage, ChatResult, ChatOptions, ResponseFormat } from '@/features/ai-service/ai-service.types';
-import { stepFailure } from '../turn-abandoned';
+import { renderStepPrompt } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { redactedError } from '@/features/telemetry/log-content';
+import { createLogger } from '@/shared/logger/logger';
+
 
 const logger = createLogger('v2:turn-planner');
 
@@ -342,84 +346,40 @@ async function buildSystemPrompt(input: TurnPlannerInput, experienceId?: string)
   const personaBlock = buildPersonaBlock(input);
   const dataContextBlock = input.dataContext ?? '';
 
-  // Try DB-backed template first
-  try {
-    const { resolveTemplate, renderTemplate } = await import('@/features/prompt-templates');
-    const template = await resolveTemplate('turn_planner', experienceId);
-    if (template) {
-      const rendered = renderTemplate(template.content, {
-        toolList,
-        businessDomain: input.businessDomain ?? '',
-        // Both are self-contained blocks (heading included, empty string when
-        // not applicable), so a template that places them renders identically
-        // to the inline fallback that appends them.
-        personaInstructions: personaBlock,
-        toolWorkflow: buildToolWorkflow(input.availableTools, dataContextBlock !== ''),
-        dataContext: dataContextBlock,
-      });
+  const toolWorkflow = buildToolWorkflow(input.availableTools, dataContextBlock !== '');
+
+  // The step's template (the experience's override, else the system default, else the shipped
+  // default text): one prompt, no second copy here to drift from it.
+  const { prompt } = await renderStepPrompt(
+    'turn_planner',
+    experienceId,
+    {
+      toolList,
+      businessDomain: input.businessDomain ?? '',
+      // Both are self-contained blocks (heading included, empty string when
+      // not applicable), so a template that places them renders identically
+      // to one that has them appended.
+      personaInstructions: personaBlock,
+      toolWorkflow,
+      dataContext: dataContextBlock,
+    },
+    (rendered, templateContent) => {
       // A template that already places {{personaInstructions}} itself owns the
       // placement; otherwise append, so enabling the policy flag works with the
       // stock template and with custom ones that predate the variable.
-      const withWorkflow = template.content.includes('toolWorkflow')
-        ? rendered
-        : rendered + buildToolWorkflow(input.availableTools, dataContextBlock !== '');
-      const withPersona = template.content.includes('personaInstructions')
+      const withWorkflow = templateContent.includes('toolWorkflow') ? rendered : rendered + toolWorkflow;
+      const withPersona = templateContent.includes('personaInstructions')
         ? withWorkflow
         : withWorkflow + personaBlock;
       // A custom template written before this variable existed still gets the field facts
       // appended — otherwise upgrading the platform would silently withhold them from
       // exactly the experiences that were customized because planning needed help.
-      return template.content.includes('dataContext') || dataContextBlock === ''
+      return templateContent.includes('dataContext') || dataContextBlock === ''
         ? withPersona
         : `${withPersona}\n\n${dataContextBlock}`;
-    }
-  } catch {
-    // Template system not available (no DB, not seeded) — fall through to inline
-  }
-
-  // Fallback: inline prompt (identical to v1 template content)
-  let prompt = `You are a turn planner for an AI assistant.
-
-## Your job
-Analyze the user's message in the context of the conversation and decide
-what actions to take using the available tools.
-
-## Available tools
-${toolList}
-
-## Rules
-1. Select tool(s) from the available list. Use exact tool slugs.
-2. Order actions logically — if action 2 needs results from action 1, mark dependsOnPrevious=true.
-3. For greetings, "thank you", "what can you do?" → set directResponse=true, empty actions.
-4. Only set needsClarification=true when the request is truly ambiguous and you cannot
-   make a reasonable guess. If the user mentions a product category, topic, or keyword,
-   ALWAYS search for it — do NOT ask for clarification. Prefer action over clarification.
-5. Provide rough parameter hints in the hints field as a JSON string.
-   These are NOT final parameters — just your understanding of what the user wants.
-   Hints MUST match what the user actually asked for. Do not invert or change the meaning
-   (e.g., if the user says "max $200", hints should reflect a maximum price of 200, not above 200).
-   Only use parameter names that appear in the tool descriptions above — do NOT invent field names.
-6. When the user references previous results ("item 2", "that shirt", "the red one"),
-   resolve from the visible results below and include the resolved ID in hints.
-7. Confidence: 0.9+ for clear requests, 0.7-0.89 for likely correct, below 0.7 for unclear.
-8. When the user says "yes", "show me those", or similar confirmations referencing previous
-   results or suggestions, use the SAME parameters/filters from the previous turn — do not change them.
-9. For filter hints, prefer the fields and values described under "The data you can query"
-   below, when it is present. Where a field lists its observed values, use one of them
-   exactly. Where a field is reported as empty in most documents, do not rely on it.
-   Put topical or descriptive wording in a text search rather than a filter.
-   If no field information is given, use common attribute names (e.g., category: "jackets")
-   and the backend will resolve them where it can.`;
-
-  if (input.businessDomain) {
-    prompt += `\n\n## Business domain\n${input.businessDomain}`;
-  }
-
-  if (dataContextBlock) {
-    prompt += `\n\n${dataContextBlock}`;
-  }
-
-  return prompt + buildToolWorkflow(input.availableTools, dataContextBlock !== '') + buildPersonaBlock(input);
+    },
+  );
+  return prompt;
 }
 
 /**

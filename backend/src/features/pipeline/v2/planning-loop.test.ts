@@ -21,16 +21,17 @@ vi.mock('@/shared/logger/logger', () => ({
 
 // Every phase reaches resolveTemplate() (a DB query); force the inline-prompt
 // fallback so these stay DB-free.
-vi.mock('@/features/prompt-templates', () => ({
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({
   resolveTemplate: vi.fn().mockResolvedValue(null),
-  renderTemplate: vi.fn((content: string) => content),
 }));
+
+import type { PipelineStreamEvent } from '../pipeline.types';
 
 import { runV2Pipeline } from './orchestrator';
 import type { V2PipelineInput, V2PipelineDeps } from './orchestrator';
+
 import { GOVERNED_POLICY, AUTONOMOUS_POLICY } from '@/features/ai-experience/execution-policy';
 import type { ExecutionPolicy } from '@/features/ai-experience/execution-policy';
-import type { PipelineStreamEvent } from '../pipeline.types';
 import type { ChatResult } from '@/features/ai-service/ai-service.types';
 
 // ============================================================================

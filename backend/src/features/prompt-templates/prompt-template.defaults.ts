@@ -14,8 +14,9 @@
  * The full text (scaffolding + placeholders + editable sections) is the versioned artifact.
  */
 
-import type { PromptTemplateMetadata } from '@/db/schema/prompt-templates.schema';
 import type { PromptTemplateStep } from './prompt-template.types';
+
+import type { PromptTemplateMetadata } from '@/db/schema/prompt-templates.schema';
 
 export interface SystemDefaultTemplate {
   step: PromptTemplateStep;
@@ -260,3 +261,32 @@ export const SYSTEM_DEFAULT_TEMPLATES: SystemDefaultTemplate[] = [
   RESPONSE_SYNTHESIS_DIRECT_TEMPLATE,
   RESPONSE_SYNTHESIS_LIGHTWEIGHT_TEMPLATE,
 ];
+
+/** The shipped default for a step, or undefined for a step that has none (agentic_loop, retired). */
+export function shippedDefaultFor(step: string): SystemDefaultTemplate | undefined {
+  return SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === step);
+}
+
+/**
+ * Variables a saved version must use, per step: without one the step loses something it cannot
+ * work without, and nothing would say so. Decided from how each step renders its prompt.
+ *
+ * - turn_planner: toolList. Without it the planner is not told which tools exist.
+ * - param_extraction: fieldDescriptions. The model is not told what the tool's parameters mean.
+ * - response_synthesis: resultData (the tool results the answer must come from) and
+ *   actionSummary (also carries the "some constraints could not be met" warning).
+ * - response_synthesis_direct: clarificationQuestion. It is the only place a clarifying
+ *   question reaches the model, so dropping it turns a clarification into a generic reply.
+ * - response_synthesis_lightweight: contextInstruction. It holds the greeting, small-talk and
+ *   off-topic rules (the domain limits) for these short answers.
+ *
+ * personaInstructions and tone stay optional everywhere: an operator may put the voice in the
+ * text itself.
+ */
+export const REQUIRED_VARIABLES: Readonly<Record<string, readonly string[]>> = {
+  turn_planner: ['toolList'],
+  param_extraction: ['fieldDescriptions'],
+  response_synthesis: ['resultData', 'actionSummary'],
+  response_synthesis_direct: ['clarificationQuestion'],
+  response_synthesis_lightweight: ['contextInstruction'],
+};

@@ -54,6 +54,7 @@ const typeSlowly = async (q: string, gapMs: number) => {
   }
 };
 const pressEnter = () => input().dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+const pressDown = () => input().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
 
 const mount = async (extra: Record<string, unknown> = {}) => {
   SearchDropinUI.init({ containerId: 'ik', accessToken: 'token', apiBaseUrl: 'https://interakt.test', mode: 'inline', ...extra } as Parameters<typeof SearchDropinUI.init>[0]);
@@ -137,7 +138,7 @@ describe('search widget: summary waits for the visitor to pause', () => {
 });
 
 describe('search widget: Enter', () => {
-  it('on a result without a link starts the summary at once', async () => {
+  it('with no result selected starts the summary at once', async () => {
     const { summaries } = stubServer();
     await mount();
     setValue('shoes');
@@ -156,6 +157,7 @@ describe('search widget: Enter', () => {
     await mount();
     setValue('shoes');
     await flush(400);
+    pressDown();
     pressEnter();
     await flush(50);
 
@@ -281,6 +283,7 @@ describe('search widget: review follow-ups', () => {
     await mount({ summaryTrigger: 'button', onEvent });
     setValue('shoes');
     await flush(500);
+    pressDown();
     pressEnter();
     await flush(100);
     expect(summaries).toHaveLength(0);
@@ -293,6 +296,7 @@ describe('search widget: review follow-ups', () => {
     await mount({ onEvent });
     setValue('shoes');
     await flush(500);
+    pressDown();
     pressEnter();
     await flush(100);
     expect(onEvent).toHaveBeenCalledWith({ type: 'search:result_clicked', payload: { id: 'd1', url: undefined } });
@@ -360,9 +364,9 @@ describe('search widget: review follow-ups, round 2', () => {
     await flush(500); // results for "shoes" are in
     setValue('shoes red');
     await flush(50); // its search hasn't run yet
-    pressEnter();
-    await flush(50);
-    expect(summaries).toHaveLength(0);
+    pressEnter(); // runs that search now; the summary is for it, never for the previous results
+    await flush(100);
+    expect(summaries).toEqual(['shoes red']);
   });
 
   it('a filter click within the search delay keeps the filter on the search that follows', async () => {

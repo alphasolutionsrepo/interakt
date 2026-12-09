@@ -221,7 +221,7 @@ describe('search widget: keyboard after a filter click', () => {
     (root().activeElement as HTMLElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
     await flush();
     const selected = [...root().querySelectorAll('.ik-result')].findIndex((li) => li.classList.contains('ik-result--selected'));
-    expect(selected).toBe(1);
+    expect(selected).toBe(0);
   });
 });
 
@@ -262,6 +262,10 @@ describe('search widget: a long summary never hides the results', () => {
     input.value = 'doc';
     input.dispatchEvent(new Event('input', { bubbles: true }));
     await flush(1500);
+    // Nothing is selected after a search: one ArrowDown lands on the first result
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    await flush();
+    scrolledTo = [];
     return input;
   };
   const press = async (input: HTMLInputElement, key: string) => {
@@ -315,13 +319,17 @@ describe('search widget: a long summary never hides the results', () => {
     expect(body.scrollTop).toBe(0);
   });
 
-  it('Up on the first result, or Down on the last, leaves the area where the visitor scrolled it', async () => {
+  it('Up from the first result (to nothing selected), or Down on the last, leaves the area where the visitor scrolled it', async () => {
     const input = await search();
     const body = root().querySelector('.ik-search-body') as HTMLElement;
     body.scrollTop = 200;
-    await press(input, 'ArrowUp'); // already on the first result
+    await press(input, 'ArrowUp'); // from the first result to nothing selected
+    expect(body.scrollTop).toBe(200);
+    expect(scrolledTo).toEqual([]);
+    await press(input, 'ArrowUp'); // nothing selected already
     expect(body.scrollTop).toBe(200);
 
+    await press(input, 'ArrowDown');
     await press(input, 'ArrowDown');
     await press(input, 'ArrowDown'); // now on the last of three
     scrolledTo = [];

@@ -16,20 +16,25 @@
  * See: docs/platform-evolution/DETERMINISTIC-PIPELINE-V2.md § D2a
  */
 
-import { createLogger } from '@/shared/logger/logger';
+import { stepFailure } from '../turn-abandoned';
+
+import type { ChatFn } from './turn-planner';
 import type {
   ParamExtractionInput,
   ParamExtractionResult,
   ModuleResult,
 } from './v2.types';
+
 import type {
   ChatMessage,
   ResponseFormat,
   ToolParameterSchema,
   ToolParameterProperty,
 } from '@/features/ai-service/ai-service.types';
-import type { ChatFn } from './turn-planner';
-import { stepFailure } from '../turn-abandoned';
+import { renderStepPrompt } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { createLogger } from '@/shared/logger/logger';
+
+
 
 const logger = createLogger('v2:param-extraction');
 
@@ -370,59 +375,13 @@ async function buildSystemPrompt(input: ParamExtractionInput): Promise<string> {
     }
   }
 
-  // Try DB-backed template first
-  try {
-    const { resolveTemplate, renderTemplate } = await import('@/features/prompt-templates');
-    const template = await resolveTemplate('param_extraction');
-    if (template) {
-      return renderTemplate(template.content, {
-        toolSlug: input.action.toolSlug,
-        fieldDescriptions,
-        requiredFields,
-        fieldConstraints,
-      });
-    }
-  } catch {
-    // Template system not available — fall through to inline
-  }
-
-  // Fallback: inline prompt
-  let prompt = `Extract parameters for the tool "${input.action.toolSlug}".
-
-## Tool parameters
-${fieldDescriptions}
-
-Required: ${requiredFields}
-
-## Rules
-1. Extract values from the user's message, intent, and hints below.
-2. For required fields, always provide a value — infer from context if not explicitly stated.
-3. For optional fields, set to null if no information is available.
-4. When resolving references like "item 3" or "that one", use the context provided.
-5. Match enum values exactly as listed above.
-6. Return valid JSON matching the parameter schema.
-7. Use correct JSON types: numbers must be numbers (not strings), booleans must be booleans.
-   For example, a price of 200 must be \`200\`, not \`"200"\`.
-8. IMPORTANT — Query/search field hygiene:
-   The query field should contain the **descriptive terms** that define what the user is looking for.
-   KEEP in the query: product type, descriptive qualifiers (e.g., "left-handed", "wireless", "leather", "organic", "waterproof").
-   MOVE to filters: structured attributes that match a filter field (e.g., gender, brand, price range, size, color when a color filter exists).
-   Example: "men's left-handed leather golf gloves under $100" → query: "left-handed leather golf gloves", filters: gender=Men + minPrice≤100.
-   When in doubt, keep the term in the query — an overly narrow query returns zero results, while a slightly broad query can still be filtered.
-9. IMPORTANT — paired range fields (e.g. minPrice/maxPrice):
-   A pair like minPrice/maxPrice describes ONE item's range across its variants — they are not
-   two separate prices to choose between. minPrice is the cheapest variant, maxPrice the dearest.
-   "under $X" / "below $X" / "cheaper than $X" → filter the LOWER bound: minPrice ≤ X.
-     The user wants something they can buy for under $X, so it is enough that one variant qualifies.
-     Filtering maxPrice ≤ X demands that EVERY variant is under $X and almost always returns nothing.
-   "over $X" / "above $X" → filter the UPPER bound: maxPrice ≥ X.
-   "between $X and $Y" → minPrice ≤ Y and maxPrice ≥ X.
-   If only one of the pair is offered as a filter field, use that one rather than skipping the filter.`;
-
-  if (fieldConstraints) {
-    prompt += `\n\n## Filter field constraints\nWhen building filters, you MUST use one of the exact valid values listed below. Pick the value that best matches the user's intent.\n${fieldConstraints}`;
-  }
-
+  // The experience's override for this step if it has one, else the system default
+  const { prompt } = await renderStepPrompt('param_extraction', input.experienceId, {
+    toolSlug: input.action.toolSlug,
+    fieldDescriptions,
+    requiredFields,
+    fieldConstraints,
+  });
   return prompt;
 }
 

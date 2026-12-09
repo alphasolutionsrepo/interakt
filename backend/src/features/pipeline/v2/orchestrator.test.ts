@@ -20,15 +20,17 @@ vi.mock('@/features/user-memories/memory-extraction.service', () => extraction);
 // Every pipeline phase reaches resolveTemplate() (a DB query); unit tests are
 // DB-free, so force the deterministic inline-prompt fallback (null template).
 // Without this the postgres client hangs on connect in CI and the test times out.
-vi.mock('@/features/prompt-templates', () => ({
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({
   resolveTemplate: vi.fn().mockResolvedValue(null),
-  renderTemplate: vi.fn((content: string) => content),
 }));
 
-import { runV2Pipeline } from './orchestrator';
 import { classifyLlmFailure } from '../fallback-messages';
-import type { V2PipelineInput, V2PipelineDeps } from './orchestrator';
 import type { PipelineStreamEvent } from '../pipeline.types';
+
+import { runV2Pipeline } from './orchestrator';
+import type { V2PipelineInput, V2PipelineDeps } from './orchestrator';
+
+
 import { abortedRequestError } from '@/features/ai-service/adapters/types';
 import type { ChatOptions, ChatResult } from '@/features/ai-service/ai-service.types';
 import { ATTR } from '@/features/telemetry/attribute-keys';
