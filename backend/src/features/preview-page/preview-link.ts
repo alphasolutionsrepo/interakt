@@ -61,4 +61,17 @@ export const BUILT_IN_MESSAGE = 'This is a built-in experience, which has no pre
  * What turning the preview off does not do: the page gave its visitors the experience's access
  * token, which keeps working until it is regenerated. Said wherever turning it off is offered.
  */
-export const STILL_OPEN_NOTE = 'Someone who already opened the page can keep using the experience until you choose Regenerate Token at the top of this page.';
+export const STILL_OPEN_NOTE = 'Someone who already opened the page can keep using the experience until its access token is replaced. While the link is on, this card offers Turn off and make a new access token, which ends the link and replaces the token together.';
+
+/** The same, for a preview that is already off: the card's one action is gone, so the header's button replaces the token */
+export const STILL_OPEN_WHEN_OFF_NOTE = 'Someone who opened the page while it was on can keep using the experience until its access token is replaced: choose Regenerate Token at the top of this page.';
+
+/** The same, for a link that has expired: it no longer works, but the access token people opened the page with still does */
+export const STILL_OPEN_WHEN_EXPIRED_NOTE = 'Someone who opened the page while the link worked can keep using the experience until its access token is replaced: choose Turn off and make a new access token below.';
+
+/** The one action that turns the preview off and makes a new access token (the server does it with the Regenerate Token route) */
+export const RENEW_LABEL = 'Turn off and make a new access token';
+/** The toast after the one-step action: the token's own message would not say the preview is off */
+export const RENEW_DONE = 'Preview page turned off and access token replaced';
+export const RENEW_WARNING =
+  'The preview link stops working at once, and the access token is replaced, so people who already opened the page lose access too. Every website or app that uses this experience\'s current embed code must be updated with the new token, or it stops working.';

@@ -5,6 +5,7 @@ import { useState, useEffect } from 'react';
 import { toast } from 'sonner';
 
 import { invalidateToolUsage } from '@/app/tools/_lib/hooks/useTools';
+import { RENEW_DONE } from '@/features/preview-page/preview-link';
 
 import { aiExperiencesApi } from '../api-client';
 import type {
@@ -107,10 +108,11 @@ export function useAIExperience(id: string | undefined) {
   });
 
   const regenerateTokenMutation = useMutation({
-    mutationFn: () => aiExperiencesApi.regenerateToken(id!),
-    onSuccess: () => {
+    // previewOff: the preview card's one-step action (replacing the token also ends the link)
+    mutationFn: (_options: { previewOff: true } | void) => aiExperiencesApi.regenerateToken(id!),
+    onSuccess: (_data, options) => {
       queryClient.invalidateQueries({ queryKey: aiExperienceKeys.detail(id!) });
-      toast.success('Access token regenerated', { description: 'Update the token in your client applications.' });
+      toast.success(options && options.previewOff ? RENEW_DONE : 'Access token regenerated', { description: 'Update the token in your client applications.' });
     },
     meta: { label: 'Regenerate token' },
   });
@@ -171,6 +173,7 @@ export function useAIExperience(id: string | undefined) {
     updateExperience: updateMutation.mutateAsync,
     deleteExperience: deleteMutation.mutateAsync,
     regenerateToken: regenerateTokenMutation.mutateAsync,
+    turnPreviewOffAndRenewToken: () => regenerateTokenMutation.mutateAsync({ previewOff: true }),
     turnPreviewOn: turnPreviewOnMutation.mutateAsync,
     turnPreviewOff: turnPreviewOffMutation.mutateAsync,
     assignTool: assignToolMutation.mutateAsync,
