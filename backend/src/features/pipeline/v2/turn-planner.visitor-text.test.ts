@@ -10,9 +10,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 const logs = vi.hoisted(() => [] as LogLine[]);
 vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
-vi.mock('@/features/prompt-templates', () => ({
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({
   resolveTemplate: vi.fn().mockResolvedValue(null),
-  renderTemplate: vi.fn((content: string) => content),
 }));
 
 import { planTurn } from './turn-planner';

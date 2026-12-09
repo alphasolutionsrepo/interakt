@@ -82,6 +82,16 @@ export function useAdminGate(does: string): ActionGate {
   return adminGateFor(useAccess(), does);
 }
 
+/** An action whose routes need its permission and an Admin (adminOnly in ui-actions): the permission's lock first, then the Admin's. */
+export function adminActionGateFor(access: AccessView, action: UiActionId, does: string): ActionGate {
+  const gate = gateFor(access, action);
+  return gate.state === 'allowed' ? adminGateFor(access, does) : gate;
+}
+
+export function useAdminActionGate(action: UiActionId, does: string): ActionGate {
+  return adminActionGateFor(useAccess(), action, does);
+}
+
 /**
  * Shows why a control is locked, on hover and focus and to screen readers. A disabled control
  * gets no pointer events, so the reason sits on a focusable wrapper around it.

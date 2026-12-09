@@ -8,8 +8,9 @@
  */
 
 import type { PipelineStreamEvent, TokenUsage, ResultMemoryStore, ResultMemoryEntry } from '../pipeline.types';
-import type { ToolParameterSchema } from '@/features/ai-service/ai-service.types';
+
 import type { ToolDisplayConfig } from '@/db/schema/tools.schema';
+import type { ToolParameterSchema } from '@/features/ai-service/ai-service.types';
 
 // ============================================================================
 // S2: CONTEXT ASSEMBLY
@@ -382,6 +383,8 @@ export interface ToolExecutionResultV2 {
 // ============================================================================
 
 export interface ParamExtractionInput {
+  /** The experience the turn runs for: its prompt override (if any) is used for this step */
+  experienceId: string;
   userMessage: string;
   action: PlannedAction;
   toolInputSchema: ToolParameterSchema;

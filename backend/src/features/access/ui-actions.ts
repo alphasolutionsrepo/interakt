@@ -30,6 +30,8 @@ interface UiAction {
    * snapshot), so every control for it must say whether its row is built in (ActionControls).
    */
   builtIn?: true;
+  /** Its routes also need an Admin ("+admin-only" in the snapshot): controls use useAdminGate too. */
+  adminOnly?: true;
 }
 
 export const UI_ACTIONS = {
@@ -105,7 +107,7 @@ export const UI_ACTIONS = {
 
   // Prompt templates
   'prompts.edit': { does: 'edit prompts', permission: 'prompts:edit', routes: ['POST /api/prompt-templates'] },
-  'prompts.make-default': { does: 'change which prompt version is the default', permission: 'prompts:edit', routes: ['POST /api/prompt-templates/[id]/rollback'] },
+  'prompts.make-default': { does: 'change which prompt version is the default', permission: 'prompts:edit', routes: ['POST /api/prompt-templates/[id]/rollback'], adminOnly: true },
 
   // Search experiences
   'search-experiences.create': { does: 'create search experiences', permission: 'search-experiences:edit', routes: ['POST /api/search-experiences'] },

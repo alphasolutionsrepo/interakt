@@ -12,7 +12,7 @@ import type React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { ACCESS_UNAVAILABLE, ActionButton, ActionMenuItem, ActionSwitch, adminGateFor, anyActionGateFor, builtInGateFor, gateFor, useAdminGate, useAnyActionGate } from './ActionControls';
+import { ACCESS_UNAVAILABLE, ActionButton, ActionMenuItem, ActionSwitch, adminActionGateFor, adminGateFor, anyActionGateFor, builtInGateFor, gateFor, useAdminGate, useAnyActionGate } from './ActionControls';
 
 import { allowsAction, type UiActionId } from '@/features/access/ui-actions';
 import { lockedMenuReasons } from '@/shared/test/rendered-controls';
@@ -70,6 +70,16 @@ describe('adminGateFor', () => {
   it('allows only an Admin, and says so', () => {
     expect(adminGateFor(access([], { isAdmin: true }), 'add roles')).toEqual({ state: 'allowed' });
     expect(adminGateFor(access(['users:manage']), 'add roles')).toEqual({ state: 'locked', reason: 'Only an Admin can add roles.' });
+  });
+});
+
+describe('adminActionGateFor', () => {
+  const does = 'make a prompt version live';
+  it('needs the permission and an Admin: the permission\'s lock first, then the Admin\'s', () => {
+    expect(adminActionGateFor(access(['prompts:edit'], { isAdmin: true }), 'prompts.make-default', does)).toEqual({ state: 'allowed' });
+    expect(adminActionGateFor(access(['prompts:edit']), 'prompts.make-default', does)).toEqual({ state: 'locked', reason: 'Only an Admin can make a prompt version live.' });
+    expect(adminActionGateFor(access([]), 'prompts.make-default', does)).toMatchObject({ state: 'locked', reason: expect.stringContaining("You don't have permission") });
+    expect(adminActionGateFor(access(['prompts:edit'], { isLoading: true }), 'prompts.make-default', does)).toEqual({ state: 'loading' });
   });
 });
 

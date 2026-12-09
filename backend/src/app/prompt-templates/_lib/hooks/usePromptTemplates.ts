@@ -2,6 +2,7 @@
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
+
 import { promptTemplatesApi } from '../api-client';
 import type {
   ListTemplatesParams,
@@ -10,6 +11,7 @@ import type {
   SetExperienceOverridePayload,
   PromptTemplateStep,
 } from '../api-client';
+import { toastMadeLive } from '../live-warnings';
 
 // ============================================================================
 // QUERY KEYS
@@ -94,11 +96,11 @@ export function usePromptTemplate(id: string | undefined) {
 
   const rollbackMutation = useMutation({
     mutationFn: (data: RollbackPayload) => promptTemplatesApi.rollback(id!, data),
-    onSuccess: () => {
+    onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: promptTemplateKeys.lists() });
       queryClient.invalidateQueries({ queryKey: promptTemplateKeys.detail(id!) });
       queryClient.invalidateQueries({ queryKey: promptTemplateKeys.defaults() });
-      toast.success('Rolled back to selected version');
+      toastMadeLive(toast, 'Rolled back to selected version', result);
     },
     meta: { label: 'Rollback' },
   });
@@ -157,9 +159,9 @@ export function useExperienceOverrides(experienceId: string) {
   const setOverrideMutation = useMutation({
     mutationFn: (data: SetExperienceOverridePayload) =>
       promptTemplatesApi.setExperienceOverride(experienceId, data),
-    onSuccess: () => {
+    onSuccess: (result) => {
       invalidate();
-      toast.success('Prompt override assigned');
+      toastMadeLive(toast, 'Prompt override assigned', result);
     },
     meta: { label: 'Assign override' },
   });

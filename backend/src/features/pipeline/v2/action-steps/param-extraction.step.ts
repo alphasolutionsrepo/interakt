@@ -13,11 +13,13 @@
  *   attempted and dropped, enabling better query/filter decisions
  */
 
-import { createLogger } from '@/shared/logger/logger';
 import { extractParameters } from '../param-extraction';
 import { validateParameters } from '../param-validation';
 import type { PlannedAction } from '../v2.types';
+
 import type { ActionStep, ActionStepContext, ActionStepDeps, ActionStepResult } from './action-step.types';
+
+import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('v2:step:param-extraction');
 
@@ -38,6 +40,7 @@ export class ParamExtractionStep implements ActionStep {
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const extractResult = await extractParameters(
         {
+          experienceId: ctx.turnContext.experienceId,
           userMessage: ctx.turnContext.userMessage,
           action,
           toolInputSchema: ctx.toolDef.inputSchema,

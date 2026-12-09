@@ -10,9 +10,8 @@ import { describe, it, expect, vi } from 'vitest';
 vi.mock('@/shared/logger/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
-vi.mock('@/features/prompt-templates', () => ({
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({
   resolveTemplate: vi.fn().mockResolvedValue(null),
-  renderTemplate: vi.fn((content: string) => content),
 }));
 const { getDataSourceById } = vi.hoisted(() => ({ getDataSourceById: vi.fn() }));
 vi.mock('@/features/data-source/data-source.service', () => ({ getDataSourceById }));
