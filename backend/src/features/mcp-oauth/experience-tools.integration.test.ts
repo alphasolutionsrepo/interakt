@@ -30,6 +30,7 @@ import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-
 import { mcpUrl } from '@/features/mcp/mcp-setup';
 import { getSearchExperienceById, updateSearchExperience } from '@/features/search-experience/search-experience.service';
 import { rateLimiter } from '@/shared/api/rate-limit';
+import { summariesToday } from '@/features/search-experience/summary-daily-cap';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import type { LogLine } from '@/shared/test/log-recorder';
 import { memoryEngines } from '@/shared/test/memory-search-engine';
@@ -75,13 +76,14 @@ vi.mock('@/features/ai-providers/ai-providers.service', async (original) => ({
   getProviderById: async () => ({ isEnabled: defaults.providerOn }),
 }));
 // The model: what it streams, and how many times it was asked
-const model = vi.hoisted(() => ({ pieces: [] as string[], calls: 0, fails: false }));
+const model = vi.hoisted(() => ({ pieces: [] as string[], calls: 0, fails: false, gate: undefined as Promise<void> | undefined }));
 vi.mock('@/features/ai-service/ai-service.service', async (original) => {
   const support = await import('@/features/chat/summary-answers.test-support');
   return {
     ...((await original()) as object),
     async *streamChat() {
       model.calls++;
+      await model.gate;
       if (model.fails) throw new Error('upstream secret detail');
       yield* support.modelChunks(model.pieces);
     },
@@ -161,6 +163,7 @@ beforeEach(async () => {
   sources.length = 0;
   model.calls = 0;
   model.fails = false;
+  model.gate = undefined;
   engineState.down = false;
   switchRead.failsFor = undefined;
   model.pieces = modelReplies.answer;
@@ -170,7 +173,11 @@ beforeEach(async () => {
   clearFeatureSwitchCache();
   await setFeatureSwitches({ 'managed-indexes': true, search: true, 'ai-summaries': true, playground: true, 'ai-apps': true });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  delete process.env.SUMMARY_MAX_IN_FLIGHT;
+  delete process.env.SUMMARY_WAIT_FOR_SLOT_MS;
+});
 
 const experienceRows = async () => testDb.db.select().from(searchExperiences);
 
@@ -292,6 +299,9 @@ async function makeExperience(extra: Record<string, unknown> = {}): Promise<stri
   return out.data.experienceId as string;
 }
 
+/** Phrases the test documents hold: each is a different summary (a repeated one is reused) */
+const PHRASES = ['jacket', 'jacke', 'jack', 'jac', 'ja', 'warm', 'light', 'red', 'blue', '10', 'a'];
+
 describe('try_experience', () => {
   it('is refused on a connection without write access, before any search or summary, and works once it has it', async () => {
     const experienceId = await makeExperience({ aiSummary: true });
@@ -347,7 +357,7 @@ describe('try_experience', () => {
     expect(out.data.note).toBe('The summary spent AI tokens.');
 
     model.pieces = ['x'.repeat(2000)];
-    const long = await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    const long = await call('try_experience', { experienceId, query: 'warm', summary: true });
     expect(long.data.summary.text.length).toBeLessThanOrEqual(601);
     expect(long.data.summary.text.endsWith('…')).toBe(true);
   });
@@ -388,20 +398,94 @@ describe('try_experience', () => {
     const experienceId = await makeExperience({ aiSummary: true });
     await updateSearchExperience(experienceId, { rateLimitConfig: { searchPerMinute: 60, requestsPerDay: 1 } }, USER);
     expect((await call('try_experience', { experienceId, query: 'jacket', summary: true })).data.summary).toBeDefined();
-    const out = await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    const out = await call('try_experience', { experienceId, query: 'jack', summary: true });
     expect(out.data.summaryFailed).toBe('The summary failed: This search experience made its 1 AI summary for today. Summaries start again at midnight UTC; searches keep working. An admin can raise the limit on the search experience\'s page.');
     expect(out.data.top).toHaveLength(2);
     expect(model.calls).toBe(1);
     // A summary refused by the daily cap does not use up the person's 10 a minute
-    for (let i = 0; i < 10; i++) expect((await call('try_experience', { experienceId, query: 'jacket', summary: true })).data.summaryFailed).toMatch(/AI summary for today/);
+    for (let i = 0; i < 10; i++) expect((await call('try_experience', { experienceId, query: PHRASES[i + 1], summary: true })).data.summaryFailed).toMatch(/AI summary for today/);
     expect(model.calls).toBe(1);
+  });
+
+  it('shows a summary it already has without a new model call and without counting it against the daily cap', async () => {
+    const experienceId = await makeExperience({ aiSummary: true });
+    await updateSearchExperience(experienceId, { rateLimitConfig: { searchPerMinute: 60, requestsPerDay: 1 } }, USER);
+    const first = await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    // The same summary again: reused, so the cap of 1 is not used up by it
+    const again = await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    expect(again.data.summary).toEqual(first.data.summary);
+    expect(model.calls).toBe(1);
+    // Another summary is a new model call, and the cap refuses it
+    const other = await call('try_experience', { experienceId, query: 'red', summary: true });
+    expect(other.data.summaryFailed).toMatch(/AI summary for today/);
+    expect(model.calls).toBe(1);
+  });
+
+  it('still shows a stored summary once the daily cap is reached, while a new one is refused', async () => {
+    const experienceId = await makeExperience({ aiSummary: true });
+    await updateSearchExperience(experienceId, { rateLimitConfig: { searchPerMinute: 60, requestsPerDay: 1 } }, USER);
+    const stored = await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    expect(stored.data.summary).toBeDefined();
+    // The cap is reached now: a different summary is refused ...
+    expect((await call('try_experience', { experienceId, query: 'red', summary: true })).data.summaryFailed).toMatch(/AI summary for today/);
+    // ... and the stored one is still given, not the cap message, and is not a new model call
+    const again = await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    expect(again.data.summaryFailed).toBeUndefined();
+    expect(again.data.summary).toEqual(stored.data.summary);
+    expect(model.calls).toBe(1);
+  });
+
+  it('tells a try that joins a running summary that fails that it failed too, and calls the model once', async () => {
+    const experienceId = await makeExperience({ aiSummary: true });
+    let open!: () => void;
+    model.gate = new Promise<void>((resolve) => { open = resolve; });
+    model.fails = true;
+    const first = call('try_experience', { experienceId, query: 'jacket', summary: true });
+    await vi.waitFor(() => expect(model.calls).toBe(1));
+    const second = call('try_experience', { experienceId, query: 'jacket', summary: true });
+    // Let the second try reach its summary before the first one's model call ends
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    open();
+    const [a, b] = await Promise.all([first, second]);
+    expect(a.data.summaryFailed).toMatch(/^The summary failed: /);
+    expect(b.data.summaryFailed).toMatch(/^The summary failed: /);
+    expect(model.calls).toBe(1);
+  });
+
+  it('says a summary that found no free place failed, and does not use up the daily summary count', async () => {
+    const experienceId = await makeExperience({ aiSummary: true });
+    process.env.SUMMARY_MAX_IN_FLIGHT = '1';
+    process.env.SUMMARY_WAIT_FOR_SLOT_MS = '0';
+    let open!: () => void;
+    model.gate = new Promise<void>((resolve) => { open = resolve; });
+    const running = call('try_experience', { experienceId, query: 'jacket', summary: true });
+    await vi.waitFor(() => expect(model.calls).toBe(1));
+    const busy = await call('try_experience', { experienceId, query: 'red', summary: true });
+    expect(busy.data.summaryFailed).toBe("The summary failed: The AI summary isn't available right now.");
+    expect(model.calls).toBe(1);
+    open();
+    await running;
+    // Only the summary that reached the model is counted
+    expect(await summariesToday(experienceId)).toBe(1);
+  });
+
+  it('gives the daily count back when the per-minute limit refuses a summary after the daily count was taken', async () => {
+    const experienceId = await makeExperience({ aiSummary: true });
+    const check = vi.spyOn(rateLimiter, 'check').mockReturnValue({ allowed: false, remaining: 0, retryAfter: 7 } as never);
+    try {
+      await expect(call('try_experience', { experienceId, query: 'jacket', summary: true })).rejects.toThrow(/more than 10 AI summaries in a minute/);
+    } finally {
+      check.mockRestore();
+    }
+    expect(model.calls).toBe(0);
+    expect(await summariesToday(experienceId)).toBe(0);
   });
 
   it('allows 10 summaries a minute for a person, and refuses the next plainly', async () => {
     const experienceId = await makeExperience({ aiSummary: true });
-    for (let i = 0; i < 10; i++) await call('try_experience', { experienceId, query: 'jacket', summary: true });
+    for (let i = 0; i < 10; i++) await call('try_experience', { experienceId, query: PHRASES[i], summary: true });
     expect(model.calls).toBe(10);
-    await expect(call('try_experience', { experienceId, query: 'jacket', summary: true })).rejects.toThrow(/more than 10 AI summaries in a minute\. Try again in \d+ seconds/);
+    await expect(call('try_experience', { experienceId, query: PHRASES[10], summary: true })).rejects.toThrow(/more than 10 AI summaries in a minute\. Try again in \d+ seconds/);
     expect(model.calls).toBe(10);
     // Searching without a summary is not limited
     expect((await call('try_experience', { experienceId, query: 'jacket' })).data.total).toBe(2);

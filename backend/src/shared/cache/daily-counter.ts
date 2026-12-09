@@ -26,12 +26,17 @@ const DAYS_KEPT = 7;
 const DAY_MS = 24 * 60 * 60_000;
 
 export type TakeResult =
-  | { allowed: true; count: number }
+  | { allowed: true; count: number; /** The UTC day it was counted for: give it back to the same day */ day: string }
   | { allowed: false; count: number; /** Seconds until the count starts again at midnight UTC */ retryAfter: number };
 
 export interface DailyCounter {
   /** Counts one for today if today's count is under limit; otherwise refuses and counts nothing. */
   take(scope: string, limit: number): Promise<TakeResult>;
+  /**
+   * Gives back one counted for `day` (the day its take returned; today when not given), for a take that ended up making
+   * no use of it; never takes the count below 0. A day this copy no longer holds is left alone.
+   */
+  give(scope: string, day?: string): Promise<void>;
   /** Today's count: every copy's saved count plus this copy's unsaved ones. Not for a request path: may wait for one sync. */
   today(scope: string): Promise<number>;
   /** Save what this copy counted and read back the totals (the background sync; also at shutdown). */
@@ -115,7 +120,7 @@ export function createDailyCounter({ store = databaseDailyCountStore, now = Date
     // What to send: each entry's unsaved count, moved to sending so counts made during the sync stay for the next one
     const sent: Entry[] = [];
     for (const entry of entries.values()) {
-      if (entry.unsaved > 0) {
+      if (entry.unsaved !== 0) {
         entry.sending = entry.unsaved;
         entry.unsaved = 0;
         sent.push(entry);
@@ -134,7 +139,11 @@ export function createDailyCounter({ store = databaseDailyCountStore, now = Date
       return;
     }
     // Saved: the store's totals include them now
-    for (const row of added) learn(row);
+    // The total our own add returned is the store's exact total, even when this sync gave counts back (a read, below, may be older)
+    for (const row of added) {
+      const entry = entries.get(keyOf(row.scope, row.day));
+      if (entry) entry.saved = row.count;
+    }
     for (const entry of sent) entry.sending = 0;
 
     // Today's scopes this copy sent nothing for: the other copies may have counted. A failed read
@@ -185,7 +194,14 @@ export function createDailyCounter({ store = databaseDailyCountStore, now = Date
       if (count >= limit) return { allowed: false, count, retryAfter: secondsToUtcMidnight(at) };
       entry.unsaved += 1;
       startTimer();
-      return { allowed: true, count: count + 1 };
+      return { allowed: true, count: count + 1, day: utcDay(at) };
+    },
+    async give(scope, day = utcDay(now())) {
+      const entry = entries.get(keyOf(scope, day));
+      if (!entry || total(entry) <= 0) return;
+      // May go below 0 until the next sync: the store adds it to the saved count
+      entry.unsaved -= 1;
+      startTimer();
     },
     async today(scope) {
       const day = utcDay(now());

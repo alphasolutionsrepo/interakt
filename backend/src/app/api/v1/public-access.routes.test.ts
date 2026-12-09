@@ -46,7 +46,11 @@ vi.mock('@/features/search-experience/experience-search', () => ({
   executeExperienceSearch: mocks.executeExperienceSearch,
   NoSourcesError: class NoSourcesError extends Error {},
 }));
-vi.mock('@/features/chat/summary-stream', () => ({ createSummaryStream: mocks.createSummaryStream }));
+// Every summary here is a new model call (reuse has its own tests): prepareSummary hands over to the stand-in stream
+vi.mock('@/features/chat/summary-stream', () => ({
+  createSummaryStream: mocks.createSummaryStream,
+  prepareSummary: (...args: unknown[]) => ({ needsNewCall: true, stream: () => mocks.createSummaryStream(...args) }),
+}));
 vi.mock('@/features/ai-experience/ai-experience.service', () => ({
   getAIExperienceBySlug: mocks.getAIExperienceBySlug,
   getAIExperienceByAccessToken: mocks.getAIExperienceByAccessToken,
