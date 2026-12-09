@@ -17,6 +17,7 @@ import { searchExperiences } from '@/db/schema/search-experience.schema';
 import { clearFeatureSwitchCache, setFeatureSwitches } from '@/features/feature-switches/feature-switches.service';
 import { EXPIRED_TEXT, UNAVAILABLE_TEXT } from '@/features/preview-page/preview-link';
 import { turnPreviewOn } from '@/features/preview-page/preview-page.service';
+import { previewWidgetProps } from '@/features/preview-page/preview-widget-config';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 import { textOf } from '@/shared/test/rendered-controls';
 
@@ -69,7 +70,7 @@ describe('the preview page of a valid link', () => {
     expect(props).toEqual({
       widget: 'search',
       scriptUrl: '/embed/v1/widgets.js',
-      config: { containerId: 'interakt-search', accessToken: experience.accessToken, mode: 'inline' },
+      config: { containerId: 'interakt-search', accessToken: experience.accessToken, theme: 'light', mode: 'inline' },
     });
     expect(await text(token)).toContain(experience.name);
   });
@@ -82,9 +83,92 @@ describe('the preview page of a valid link', () => {
       widget: 'chat',
       // No address from a proxy: the script comes from the page's own address
       scriptUrl: '/embed/v1/widgets.js',
-      config: { containerId: 'interakt-chat', accessToken: experience.accessToken, primaryColor: '#123456', launcher: 'inline' },
+      config: { containerId: 'interakt-chat', accessToken: experience.accessToken, primaryColor: '#123456', theme: 'light', launcher: 'inline' },
     });
     expect(await text(token)).toContain(experience.name);
+  });
+
+  it('themes the page from the chat experience\'s own appearance settings: a header band in its color, its name and welcome text', async () => {
+    const experience = await makeChat();
+    await testDb.db.update(aiExperiences).set({ accessConfig: { embedConfig: { primaryColor: '#123456', welcomeDescription: 'Ask us anything', logoUrl: 'https://example.com/l.png' } } as never }).where(eq(aiExperiences.id, experience.id));
+    const { token } = await turnPreviewOn('chat', experience.id, U);
+    const html = renderToStaticMarkup((await page(token)) as ReactElement);
+    expect(html).toContain('background:#123456');
+    expect(html).toContain('color:#ffffff');
+    expect(html).toContain('Ask us anything');
+    expect(html).toContain('src="https://example.com/l.png"');
+  });
+
+  it('gives a search experience the plain light look, with no color of its own', async () => {
+    const experience = await makeSearch();
+    const { token } = await turnPreviewOn('search', experience.id, U);
+    const html = renderToStaticMarkup((await page(token)) as ReactElement);
+    expect(html).toContain('background-color:#ffffff');
+    expect(html).toContain('background:#0f172a;color:#ffffff');
+  });
+
+  // The page and the widget follow one rule, so a visitor's dark system changes neither: no class on the
+  // page may take its colors from the app's own light/dark setting
+  it.each([
+    ['unset', {} as Record<string, string>, '#ffffff'],
+    ['auto', { widgetTheme: 'auto' }, '#ffffff'],
+    ['light', { widgetTheme: 'light' }, '#ffffff'],
+    ['dark', { widgetTheme: 'dark' }, '#0b1220'],
+  ])('paints the page and the panel itself, the same as the widget, when the theme is %s', async (_name, embedConfig, pageColor) => {
+    const experience = await makeChat();
+    await testDb.db.update(aiExperiences).set({ accessConfig: { embedConfig } as never }).where(eq(aiExperiences.id, experience.id));
+    const { token } = await turnPreviewOn('chat', experience.id, U);
+    const rendered = (await page(token)) as ReactElement;
+    const html = renderToStaticMarkup(rendered);
+    expect(html).toContain(`background-color:${pageColor}`);
+    for (const themed of ['bg-background', 'bg-card', 'bg-primary', 'text-foreground', 'border-border', 'from-primary']) expect(html).not.toContain(themed);
+    expect((propsOf(rendered, PreviewWidget)!.config as Record<string, string>).theme).toBe(embedConfig.widgetTheme === 'dark' ? 'dark' : 'light');
+    expect(html).toContain(embedConfig.widgetTheme === 'dark' ? 'background-color:#111a2e' : 'background-color:#ffffff;color:#0f172a');
+  });
+
+  it("uses the experience's background color for the panel with readable text, and a wash of its primary color over the page", async () => {
+    const experience = await makeChat();
+    await testDb.db.update(aiExperiences).set({ accessConfig: { embedConfig: { primaryColor: '#123456', backgroundColor: '#fafafa', widgetTheme: 'dark' } } as never }).where(eq(aiExperiences.id, experience.id));
+    const { token } = await turnPreviewOn('chat', experience.id, U);
+    const html = renderToStaticMarkup((await page(token)) as ReactElement);
+    expect(html).toContain('background-color:#fafafa;color:#0f172a');
+    expect(html).toContain('color-mix(in srgb, #123456 7%, transparent)');
+    expect(html).toContain('background-color:#0b1220');
+  });
+
+  it('gives every page a header with the name and a Live demo label; a search page also a Powered by Interakt footer (the chat widget says it itself)', async () => {
+    for (const make of [async () => ({ kind: 'search' as const, e: await makeSearch() }), async () => ({ kind: 'chat' as const, e: await makeChat() })]) {
+      const { kind, e } = await make();
+      const { token } = await turnPreviewOn(kind, e.id, U);
+      const html = renderToStaticMarkup((await page(token)) as ReactElement);
+      expect(html).toContain('<h1');
+      expect(html).toContain('Live demo');
+      if (kind === 'search') {
+        expect(html).toContain('<footer');
+        expect(await text(token)).toContain('Powered by Interakt');
+      } else {
+        expect(html).not.toContain('<footer');
+      }
+    }
+  });
+
+  it("keeps an 'auto' or unset widget light on the light page, and a light or dark choice as it is", async () => {
+    const config = (embedConfig: Record<string, unknown>) => previewWidgetProps({ widget: 'chat', accessToken: 't', embedConfig }).config;
+    expect(config({}).theme).toBe('light');
+    expect(config({ widgetTheme: 'auto' }).theme).toBe('light');
+    expect(config({ widgetTheme: 'dark' }).theme).toBe('dark');
+    expect(config({ widgetTheme: 'light' }).theme).toBe('light');
+  });
+
+  it('shows search wide and inline, and chat in a narrower column', async () => {
+    const search = await makeSearch();
+    const searchHtml = renderToStaticMarkup((await page((await turnPreviewOn('search', search.id, U)).token)) as ReactElement);
+    expect(searchHtml).toContain('max-w-5xl');
+    expect(searchHtml).toContain('linear-gradient(to bottom');
+    const chat = await makeChat();
+    const chatHtml = renderToStaticMarkup((await page((await turnPreviewOn('chat', chat.id, U)).token)) as ReactElement);
+    expect(chatHtml).toContain('max-w-3xl');
+    expect(chatHtml).not.toContain('max-w-5xl');
   });
 
   it('holds the experience access token and no other secret', async () => {
@@ -108,6 +192,8 @@ describe('the preview page of a link that does not work', () => {
     expect(await text(token)).toBe(EXPIRED_TEXT);
     expect(EXPIRED_TEXT).toBe('This preview link has expired. Ask the person who shared it for a new one.');
     expect(propsOf(await page(token), PreviewWidget)).toBeUndefined();
+    // Only the notice: no demo header, no panel
+    expect(renderToStaticMarkup((await page(token)) as ReactElement)).not.toContain('Live demo');
   });
 
   it.each([

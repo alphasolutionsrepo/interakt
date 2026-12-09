@@ -16,6 +16,7 @@ import { PreviewWidget } from './_components/PreviewWidget';
 
 import { EXPIRED_TEXT, UNAVAILABLE_TEXT } from '@/features/preview-page/preview-link';
 import { lookupPreview } from '@/features/preview-page/preview-page.service';
+import { previewTheme } from '@/features/preview-page/preview-theme';
 import { previewWidgetProps } from '@/features/preview-page/preview-widget-config';
 import { toAppError } from '@/shared/errors/to-app-error';
 import { createLogger } from '@/shared/logger/logger';
@@ -58,14 +59,39 @@ export default async function PreviewPage({ params }: { params: Promise<{ token:
     embedConfig: found.embedConfig,
   });
 
+  const theme = previewTheme(found.embedConfig);
+
+  // Search sits wide, like a site's own search page; chat is a narrower column
+  const width = found.kind === 'chat' ? 'max-w-3xl' : 'max-w-5xl';
+  // The page and the widget follow the same rule (light unless the experience says dark), so the
+  // visitor's own light or dark setting changes neither; the soft wash is the primary color's
+  const wash = theme.tint ?? 'rgba(15, 23, 42, 0.06)';
+
   return (
-    <div className="mx-auto min-h-screen max-w-3xl px-4 py-6">
-      <header className="border-b border-border pb-3">
-        <h1 className="text-lg font-semibold">{found.name}</h1>
+    <div
+      className="flex min-h-screen flex-col"
+      style={{ backgroundColor: theme.page.background, color: theme.page.color, backgroundImage: `linear-gradient(to bottom, ${wash}, transparent 40%)` }}
+    >
+      <header className="border-b border-current/15" style={theme.band}>
+        <div className={`mx-auto flex ${width} items-center gap-4 px-4 py-5 sm:py-6`}>
+          {theme.logoUrl && (
+            // eslint-disable-next-line @next/next/no-img-element -- the experience's own logo address, which may be any site
+            <img src={theme.logoUrl} alt="" referrerPolicy="no-referrer" className="h-10 w-auto max-w-[8rem] rounded object-contain" />
+          )}
+          <div className="min-w-0 flex-1">
+            <h1 className="truncate text-xl font-semibold tracking-tight">{found.name}</h1>
+            {theme.tagline && <p className="mt-1 text-sm opacity-90">{theme.tagline}</p>}
+          </div>
+          <span className="shrink-0 rounded-full border border-current px-3 py-1 text-xs font-medium uppercase tracking-wide opacity-90">Live demo</span>
+        </div>
       </header>
-      <main className="py-6">
-        <PreviewWidget {...widgetProps} />
+      <main className={`mx-auto w-full ${width} flex-1 px-4 py-6 sm:py-10`}>
+        <div className="rounded-2xl border border-current/15 p-3 shadow-sm sm:p-5" style={theme.panel}>
+          <PreviewWidget {...widgetProps} />
+        </div>
       </main>
+      {/* The chat widget says it itself */}
+      {found.kind !== 'chat' && <footer className="px-4 py-6 text-center text-xs opacity-70">Powered by Interakt</footer>}
     </div>
   );
 }
