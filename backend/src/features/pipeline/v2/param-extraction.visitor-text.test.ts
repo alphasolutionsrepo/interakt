@@ -15,9 +15,8 @@ vi.mock('@/shared/logger/logger', async () => {
   const logger = new ServiceLogger(pino(createPinoOptions('json'), { write: (line: string) => lines.push(JSON.parse(line)) }));
   return { createLogger: () => logger };
 });
-vi.mock('@/features/prompt-templates', () => ({
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({
   resolveTemplate: vi.fn().mockResolvedValue(null),
-  renderTemplate: vi.fn((content: string) => content),
 }));
 
 import { extractParameters } from './param-extraction';

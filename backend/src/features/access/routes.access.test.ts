@@ -65,6 +65,7 @@ vi.mock('@/features/search-experience/search-experience.repository', async (orig
   };
 });
 
+import { REQUIRES_ADMIN } from './admin-only';
 import { GUARDS_BUILT_IN } from './built-in';
 import { AI_MODEL_READERS, type Permission } from './permissions';
 import { HIDES_PROVIDER_ADDRESSES } from './provider-addresses';
@@ -153,8 +154,10 @@ describe('every admin API route is gated', () => {
     const ruleText = (rule: AccessRule) => (typeof rule === 'string' ? rule : `any of ${rule.join(' | ')}`);
     // "+built-in": a non-Admin's change to the built-in help is refused too (built-in.ts)
     const builtIn = (r: RouteMethod) => ((r.fn as unknown as Record<symbol, unknown>)[GUARDS_BUILT_IN] ? '  +built-in' : '');
+    // "+admin-only": the permission lets a role prepare the change; going live is an Admin's (admin-only.ts)
+    const adminOnly = (r: RouteMethod) => ((r.fn as unknown as Record<symbol, unknown>)[REQUIRES_ADMIN] ? '  +admin-only' : '');
     // [area]: the feature switch the route belongs to (features/feature-switches/route-areas.ts)
-    const table = gated.map((r) => `${r.method.padEnd(6)} /api/${r.route}  ${ruleText(r.rule!)}${builtIn(r)}  [${areaText(r)}]`).join('\n');
+    const table = gated.map((r) => `${r.method.padEnd(6)} /api/${r.route}  ${ruleText(r.rule!)}${builtIn(r)}${adminOnly(r)}  [${areaText(r)}]`).join('\n');
     await expect(table + '\n').toMatchFileSnapshot('./__snapshots__/route-permissions.txt');
   });
 

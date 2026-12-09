@@ -108,6 +108,13 @@ export const ATTR = {
   CHAT_CONTEXT_SOURCE: 'alpha.chat.context_source',
   TURN_ABANDONED: 'alpha.chat.abandoned_before', // the visitor left, or the turn timed out (outcome timed_out): where it stopped (not an error)
 
+  // === Prompt template ===
+  // Which prompt a chat step used: the template row and version, and where it came from
+  PROMPT_STEP: 'alpha.prompt.step', // 'turn_planner' | 'param_extraction' | 'response_synthesis' | ...
+  PROMPT_TEMPLATE_ID: 'alpha.prompt.template_id', // empty for the shipped fallback
+  PROMPT_TEMPLATE_VERSION: 'alpha.prompt.template_version', // 0 for the shipped fallback
+  PROMPT_SOURCE: 'alpha.prompt.source', // 'override' | 'system_default' | 'inline_fallback'
+
   // === Error ===
   ERROR_CODE: 'alpha.error.code',
   ERROR_MESSAGE: 'alpha.error.message',

@@ -14,11 +14,10 @@ vi.mock('@/shared/logger/logger', () => ({
 }));
 
 // resolveTemplate() queries the DB for a prompt template; unit tests are
-// DB-free, so force the deterministic inline-prompt fallback (null template).
+// DB-free, so force the shipped default (null template).
 // Without this the postgres client hangs on connect in CI and the test times out.
-vi.mock('@/features/prompt-templates', () => ({
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({
   resolveTemplate: vi.fn().mockResolvedValue(null),
-  renderTemplate: vi.fn((content: string) => content),
 }));
 
 // ============================================================================
@@ -28,7 +27,9 @@ vi.mock('@/features/prompt-templates', () => ({
 import { planTurn, _validatePlan, _buildSystemPrompt, _buildUserPrompt } from './turn-planner';
 import type { TurnPlannerDeps, ChatFn } from './turn-planner';
 import type { TurnPlannerInput, ToolSummary } from './v2.types';
+
 import type { ChatResult } from '@/features/ai-service/ai-service.types';
+import { resolveTemplate } from '@/features/prompt-templates/prompt-template.resolver';
 
 // ============================================================================
 // FIXTURES
@@ -620,5 +621,47 @@ describe('tool sequencing guidance', () => {
 
     expect(prompt).toContain('Start with `product-search`');
     expect(prompt).not.toContain('product-values');
+  });
+});
+
+describe('a stored template and the blocks it may not place', () => {
+  const WORKFLOW = 'Sequencing your tools';
+  const PERSONA = 'You are a helpful shopping assistant.';
+  const DATA = 'DATA-CONTEXT-MARKER';
+  const count = (text: string, part: string) => text.split(part).length - 1;
+  const stored = (content: string) =>
+    vi.mocked(resolveTemplate).mockResolvedValueOnce({ id: 't1', version: 2, content, source: 'override' } as never);
+  const input = () => makeInput({ dataContext: DATA, includePersona: true });
+
+  it('appends the tool workflow, persona and data context to a template that places none of them', async () => {
+    stored('Tools: {{toolList}}');
+    const prompt = await _buildSystemPrompt(input());
+    expect(prompt).toContain('Tools: ');
+    expect(count(prompt, WORKFLOW)).toBeGreaterThanOrEqual(1);
+    expect(count(prompt, PERSONA)).toBe(1);
+    expect(count(prompt, DATA)).toBe(1);
+  });
+
+  it('does not append them again to a template that places them itself', async () => {
+    stored('{{personaInstructions}}\n{{toolWorkflow}}\n{{dataContext}}\nTools: {{toolList}}');
+    const placed = await _buildSystemPrompt(input());
+    stored('Tools: {{toolList}}');
+    const appended = await _buildSystemPrompt(input());
+    expect(count(placed, PERSONA)).toBe(1);
+    expect(count(placed, DATA)).toBe(1);
+    expect(count(placed, WORKFLOW)).toBe(count(appended, WORKFLOW)); // once, not twice
+  });
+
+  it('appends only the ones the template lacks', async () => {
+    stored('{{personaInstructions}} Tools: {{toolList}}');
+    const prompt = await _buildSystemPrompt(input());
+    expect(count(prompt, PERSONA)).toBe(1);
+    expect(count(prompt, DATA)).toBe(1);
+    expect(count(prompt, WORKFLOW)).toBeGreaterThanOrEqual(1);
+  });
+
+  it('adds no data context when there is none', async () => {
+    stored('Tools: {{toolList}}');
+    expect(await _buildSystemPrompt(makeInput())).not.toContain(DATA);
   });
 });

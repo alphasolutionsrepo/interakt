@@ -96,6 +96,12 @@ export function isPermission(value: unknown): value is Permission {
  */
 export const BUILT_IN_REFUSAL = 'Only an Admin can change the built-in help.';
 
+/**
+ * Why a non-Admin can't make a prompt version the live default (they can still save versions):
+ * the server's answer and the lock on the admin's controls, one wording.
+ */
+export const PROMPT_DEFAULT_REFUSAL = 'Only an Admin can make a prompt version live.';
+
 /** The built-in Admin role's fixed id (seeded by migration 0036). */
 export const ADMIN_ROLE_ID = '00000000-0000-4000-8000-000000000001';
 

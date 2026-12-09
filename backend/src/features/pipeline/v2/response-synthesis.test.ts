@@ -12,17 +12,18 @@ vi.mock('@/shared/logger/logger', () => ({
 // resolveTemplate() queries the DB for a prompt template; unit tests are
 // DB-free, so force the deterministic inline-prompt fallback (null template).
 // Without this the postgres client hangs on connect in CI and the test times out.
-vi.mock('@/features/prompt-templates', () => ({
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({
   resolveTemplate: vi.fn().mockResolvedValue(null),
-  renderTemplate: vi.fn((content: string) => content),
 }));
+
+import type { PipelineStreamEvent } from '../pipeline.types';
 
 import { synthesizeResponse, _selectPreset } from './response-synthesis';
 import type { SynthesisDeps } from './response-synthesis';
 import type { SynthesisInput, ActionResult } from './v2.types';
-import type { PipelineStreamEvent } from '../pipeline.types';
-import type { ChatResult } from '@/features/ai-service/ai-service.types';
+
 import type { ToolDisplayConfig } from '@/db/schema/tools.schema';
+import type { ChatResult } from '@/features/ai-service/ai-service.types';
 
 // ============================================================================
 // FIXTURES

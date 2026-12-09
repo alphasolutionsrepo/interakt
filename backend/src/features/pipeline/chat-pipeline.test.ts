@@ -19,9 +19,8 @@ const mocks = vi.hoisted(() => ({
 vi.mock('@/shared/logger/logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
-vi.mock('@/features/prompt-templates', () => ({
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({
   resolveTemplate: vi.fn().mockResolvedValue(null),
-  renderTemplate: vi.fn((content: string) => content),
 }));
 vi.mock('@/features/telemetry', async () => {
   const { ATTR } = await vi.importActual<typeof import('@/features/telemetry/attribute-keys')>('@/features/telemetry/attribute-keys');
@@ -53,15 +52,15 @@ vi.mock('@/features/sessions/summarization.service', () => ({ summarizeSession: 
 vi.mock('@/features/feature-switches/feature-switches.service', async () => (await import('@/shared/test/feature-switches-stub')).featureSwitchesService);
 vi.mock('@/features/user-memories/memory-extraction.service', () => ({ extractMemoriesFromSession: mocks.extractMemoriesFromSession }));
 
-import { currentVisitorInputs } from '@/features/telemetry/redact-visitor-text';
-import { getAnalyticsSourceContext } from '@/features/analytics/analytics-source-context';
 
 import { runChatPipeline } from './chat-pipeline';
 
-import { featureSwitchesStub } from '@/shared/test/feature-switches-stub';
 
 import type { AIExperienceWithTools } from '@/features/ai-experience/ai-experience.types';
 import type { ChatResult } from '@/features/ai-service/ai-service.types';
+import { getAnalyticsSourceContext } from '@/features/analytics/analytics-source-context';
+import { currentVisitorInputs } from '@/features/telemetry/redact-visitor-text';
+import { featureSwitchesStub } from '@/shared/test/feature-switches-stub';
 
 // ============================================================================
 // FIXTURES

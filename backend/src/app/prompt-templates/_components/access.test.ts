@@ -1,6 +1,6 @@
 // src/app/prompt-templates/_components/access.test.ts
 
-/** Prompt templates: Edit prompt and "make this the system default" locked without prompts:edit */
+/** Prompt templates: Edit prompt locked without prompts:edit; "make this the system default" also needs an Admin */
 
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -30,8 +30,14 @@ describe('version history', () => {
     expect(history()).toContain('You don&#x27;t have permission to change which prompt version is the default.');
   });
 
-  it('opens it with prompts:edit', () => {
+  it('keeps it locked for prompts:edit without being an Admin, saying who can', () => {
     uiAccess.hold('prompts:view', 'prompts:edit');
+    expect(makeDefault(history())).toBe('locked');
+    expect(history()).toContain('Only an Admin can make a prompt version live.');
+  });
+
+  it('opens it for an Admin', () => {
+    uiAccess.asAdmin();
     expect(makeDefault(history())).toBe('open');
   });
 });

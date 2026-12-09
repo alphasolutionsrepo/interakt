@@ -10,17 +10,19 @@
 
 import { Archive, CheckCircle2, Clock } from 'lucide-react';
 
+import type { PromptTemplateStep } from './api-client';
+
 // ============================================================================
 // STEP LABELS
 // ============================================================================
 
-export const STEP_LABELS: Record<string, { label: string; color: string }> = {
-  turn_planner: { label: 'Turn Planner', color: 'bg-blue-500/10 text-blue-600' },
-  param_extraction: { label: 'Param Extraction', color: 'bg-amber-500/10 text-amber-600' },
-  response_synthesis: { label: 'Response Synthesis', color: 'bg-green-500/10 text-green-600' },
-  response_synthesis_direct: { label: 'Direct Response', color: 'bg-purple-500/10 text-purple-600' },
-  response_synthesis_lightweight: { label: 'Lightweight Response', color: 'bg-pink-500/10 text-pink-600' },
-  agentic_loop: { label: 'Agentic Loop', color: 'bg-cyan-500/10 text-cyan-600' },
+export const STEP_LABELS: Record<PromptTemplateStep, { label: string; description: string }> = {
+  turn_planner: { label: 'Turn Planner', description: 'Plans which tools to call for each user message' },
+  param_extraction: { label: 'Param Extraction', description: 'Extracts structured parameters for tool calls' },
+  response_synthesis: { label: 'Response Synthesis', description: 'Generates responses from tool results' },
+  response_synthesis_direct: { label: 'Direct Response', description: 'Handles clarifications and direct responses without tools' },
+  response_synthesis_lightweight: { label: 'Lightweight Response', description: 'Quick responses for greetings and off-topic messages' },
+  agentic_loop: { label: 'Agentic Loop', description: 'Orchestrates multi-step agentic workflows' },
 };
 
 export const STATUS_CONFIG: Record<string, { icon: typeof CheckCircle2; color: string; label: string }> = {
