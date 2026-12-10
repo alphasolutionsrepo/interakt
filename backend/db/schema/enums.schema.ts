@@ -243,6 +243,10 @@ export const promptTemplateStepEnum = pgEnum('prompt_template_step', [
   'response_synthesis_direct',
   'response_synthesis_lightweight',
   'agentic_loop',
+  'search_summary',
+  'search_summary_request',
+  'query_interpretation',
+  'query_rewrite',
 ]);
 
 export const promptTemplateStatusEnum = pgEnum('prompt_template_status', [

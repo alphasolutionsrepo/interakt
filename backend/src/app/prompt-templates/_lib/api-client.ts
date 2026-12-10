@@ -17,7 +17,11 @@ export type PromptTemplateStep =
   | 'response_synthesis'
   | 'response_synthesis_direct'
   | 'response_synthesis_lightweight'
-  | 'agentic_loop';
+  | 'agentic_loop'
+  | 'search_summary'
+  | 'search_summary_request'
+  | 'query_interpretation'
+  | 'query_rewrite';
 
 export type PromptTemplateStatus = 'draft' | 'active' | 'archived';
 

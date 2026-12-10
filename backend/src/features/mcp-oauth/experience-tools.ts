@@ -32,7 +32,7 @@ import { requireAll, requireAnyExperience, requireAnyOf, requireArea, requireCha
 import { previewInput, previewResult, readTool, setupTool, ToolRefusal, type ReadTool, type SetupTool } from './tool-types';
 
 import { withAnalyticsSource } from '@/features/analytics/analytics-source-context';
-import { createSummaryStream } from '@/features/chat/summary-stream';
+import { prepareSummary, type PreparedSummary } from '@/features/chat/summary-stream';
 import { BUNDLE_PATH, buildEmbedSnippet, DEFAULT_CONTAINER_ID } from '@/features/embed/build-snippet';
 import { isAreaOn } from '@/features/feature-switches/feature-switches.service';
 import { mcpUnreachableReason } from '@/features/mcp/mcp-endpoint';
@@ -202,10 +202,14 @@ const trySchema = z.object({
 type Hit = { title: string; url: string | null };
 type Summary = { text: string; noAnswer: boolean; tokens?: number } | { empty: true };
 
-/** Writes the AI summary of these hits as the playground does, reading its stream here; a failure is told in words */
-async function summarize(experience: SearchExperienceWithIndexes, query: string, results: Array<{ id: string; index: { id: string; name: string }; fields: Record<string, unknown> }>, total: number): Promise<Summary | { failed: string }> {
-  const request = summarizeAPIRequestSchema.parse({ query, results, totalResults: total });
-  const stream = createSummaryStream(experience, request);
+/** Decides how the AI summary of these hits is served (stored, joined or a new model call); the caller charges the daily cap for a new call only */
+function prepareHitsSummary(experience: SearchExperienceWithIndexes, query: string, results: Array<{ id: string; index: { id: string; name: string }; fields: Record<string, unknown> }>, total: number): Promise<PreparedSummary> {
+  return prepareSummary(experience, summarizeAPIRequestSchema.parse({ query, results, totalResults: total }));
+}
+
+/** Writes the AI summary as the playground does, reading its stream here; a failure is told in words */
+async function summarize(prepared: PreparedSummary): Promise<Summary | { failed: string }> {
+  const stream = prepared.stream();
   let text = '';
   let noAnswer = false;
   let tokens: number | undefined;
@@ -274,13 +278,18 @@ const tryExperienceTool = readTool({
       // experience's daily cap first: once it is reached the search still answers, without a summary,
       // and the person's per-minute limit is not charged for a summary that is not made
       const wantsOne = wantSummary && hits.length > 0;
-      const overCap = wantsOne ? await refuseOverDailyCap(experience) : null;
+      // (a stored or running identical summary is not a new model call and is not counted)
+      const prepared = wantsOne ? await prepareHitsSummary(experience, query, hits.map(({ hit, origin }) => ({ id: hit.id, index: { id: origin.id, name: origin.name }, fields: hit.source })), results.total.value) : null;
+      const overCap = prepared ? await refuseOverDailyCap(experience, prepared) : null;
       const charge = wantsOne && !overCap ? rateLimiter.check(summaryKey(access.userId), SUMMARIES_PER_MINUTE, 60_000) : undefined;
-      if (charge && !charge.allowed) throw new ToolRefusal(limitMessage(charge.retryAfter));
+      if (charge && !charge.allowed) {
+        prepared?.whenNoModelCall?.(); // the day's count taken above is given back
+        throw new ToolRefusal(limitMessage(charge.retryAfter));
+      }
       const summarized = overCap
         ? { failed: overCap.message }
-        : charge
-          ? await summarize(experience, query, hits.map(({ hit, origin }) => ({ id: hit.id, index: { id: origin.id, name: origin.name }, fields: hit.source })), results.total.value)
+        : charge && prepared
+          ? await summarize(prepared)
           : undefined;
       return { total: results.total.value, partial: failedSources.length > 0, top, summarized };
     });

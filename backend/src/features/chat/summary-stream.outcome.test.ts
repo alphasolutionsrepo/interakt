@@ -11,6 +11,7 @@ import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from '
 import { trace } from '@opentelemetry/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.mock('@/features/prompt-templates/prompt-template.resolver', async () => (await import('@/shared/test/prompt-template-resolver-stub')).promptTemplateResolver);
 vi.mock('server-only', () => ({}));
 const log = vi.hoisted(() => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }));
 vi.mock('@/shared/logger/logger', () => ({ createLogger: () => log }));
@@ -91,7 +92,7 @@ describe('summary outcome recorded everywhere', () => {
     ['a reply still undecided when the model ends', ['NO'], 'answered'],
   ])('%s: done, the span and the usage row say %s', async (_name, pieces, outcome) => {
     stubModel(pieces);
-    const events = await readAll(createSummaryStream(experience, request));
+    const events = await readAll((await createSummaryStream(experience, request)));
 
     expect(ofType(events, 'done')[0].outcome).toBe(outcome);
     expect(ofType(events, 'outcome').at(-1)?.outcome).toBe(outcome);
@@ -101,13 +102,13 @@ describe('summary outcome recorded everywhere', () => {
 
   it('sends the short undecided reply as the answer it is', async () => {
     stubModel(['NO']);
-    const events = await readAll(createSummaryStream(experience, request));
+    const events = await readAll((await createSummaryStream(experience, request)));
     expect(ofType(events, 'content').map((e) => e.text)).toEqual(['NO']);
   });
 
   it('records no outcome anywhere for an empty reply', async () => {
     stubModel([]);
-    const events = await readAll(createSummaryStream(experience, request));
+    const events = await readAll((await createSummaryStream(experience, request)));
 
     expect(ofType(events, 'done')[0]).not.toHaveProperty('outcome');
     expect(ofType(events, 'outcome')).toEqual([]);
@@ -118,7 +119,7 @@ describe('summary outcome recorded everywhere', () => {
 
   it('records no outcome when the visitor leaves while the start of the reply is still held', async () => {
     stubModel(['NO'], 'wait');
-    const reader = createSummaryStream(experience, request).getReader();
+    const reader = (await createSummaryStream(experience, request)).getReader();
     const first = await reader.read(); // sources
     await new Promise((resolve) => setTimeout(resolve, 20)); // the held "NO" reaches the stream's reader
     await reader.cancel('new search');
@@ -134,7 +135,7 @@ describe('summary outcome recorded everywhere', () => {
 
   it('sends nothing half-written and records no outcome when the model fails while the start is held', async () => {
     stubModel(['NO'], 'fail');
-    const events = await readAll(createSummaryStream(experience, request));
+    const events = await readAll((await createSummaryStream(experience, request)));
 
     expect(events.map((e) => (typeof e === 'object' ? e.type : e))).toEqual(['sources', 'error']);
     await vi.waitFor(() => expect(exporter.getFinishedSpans().some((s) => s.name === 'search_experience.summary')).toBe(true));

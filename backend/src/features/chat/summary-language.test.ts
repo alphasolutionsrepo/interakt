@@ -8,6 +8,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 const sent = vi.hoisted(() => ({ messages: [] as Array<{ role: string; content: string }> }));
+vi.mock('@/features/prompt-templates/prompt-template.resolver', async () => (await import('@/shared/test/prompt-template-resolver-stub')).promptTemplateResolver);
 vi.mock('@/features/ai-service/ai-service.service', () => ({
   async *streamChat(messages: Array<{ role: string; content: string }>) {
     sent.messages = messages;
@@ -36,7 +37,7 @@ async function userPromptFor(opts: { language?: string; results: string[]; index
     aiConfig: { providerId: null, modelId: null, summary: { enabled: true, maxTokens: 100, maxResultsForContext: opts.maxResultsForContext } },
   } as never;
   const request = { query: 'sitecore xm cloud', results: opts.results.map(result), language: opts.language } as never;
-  const reader = createSummaryStream(experience, request).getReader();
+  const reader = (await createSummaryStream(experience, request)).getReader();
   while (!(await reader.read()).done) { /* drain */ }
   return sent.messages.find((m) => m.role === 'user')!.content;
 }

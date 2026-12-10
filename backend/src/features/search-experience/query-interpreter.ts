@@ -34,13 +34,13 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { constraintCache, interpretationCache, rewriteCache } from './query-interpreter.cache';
 import {
     INTERPRETER_SCHEMA,
-    buildInterpreterPrompt,
+    interpreterVariables,
     parseInterpretation,
     shouldInterpret,
     toParameterContext,
     type InterpretedFilter,
 } from './query-interpreter.core';
-import { REWRITE_SCHEMA, buildRewritePrompt, parseRewrite, plainSearchTerms, shouldRewrite } from './query-rewriter.core';
+import { REWRITE_SCHEMA, rewriteVariables, parseRewrite, plainSearchTerms, shouldRewrite } from './query-rewriter.core';
 import { DEFAULT_QUERY_UNDERSTANDING_TIMEOUT_MS, MAX_QUERY_UNDERSTANDING_TIMEOUT_MS } from './search-experience.types';
 
 import type {
@@ -57,6 +57,7 @@ import * as searchIndexService from '@/features/search-index/search-index.servic
 import { EMBEDDING_FIELD_NAME } from '@/shared/constants/embedding.constants';
 import { failureLevel } from '@/shared/errors/to-app-error';
 import { createLogger } from '@/shared/logger/logger';
+import { loadStepTemplateWithin, recordPromptSource, renderLoadedTemplate, type LoadedStepTemplate } from '@/features/prompt-templates/prompt-template.step-prompt';
 
 const logger = createLogger('query-interpreter');
 
@@ -455,8 +456,12 @@ export async function interpretQuery(
 
     const timeoutMs = resolveTimeoutMs(config);
     try {
+        // The live prompt template, read first: its id is part of the shared-call id the time limit
+        // below is keyed on. The read is bounded by half the limit: one that has not finished in
+        // time gives the shipped text (see loadSearchStepTemplate), and the model call gets the rest
+        const template = await loadSearchStepTemplate('query_interpretation', timeoutMs);
         // Field loading counts toward the limit too: the search waits for all of it
-        const result = await waitForSharedCall(interpretationCallId(options, config), timeoutMs, () => interpretWithModel(options, config));
+        const result = await waitForSharedCall(interpretationCallId(options, config, template), remainingMs(timeoutMs, startedAt), () => interpretWithModel(options, config, template));
 
         if (result === NO_FILTERABLE_FIELDS) {
             return passthrough(query, startedAt, 'skipped');
@@ -499,18 +504,42 @@ const NO_FILTERABLE_FIELDS = Symbol('no filterable fields');
  * The query is keyed as typed, letter case included, like the rewrite's key: the cached
  * effective query is searched as is, so codes and names keep this visitor's capitals.
  */
-function interpretationCacheKey(options: InterpretQueryOptions, config: SearchExperienceQueryUnderstandingConfig): string {
-    return `${options.searchIndexId}:${options.experienceId ?? 'no-exp'}:${options.providerId ?? 'default'}:${options.modelId ?? 'default'}:${fingerprint(config.customInstructions)}:${queryKeyPart(options.query)}`;
+function interpretationCacheKey(options: InterpretQueryOptions, config: SearchExperienceQueryUnderstandingConfig, template: LoadedStepTemplate): string {
+    return `${options.searchIndexId}:${options.experienceId ?? 'no-exp'}:${options.providerId ?? 'default'}:${options.modelId ?? 'default'}:${fingerprint(config.customInstructions)}:${templateKeyPart(template)}:${queryKeyPart(options.query)}`;
 }
 
-function interpretationCallId(options: InterpretQueryOptions, config: SearchExperienceQueryUnderstandingConfig): string {
-    return `interpretation:${interpretationCacheKey(options, config)}`;
+function interpretationCallId(options: InterpretQueryOptions, config: SearchExperienceQueryUnderstandingConfig, template: LoadedStepTemplate): string {
+    return `interpretation:${interpretationCacheKey(options, config, template)}`;
+}
+
+/**
+ * The live prompt template of a query understanding step, noted on the step's trace span. Its
+ * version goes into the cache key (see templateKeyPart), so it is read before the cache is.
+ */
+async function loadSearchStepTemplate(step: 'query_interpretation' | 'query_rewrite', timeoutMs: number): Promise<LoadedStepTemplate> {
+    const template = await loadStepTemplateWithin(step, Math.floor(timeoutMs / 2));
+    recordPromptSource(step, template.source);
+    return template;
+}
+
+/** What is left of the step's time limit, counted from when the step began. */
+function remainingMs(timeoutMs: number, startedAt: number): number {
+    return Math.max(0, timeoutMs - (Date.now() - startedAt));
+}
+
+/**
+ * Which prompt wrote a cached answer. A new live version of the template has another id, so an
+ * answer from the old version is never served: it is simply not found, and ages out of the cache.
+ */
+function templateKeyPart(template: LoadedStepTemplate): string {
+    return template.source.templateId ?? 'shipped';
 }
 
 /** Load the index's fields and ask the model; null when the model gave nothing usable. */
 async function interpretWithModel(
     options: InterpretQueryOptions,
     config: SearchExperienceQueryUnderstandingConfig,
+    template: LoadedStepTemplate,
 ): Promise<QueryInterpretation | null | typeof NO_FILTERABLE_FIELDS> {
     const { query, searchIndexId } = options;
     const constraints = await loadFieldConstraints(searchIndexId);
@@ -518,11 +547,11 @@ async function interpretWithModel(
         return NO_FILTERABLE_FIELDS;
     }
 
-    const cacheKey = interpretationCacheKey(options, config);
+    const cacheKey = interpretationCacheKey(options, config, template);
     return interpretationCache.getOrSet<QueryInterpretation | null>(cacheKey, async () => {
-        const systemPrompt = buildInterpreterPrompt(constraints, config.customInstructions);
+        const { prompt: systemPrompt } = renderLoadedTemplate('query_interpretation', options.experienceId, template, interpreterVariables(constraints, config.customInstructions));
 
-        const completion = await startSharedCall(interpretationCallId(options, config), signal => aiService.chat(
+        const completion = await startSharedCall(interpretationCallId(options, config, template), signal => aiService.chat(
             [
                 { role: 'system', content: systemPrompt },
                 { role: 'user', content: query },
@@ -617,21 +646,24 @@ export async function rewriteQueryForExternalSearch(options: {
     const timeoutMs = resolveTimeoutMs(config);
     // Keyed on the words as typed, letter case included: the rewrite keeps codes and names as the
     // visitor wrote them, and "unchanged" is judged against this visitor's own words
-    const cacheKey = `${experienceId ?? 'no-exp'}:${aiConfig.providerId ?? 'default'}:${aiConfig.modelId ?? 'default'}:${fingerprint(config.customInstructions)}:${queryKeyPart(query)}`;
-
     try {
         // Part of AI summaries, like filter interpretation
         if (!(await queryUnderstandingAreaOn())) {
             return done('skipped');
         }
+        // The live prompt template, read first: its id is part of the cache key, so a new live
+        // version is never answered from what the old one wrote. Bounded by half the limit as in
+        // interpretQuery, and the model call gets the rest of it
+        const template = await loadSearchStepTemplate('query_rewrite', timeoutMs);
+        const cacheKey = `${experienceId ?? 'no-exp'}:${aiConfig.providerId ?? 'default'}:${aiConfig.modelId ?? 'default'}:${fingerprint(config.customInstructions)}:${templateKeyPart(template)}:${queryKeyPart(query)}`;
 
         // A null result (nothing usable) is not kept: the cache treats null as a miss
         const callId = `rewrite:${cacheKey}`;
-        const rewritten = await waitForSharedCall(callId, timeoutMs, () =>
+        const rewritten = await waitForSharedCall(callId, remainingMs(timeoutMs, startedAt), () =>
             rewriteCache.getOrSet<string | null>(cacheKey, async () => {
                 const completion = await startSharedCall(callId, signal => aiService.chat(
                     [
-                        { role: 'system', content: buildRewritePrompt(config.customInstructions) },
+                        { role: 'system', content: renderLoadedTemplate('query_rewrite', experienceId, template, rewriteVariables(config.customInstructions)).prompt },
                         { role: 'user', content: query },
                     ],
                     {

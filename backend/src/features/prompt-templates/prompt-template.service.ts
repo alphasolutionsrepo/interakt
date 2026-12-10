@@ -11,7 +11,7 @@ import { SYSTEM_DEFAULT_TEMPLATES } from './prompt-template.defaults';
 import { isOperatorChosen } from './prompt-template.operator-chosen';
 import * as repo from './prompt-template.repository';
 import { invalidateTemplateCache, invalidateTemplateCacheForStep } from './prompt-template.resolver';
-import type { PromptTemplateStep } from './prompt-template.types';
+import { isSearchPromptStep, type PromptTemplateStep } from './prompt-template.types';
 
 import { AccessDeniedError } from '@/features/access/access-policy';
 import { PROMPT_DEFAULT_REFUSAL } from '@/features/access/permissions';
@@ -75,12 +75,8 @@ export async function getVersionHistory(id: string) {
 /** Get the current active template for each step (system defaults). */
 export async function getSystemDefaults() {
   const defaults: Record<string, Awaited<ReturnType<typeof repo.getSystemDefault>>> = {};
-  const steps: PromptTemplateStep[] = [
-    'turn_planner', 'param_extraction', 'response_synthesis',
-    'response_synthesis_direct', 'response_synthesis_lightweight',
-  ];
 
-  for (const step of steps) {
+  for (const { step } of SYSTEM_DEFAULT_TEMPLATES) {
     defaults[step] = await repo.getSystemDefault(step);
   }
 
@@ -184,6 +180,7 @@ export async function setExperienceOverride(
   templateId: string,
   setBy?: string,
 ) {
+  if (isSearchPromptStep(step)) throw new ValidationError('The search steps have one prompt for the whole app, so an experience cannot override them.');
   const template = await repo.getById(templateId);
   if (!template) throw new NotFoundError('Template not found');
   if (template.step !== step) {

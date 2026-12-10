@@ -7,16 +7,22 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { shippedDefaultFor } from '@/features/prompt-templates/prompt-template.defaults';
+import { renderTemplate } from '@/features/prompt-templates/prompt-template.renderer';
 import {
     MAX_REWRITE_LENGTH,
     REWRITE_SCHEMA,
-    buildRewritePrompt,
+    rewriteVariables,
     parseRewrite,
     plainSearchTerms,
     shouldRewrite,
 } from './query-rewriter.core';
 
-describe('buildRewritePrompt', () => {
+/** The rewrite's prompt as shipped: the default template filled in */
+const buildRewritePrompt = (customInstructions?: string) =>
+    renderTemplate(shippedDefaultFor('query_rewrite')!.content, rewriteVariables(customInstructions));
+
+describe('the query rewrite prompt', () => {
     it('is written for website search, not shopping', () => {
         const prompt = buildRewritePrompt();
         expect(prompt).toContain("search terms for a website's search engine");

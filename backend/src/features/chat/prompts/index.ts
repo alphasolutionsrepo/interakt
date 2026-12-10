@@ -29,7 +29,6 @@ function loadPrompt(filename: string): string {
 
 // Load once at module initialization
 const CHAT_SYSTEM_PROMPT = loadPrompt('chat-system.md');
-const SUMMARY_SYSTEM_PROMPT = loadPrompt('summary-system.md');
 const CONVERSATION_SUMMARY_PROMPT = loadPrompt('conversation-summary.md');
 const GENERATE_CUSTOM_INSTRUCTIONS_PROMPT = loadPrompt('generate-custom-instructions.md');
 
@@ -42,13 +41,6 @@ const GENERATE_CUSTOM_INSTRUCTIONS_PROMPT = loadPrompt('generate-custom-instruct
  */
 export function getChatSystemPrompt(): string {
   return CHAT_SYSTEM_PROMPT;
-}
-
-/**
- * Summary generation system prompt (for search results).
- */
-export function getSummarySystemPrompt(): string {
-  return SUMMARY_SYSTEM_PROMPT;
 }
 
 /**

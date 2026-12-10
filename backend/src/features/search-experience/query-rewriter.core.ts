@@ -22,24 +22,12 @@ export function shouldRewrite(query: string, minWords: number): boolean {
     return query.trim().split(/\s+/).filter(Boolean).length >= minWords;
 }
 
-/** Instructions for rewriting a question into site-search terms. */
-export function buildRewritePrompt(customInstructions?: string): string {
-    let prompt = `You rewrite a visitor's question into search terms for a website's search engine.
-
-## Rules
-1. Keep the key nouns and qualifiers that say what the visitor is looking for.
-2. Drop filler such as "how do I", "please", "can you tell me", "I want to know", "where can I find".
-3. Do not add terms the visitor did not use or clearly mean. Do not guess at answers.
-4. Keep names, codes, numbers and abbreviations exactly as typed.
-5. Keep the visitor's language. Do not translate.
-6. If the phrase already reads like search terms, return it unchanged.
-7. Return only the search terms in "query", with no quotes or operators.`;
-
-    if (customInstructions) {
-        prompt += `\n\n## Additional instructions\n${customInstructions}`;
-    }
-
-    return prompt;
+/**
+ * What the "query rewrite" prompt template (step query_rewrite) is filled in with. The reply's
+ * shape is enforced by REWRITE_SCHEMA, sent as the call's response format.
+ */
+export function rewriteVariables(customInstructions?: string): Record<string, string> {
+    return { customInstructions: customInstructions ?? '' };
 }
 
 /** JSON schema for the model's structured response. */

@@ -25,8 +25,9 @@ vi.mock('@/features/telemetry', () => ({
   shouldLogContent: () => false,
   withSpan: (_opts: unknown, fn: (s: unknown) => Promise<unknown>) => fn({ setAttribute: () => {} }),
 }));
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({ resolveTemplate: vi.fn().mockResolvedValue(null) }));
 vi.mock('@/features/chat/prompt-builder', () => ({
-  buildSummarySystemPrompt: () => 'system',
+  summarySystemVariables: () => ({}),
   formatFieldsForContext: () => '',
 }));
 
@@ -42,7 +43,7 @@ const experience = {
 const request = { query: QUESTION, results: [{ id: 'p1', index: { id: 'i', name: 'i' }, fields: { name: 'Jeans' } }] } as never;
 
 async function summarize() {
-  const reader = createSummaryStream(experience, request).getReader();
+  const reader = (await createSummaryStream(experience, request)).getReader();
   while (!(await reader.read()).done) { /* drain */ }
 }
 const generated = () => logs.find((l) => l.message === 'Summary generated');
