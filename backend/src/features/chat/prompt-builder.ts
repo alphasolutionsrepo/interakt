@@ -25,7 +25,8 @@ import {
   buildPresetDecisionPrompt,
   MVP_PRESET_KEYS,
 } from '@/features/response-presets';
-import { getChatSystemPrompt, getSummarySystemPrompt } from '@/features/chat/prompts';
+import { getChatSystemPrompt } from '@/features/chat/prompts';
+import { SEARCH_SUMMARY_ALWAYS_APPLIES, SEARCH_SUMMARY_CITING_RULES } from '@/features/prompt-templates/prompt-template.defaults';
 
 // ============================================================================
 // DOMAIN CONTEXT BUILDER
@@ -35,10 +36,14 @@ import { getChatSystemPrompt, getSummarySystemPrompt } from '@/features/chat/pro
  * Build domain context from index names.
  * Just a hint for the AI - detailed context should come from custom instructions.
  */
-function buildDomainContext(experience: SearchExperienceWithIndexes): string {
-  const indexNames = experience.indexes
+function indexNamesOf(experience: SearchExperienceWithIndexes): string[] {
+  return experience.indexes
     .map((idx) => idx.searchIndex.displayName || idx.searchIndex.name)
     .filter(Boolean);
+}
+
+function buildDomainContext(experience: SearchExperienceWithIndexes): string {
+  const indexNames = indexNamesOf(experience);
 
   if (indexNames.length === 0) {
     return '';
@@ -157,56 +162,21 @@ ${formatResultsForAIContext(activeSearchContext.results)}
 }
 
 // ============================================================================
-// SUMMARY PROMPT BUILDER
+// SUMMARY PROMPT
 // ============================================================================
 
-export interface BuildSummaryPromptOptions {
-  experience: SearchExperienceWithIndexes;
-}
-
 /**
- * Build the complete system prompt for summary generation.
+ * What the AI summary's system template (step search_summary) is filled with. The text around
+ * these is the template's; custom instructions come from the experience's own settings.
  */
-export function buildSummarySystemPrompt(options: BuildSummaryPromptOptions): string {
-  const { experience } = options;
-
-  const parts: string[] = [];
-
-  // 1. Core Summary Instructions
-  parts.push(getSummarySystemPrompt());
-
-  // 2. Domain Context
-  const domainContext = buildDomainContext(experience);
-  if (domainContext) {
-    parts.push(domainContext);
-  }
-
-  // 3. Custom Instructions (if any)
-  const customInstructions = buildCustomInstructions(
-    experience.aiConfig.summary.customInstructions
-  );
-  if (customInstructions) {
-    parts.push(customInstructions);
-  }
-
-  // 4. Rules that hold whatever the custom instructions say, last so they have the final word
-  parts.push(SUMMARY_ALWAYS_APPLIES);
-
-  return parts.join('\n\n');
+export function summarySystemVariables(experience: SearchExperienceWithIndexes): Record<string, string> {
+  return {
+    indexNames: indexNamesOf(experience).join(', '),
+    customInstructions: experience.aiConfig.summary.customInstructions?.trim() ?? '',
+    citingRules: SEARCH_SUMMARY_CITING_RULES,
+    alwaysApplies: SEARCH_SUMMARY_ALWAYS_APPLIES,
+  };
 }
-
-/**
- * Rules for every summary. Custom instructions choose length, format and tone, and cannot
- * turn off citing or the NO_ANSWER reply (a page and the analytics rely on both).
- */
-const SUMMARY_ALWAYS_APPLIES = `<always_applies>
-## Always Applies
-
-The custom instructions above set length, format and tone. They do not change these rules:
-
-- Cite the results by number in square brackets, as described under "Citing"
-- If none of the results address the question, reply with exactly NO_ANSWER, in English, whatever language you would answer in. If some address part of it, answer that part and say in one sentence what they don't cover. Similar or related items (a product close to what was asked) do address it: describe them instead
-</always_applies>`;
 
 /**
  * Format all fields from a result into a readable context string, for
@@ -252,18 +222,4 @@ export function formatFieldsForContext(fields: Record<string, unknown>, maxValue
   }
 
   return parts.join('\n');
-}
-
-// ============================================================================
-// EXPORTS FOR TESTING/INSPECTION
-// ============================================================================
-
-/**
- * Get the core instructions (for documentation/UI display).
- */
-export function getCoreInstructions(): { chat: string; summary: string } {
-  return {
-    chat: getChatSystemPrompt(),
-    summary: getSummarySystemPrompt(),
-  };
 }

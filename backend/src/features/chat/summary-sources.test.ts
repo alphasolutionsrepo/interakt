@@ -4,7 +4,12 @@
 
 import { describe, expect, it } from 'vitest';
 import { buildSummarySources, citedSources, safeUrl, type SummaryResultInput } from './summary-sources';
-import { buildSummaryUserPrompt } from './summary-stream';
+import { summaryRequestVariables } from './summary-stream';
+import { shippedDefaultFor } from '@/features/prompt-templates/prompt-template.defaults';
+import { renderTemplate } from '@/features/prompt-templates/prompt-template.renderer';
+
+const buildSummaryUserPrompt = (...args: Parameters<typeof summaryRequestVariables>) =>
+  renderTemplate(shippedDefaultFor('search_summary_request')!.content, summaryRequestVariables(...args));
 
 const result = (fields: Record<string, unknown>, extra: Partial<SummaryResultInput> = {}): SummaryResultInput => ({
   id: 'r1',

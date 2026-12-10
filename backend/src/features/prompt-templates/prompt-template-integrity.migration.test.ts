@@ -149,6 +149,8 @@ describe('migration 0055: one number per version and one default per step', () =
     const { seedSystemDefaults } = await import('./prompt-template.service');
     // The seeder against this database. Every step's v1 content differs from the shipped text, so it would supersede an untouched default
     seederDb = drizzle(rolledBack, { schema });
+    // The seeder also seeds the search steps, which the migration after 0055 adds to the step list
+    await rolledBack.exec(sqlOf('0056_search_prompt_steps'));
     for (const step of ['turn_planner', 'response_synthesis', 'param_extraction']) {
       expect(SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === step)).toBeDefined();
     }

@@ -1,12 +1,14 @@
 import { describe, it, expect } from 'vitest';
 
 import {
-    buildInterpreterPrompt,
+    interpreterVariables,
     parseInterpretation,
     shouldInterpret,
     toParameterContext,
 } from './query-interpreter.core';
 
+import { shippedDefaultFor } from '@/features/prompt-templates/prompt-template.defaults';
+import { renderTemplate } from '@/features/prompt-templates/prompt-template.renderer';
 import type { FieldConstraint } from '@/features/pipeline/v2/parameter-context.types';
 
 // ============================================================================
@@ -62,7 +64,11 @@ describe('shouldInterpret', () => {
 // PROMPT
 // ============================================================================
 
-describe('buildInterpreterPrompt', () => {
+/** The interpreter's prompt as shipped: the default template filled in */
+const buildInterpreterPrompt = (constraints: Record<string, FieldConstraint>, customInstructions?: string) =>
+    renderTemplate(shippedDefaultFor('query_interpretation')!.content, interpreterVariables(constraints, customInstructions));
+
+describe('the query understanding prompt', () => {
     it('lists filterable fields with their real values', () => {
         // Grounding in actual values is what turns "mens" into "Men".
         const prompt = buildInterpreterPrompt(CONSTRAINTS);

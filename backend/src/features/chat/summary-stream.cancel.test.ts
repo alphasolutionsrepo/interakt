@@ -38,8 +38,9 @@ vi.mock('@/features/telemetry', () => ({
     return span.settled;
   },
 }));
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({ resolveTemplate: vi.fn().mockResolvedValue(null) }));
 vi.mock('@/features/chat/prompt-builder', () => ({
-  buildSummarySystemPrompt: () => 'system',
+  summarySystemVariables: () => ({}),
   formatFieldsForContext: () => '',
 }));
 
@@ -61,7 +62,7 @@ beforeEach(() => {
 
 describe('cancelling a summary', () => {
   it('stops generation and records a cancel, not an error', async () => {
-    const reader = createSummaryStream(experience, request).getReader();
+    const reader = (await createSummaryStream(experience, request)).getReader();
     await reader.read(); // sources
     await reader.read(); // first words
     await reader.cancel('new search');
@@ -80,7 +81,7 @@ describe('cancelling a summary', () => {
       throw new Error('model unavailable');
     } as never);
 
-    const reader = createSummaryStream(experience, request).getReader();
+    const reader = (await createSummaryStream(experience, request)).getReader();
     const events: string[] = [];
     for (let r = await reader.read(); !r.done; r = await reader.read()) events.push(new TextDecoder().decode(r.value));
     await span.settled;
@@ -106,7 +107,7 @@ describe('cancelling a summary', () => {
       await new Promise((resolve) => signal?.addEventListener('abort', resolve));
     } as never);
 
-    const reader = createSummaryStream(experience, request).getReader();
+    const reader = (await createSummaryStream(experience, request)).getReader();
     await reader.read(); // sources
     await reader.cancel('new search');
     await span.settled;
@@ -117,7 +118,7 @@ describe('cancelling a summary', () => {
   });
 
   it('streams a whole summary when nobody cancels', async () => {
-    const reader = createSummaryStream(experience, request).getReader();
+    const reader = (await createSummaryStream(experience, request)).getReader();
     let text = '';
     for (let r = await reader.read(); !r.done; r = await reader.read()) text += new TextDecoder().decode(r.value);
     await span.settled;
@@ -137,7 +138,7 @@ describe('a summary the model fails to write', () => {
     } as never);
   };
   const errorEvent = async () => {
-    const reader = createSummaryStream(experience, request).getReader();
+    const reader = (await createSummaryStream(experience, request)).getReader();
     let text = '';
     for (let r = await reader.read(); !r.done; r = await reader.read()) text += new TextDecoder().decode(r.value);
     await span.settled?.catch(() => undefined);

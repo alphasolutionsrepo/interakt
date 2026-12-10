@@ -24,7 +24,9 @@ import type {
 import { AnswerGate, type GateEvent } from '@/features/chat/summary-answer-gate';
 import { CitationMarkerStripper } from '@/features/chat/summary-citation-markers';
 import { buildSummarySources, citedSources, type SummaryResultInput, type SummarySource } from '@/features/chat/summary-sources';
-import { buildSummarySystemPrompt, formatFieldsForContext } from '@/features/chat/prompt-builder';
+import { formatFieldsForContext, summarySystemVariables } from '@/features/chat/prompt-builder';
+import { loadStepTemplateWithin, promptSourceAttributes, renderLoadedTemplate, type PromptSource } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { SEARCH_SUMMARY_NO_ANSWER_RULE } from '@/features/prompt-templates/prompt-template.defaults';
 import { resolveSummaryLanguage, summaryLanguageLine } from '@/features/chat/summary-language';
 import { selectFieldPassages } from '@/features/chat/summary-context';
 import { runningSummary, startSummaryRun, storedSummary, summaryKey, type SummaryRun } from '@/features/chat/summary-reuse';
@@ -38,6 +40,8 @@ const SUMMARY_TEMPERATURE = 0.3;
 /** What a visitor is told when no place for a model call came free in time (the widget shows its "isn't available right now" note on any error) */
 export const SUMMARY_BUSY_MESSAGE = "The AI summary isn't available right now.";
 export const SUMMARY_BUSY_CODE = 'SUMMARY_BUSY';
+/** How long the two summary prompt templates may take to read before the shipped text is used (the model call must not wait on the database) */
+export const SUMMARY_PROMPT_LOAD_MS = 1500;
 /** A shared run that failed, as joiners and replays see it: plain, and not mistaken for "busy" */
 export const SUMMARY_FAILED_CODE = 'SUMMARY_FAILED';
 
@@ -56,12 +60,12 @@ export const SUMMARY_FAILED_CODE = 'SUMMARY_FAILED';
  * text sends `outcome` `no_answer` last, which takes that text back. Shared by the public
  * summarize API and the admin playground route, so both produce the same summary.
  */
-export function createSummaryStream(
+export async function createSummaryStream(
   experience: SearchExperienceWithIndexes,
   validated: SummarizeAPIRequest,
   options: PrepareOptions = {}
-): ReadableStream<Uint8Array> {
-  return prepareSummary(experience, validated, options).stream();
+): Promise<ReadableStream<Uint8Array>> {
+  return (await prepareSummary(experience, validated, options)).stream();
 }
 
 export interface PrepareOptions {
@@ -91,15 +95,20 @@ export interface PreparedSummary {
  * Works out the summary of these results and decides what serves it: a stored answer (kept 1 hour), a
  * running identical summary to join, or a new model call (see summary-reuse). Call stream() to get the events.
  */
-export function prepareSummary(
+export async function prepareSummary(
   experience: SearchExperienceWithIndexes,
   validated: SummarizeAPIRequest,
   { fresh = false }: PrepareOptions = {}
-): PreparedSummary {
+): Promise<PreparedSummary> {
   const summaryConfig = experience.aiConfig.summary;
 
-  // Build the system prompt using prompt builder (Core + Domain + Custom)
-  const systemPrompt = buildSummarySystemPrompt({ experience });
+  // Both live templates, read together and each within one short limit (the shipped text when slower)
+  const [systemTemplate, requestTemplate] = await Promise.all([
+    loadStepTemplateWithin('search_summary', SUMMARY_PROMPT_LOAD_MS),
+    loadStepTemplateWithin('search_summary_request', SUMMARY_PROMPT_LOAD_MS),
+  ]);
+  // The system part: the live "AI summary" prompt template, filled in from the experience's settings
+  const system = renderLoadedTemplate('search_summary', undefined, systemTemplate, summarySystemVariables(experience));
 
   // Build the user prompt with search results
   // Cast validated.results to the expected type - Zod ensures these are present
@@ -107,7 +116,9 @@ export function prepareSummary(
   const resultsForPrompt = (validated.results as SummaryResultInput[]).slice(0, summaryConfig.maxResultsForContext ?? 10);
   // One title and link per result, for the [n] lines the model reads and for the client
   const sources = buildSummarySources(resultsForPrompt, experience.displayConfig);
-  const userPrompt = buildSummaryUserPrompt(
+  // The request part: the live "AI summary request" template. Both are part of the messages the
+  // reuse key hashes, so a new live version of either gives fresh answers, never a stored old one.
+  const request = renderLoadedTemplate('search_summary_request', undefined, requestTemplate, summaryRequestVariables(
     validated.query,
     resultsForPrompt,
     validated.totalResults,
@@ -115,12 +126,12 @@ export function prepareSummary(
     summaryConfig.contextCharsPerResult,
     resolveSummaryLanguage({ requested: validated.language, results: resultsForPrompt, indexes: experience.indexes }),
     sources
-  );
+  ));
 
   // Build messages for AI
   const messages: ChatMessage[] = [
-    { role: 'system', content: systemPrompt },
-    { role: 'user', content: userPrompt },
+    { role: 'system', content: system.prompt },
+    { role: 'user', content: request.prompt },
   ];
 
   const maxTokens = summaryConfig.maxTokens ?? 500;
@@ -143,6 +154,9 @@ export function prepareSummary(
     [ATTR.EXPERIENCE_TYPE]: 'search',
     [ATTR.EXPERIENCE_SLUG]: experience.slug,
     [ATTR.SEARCH_RETURNED]: resultsForPrompt.length,
+    // Which template versions wrote the prompt: the request part beside the system part
+    ...promptSourceAttributes('search_summary', system.source),
+    ...requestSourceAttributes(request.source),
     ...(shouldLogContent(experience.id) && { [ATTR.SEARCH_QUERY]: validated.query }),
   });
 
@@ -393,10 +407,16 @@ function toDocumentReference(source: SummarySource): DocumentReference {
 // PROMPT
 // ============================================================================
 
-/**
- * Build user prompt for summary generation
- */
-export function buildSummaryUserPrompt(
+function requestSourceAttributes(source: PromptSource) {
+  return {
+    [ATTR.PROMPT_REQUEST_TEMPLATE_ID]: source.templateId ?? '',
+    [ATTR.PROMPT_REQUEST_TEMPLATE_VERSION]: source.version ?? 0,
+    [ATTR.PROMPT_REQUEST_SOURCE]: source.source,
+  };
+}
+
+/** What the "AI summary request" template is filled in with: the search, and the results the model reads */
+export function summaryRequestVariables(
   query: string,
   results: SummaryResultInput[],
   totalResults?: number,
@@ -407,7 +427,7 @@ export function buildSummaryUserPrompt(
   language: string | null = null,
   /** The titles the client gets (see buildSummarySources); unset works them out from the fields */
   sources: SummarySource[] = buildSummarySources(results)
-): string {
+): Record<string, string> {
   const resultsText = results
     .map((r, i) => {
       const { title, titleField: titleKey } = sources[i];
@@ -421,20 +441,15 @@ export function buildSummaryUserPrompt(
     })
     .join('\n\n---\n\n');
 
-  let prompt = `Search query: "${query}"
-
-${totalResults ? `Total results found: ${totalResults}` : ''}
-Showing top ${results.length} results:
-
-${resultsText}`;
-
-  if (instruction) {
-    prompt += `\n\nAdditional instruction: ${instruction}`;
-  }
-
-  // Last, beside the request itself: the system prompt is shared by every summary, and
-  // the language is per request
-  prompt += `\n\nAnswer the search query from these results, citing them by number. ${summaryLanguageLine(language)} If none of the results address the query at all, reply only NO_ANSWER, exactly as written and untranslated, instead of a summary; similar or related items do address it.`;
-
-  return prompt;
+  return {
+    query,
+    totalResults: totalResults ? String(totalResults) : '',
+    resultCount: String(results.length),
+    resultsText,
+    instruction: instruction ?? '',
+    // Last in the request, beside the request itself: the system part is shared by every summary, and
+    // the language is per request
+    languageLine: summaryLanguageLine(language),
+    noAnswerRule: SEARCH_SUMMARY_NO_ANSWER_RULE,
+  };
 }

@@ -37,7 +37,8 @@ vi.mock('@/features/telemetry', () => ({
   runWithTelemetryLevel: (_level: string, fn: () => unknown) => fn(),
   withSpan: (_opts: unknown, fn: (s: unknown) => Promise<unknown>) => fn({ setAttribute: () => {} }),
 }));
-vi.mock('@/features/chat/prompt-builder', () => ({ buildSummarySystemPrompt: () => 'system', formatFieldsForContext: () => '' }));
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({ resolveTemplate: vi.fn().mockResolvedValue(null) }));
+vi.mock('@/features/chat/prompt-builder', () => ({ summarySystemVariables: () => ({}), formatFieldsForContext: () => '' }));
 vi.mock('@/features/feature-switches/gate', () => ({ publicApiRoute: (handler: unknown) => handler }));
 vi.mock('@/features/auth/public-access', () => ({ searchSummaryAccess: () => ({}) }));
 vi.mock('@/features/auth/token-or-session', () => ({

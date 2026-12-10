@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 
-import { buildSummarySystemPrompt, formatFieldsForContext } from './prompt-builder';
+import { formatFieldsForContext, summarySystemVariables } from './prompt-builder';
+import { shippedDefaultFor } from '@/features/prompt-templates/prompt-template.defaults';
+import { renderTemplate } from '@/features/prompt-templates/prompt-template.renderer';
 import type { SearchExperienceWithIndexes } from '@/features/search-experience/search-experience.types';
 
 describe('formatFieldsForContext — giving the summarizer real data to work with', () => {
@@ -64,7 +66,11 @@ describe('formatFieldsForContext — giving the summarizer real data to work wit
     });
 });
 
-describe('buildSummarySystemPrompt: rules that custom instructions cannot change', () => {
+/** The AI summary's system prompt as shipped: the default template filled in from the experience */
+const buildSummarySystemPrompt = ({ experience }: { experience: SearchExperienceWithIndexes }) =>
+  renderTemplate(shippedDefaultFor('search_summary')!.content, summarySystemVariables(experience));
+
+describe('the AI summary system prompt: rules that custom instructions cannot change', () => {
   const experience = (customInstructions?: string) =>
     ({ indexes: [], aiConfig: { summary: { customInstructions } } }) as unknown as SearchExperienceWithIndexes;
 

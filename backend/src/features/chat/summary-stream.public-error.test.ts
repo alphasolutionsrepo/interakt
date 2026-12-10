@@ -27,7 +27,8 @@ vi.mock('@/features/telemetry', () => ({
   shouldLogContent: () => false,
   withSpan: (_opts: unknown, fn: (s: unknown) => Promise<unknown>) => fn({ setAttribute: vi.fn() }),
 }));
-vi.mock('@/features/chat/prompt-builder', () => ({ buildSummarySystemPrompt: () => 'system', formatFieldsForContext: () => '' }));
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({ resolveTemplate: vi.fn().mockResolvedValue(null) }));
+vi.mock('@/features/chat/prompt-builder', () => ({ summarySystemVariables: () => ({}), formatFieldsForContext: () => '' }));
 
 import { createSummaryStream } from './summary-stream';
 
@@ -43,7 +44,7 @@ const request = { query: 'linen', results: [{ id: 'p1', index: { id: 'i', name: 
 async function errorEvent(admin: boolean): Promise<Record<string, unknown>> {
   const route = publicRoute(async () => {
     if (admin) markAdminCaller();
-    return new Response(createSummaryStream(experience, request));
+    return new Response((await createSummaryStream(experience, request)));
   });
   const text = await (await route()).text();
   const line = text.split('\n').find((l) => l.startsWith('data: {') && l.includes('"error"'))!;

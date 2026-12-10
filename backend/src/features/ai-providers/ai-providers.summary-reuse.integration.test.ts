@@ -29,7 +29,8 @@ vi.mock('@/features/telemetry', () => ({
   ATTR: {}, flushTelemetry: vi.fn(), shouldLogContent: () => false,
   withSpan: (_opts: unknown, fn: (s: unknown) => Promise<unknown>) => fn({ setAttribute: () => {} }),
 }));
-vi.mock('@/features/chat/prompt-builder', () => ({ buildSummarySystemPrompt: () => 'system', formatFieldsForContext: () => '' }));
+vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({ resolveTemplate: vi.fn().mockResolvedValue(null) }));
+vi.mock('@/features/chat/prompt-builder', () => ({ summarySystemVariables: () => ({}), formatFieldsForContext: () => '' }));
 // What the gateway lists when models are discovered
 const listed = vi.hoisted(() => ({ ids: [] as string[] }));
 vi.mock('@/shared/http/same-server-fetch', () => ({
@@ -53,7 +54,7 @@ const experience = (providerId: string, modelId: string) => ({
 const request = { query: 'parking', results: [{ id: 'p1', index: { id: 'i', name: 'i' }, fields: { name: 'Parking' } }] } as never;
 
 async function summarize(providerId: string, modelId: string): Promise<void> {
-  const reader = prepareSummary(experience(providerId, modelId), request).stream().getReader();
+  const reader = (await prepareSummary(experience(providerId, modelId), request)).stream().getReader();
   while (!(await reader.read()).done) { /* to the end */ }
 }
 
@@ -127,7 +128,7 @@ describe('a stored summary that uses the system default model and a change of th
   /** An experience with no model of its own: it is answered by the system default */
   const onDefault = { id: 'exp-default', slug: 'shop', indexes: [], aiConfig: { providerId: null, modelId: null, summary: { enabled: true, maxTokens: 100 } } } as never;
   async function summarizeOnDefault(): Promise<void> {
-    const reader = prepareSummary(onDefault, request).stream().getReader();
+    const reader = (await prepareSummary(onDefault, request)).stream().getReader();
     while (!(await reader.read()).done) { /* to the end */ }
   }
   async function stored(): Promise<{ providerId: string; modelId: number }> {

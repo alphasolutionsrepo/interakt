@@ -1,15 +1,16 @@
 // src/features/prompt-templates/prompt-template.validation.ts
 
 import { MAX_TEMPLATE_LENGTH } from './prompt-template.syntax';
+import { SEARCH_PROMPT_STEPS } from './prompt-template.types';
 
 import { z } from '@/shared/validation/zod';
-
 
 // ============================================================================
 // CONSTANTS
 // ============================================================================
 
-export const PROMPT_TEMPLATE_STEPS = [
+/** Steps of chat experiences: the only ones an experience can override */
+export const CHAT_PROMPT_STEPS = [
   'turn_planner',
   'param_extraction',
   'response_synthesis',
@@ -17,6 +18,8 @@ export const PROMPT_TEMPLATE_STEPS = [
   'response_synthesis_lightweight',
   'agentic_loop',
 ] as const;
+
+export const PROMPT_TEMPLATE_STEPS = [...CHAT_PROMPT_STEPS, ...SEARCH_PROMPT_STEPS] as const;
 
 export const PROMPT_TEMPLATE_STATUSES = ['draft', 'active', 'archived'] as const;
 
@@ -61,13 +64,14 @@ export type RollbackDTO = z.infer<typeof rollbackSchema>;
 // EXPERIENCE OVERRIDE
 // ============================================================================
 
+// Overrides belong to chat experiences (the table references ai_experiences): the search steps are refused
 export const setExperienceOverrideSchema = z.object({
-  step: z.enum(PROMPT_TEMPLATE_STEPS),
+  step: z.enum(CHAT_PROMPT_STEPS),
   templateId: z.string().uuid('Valid template ID is required'),
 });
 
 export type SetExperienceOverrideDTO = z.infer<typeof setExperienceOverrideSchema>;
 
 export const removeExperienceOverrideParamsSchema = z.object({
-  step: z.enum(PROMPT_TEMPLATE_STEPS),
+  step: z.enum(CHAT_PROMPT_STEPS),
 });

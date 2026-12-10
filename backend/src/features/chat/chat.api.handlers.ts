@@ -64,7 +64,7 @@ export async function handleSummarize(request: NextRequest): Promise<Response> {
 
     // The daily cap on the experience's summaries (the search itself is never capped); a stored or running summary is
     // not counted. The admin playground always runs fresh, as on the slug route
-    const summary = prepareSummary(experience, validated as SummarizeAPIRequest, { fresh: source === 'admin_test' });
+    const summary = await prepareSummary(experience, validated as SummarizeAPIRequest, { fresh: source === 'admin_test' });
     const overCap = await refuseOverDailyCap(experience, summary);
     if (overCap) return withCors(apiResponse.tooManyRequests(overCap.retryAfter, overCap.message), experience, origin);
 

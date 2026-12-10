@@ -92,57 +92,15 @@ function describeFields(constraints: Record<string, FieldConstraint>): string {
 }
 
 /**
- * Build the interpreter instructions.
- *
- * The range guidance is the part that matters most on a product catalogue: a
- * min/max price pair describes one item's span, so "under $X" has to filter the
- * lower bound. Filtering the upper bound demands that every variant is under $X
- * and returns almost nothing.
+ * What the "query understanding" prompt template (step query_interpretation) is filled in with.
+ * The reply's JSON shape is not in the prompt: the call sends INTERPRETER_SCHEMA as its response
+ * format, so the parser's contract holds whatever the template says.
  */
-export function buildInterpreterPrompt(
+export function interpreterVariables(
     constraints: Record<string, FieldConstraint>,
     customInstructions?: string,
-): string {
-    let prompt = `You convert a shopper's search phrase into a search query plus structured filters.
-
-## Filterable fields
-${describeFields(constraints)}
-
-## Rules
-1. **query** — keep only the descriptive terms that say what the user is looking for
-   (product type and qualifiers such as "waterproof", "leather", "long sleeve").
-   Strip filler like "show me", "only", "items from", "I want".
-2. **filters** — move structured attributes to filters: gender, brand, category,
-   colour, size, price, rating. Only ever use a field listed above, and for a field
-   with valid values listed, use one of those values exactly.
-3. If a value the user asked for is not in the listed values, leave it in the query
-   instead of inventing a filter.
-4. Use numbers for numeric fields — 110, not "$110" and not "110".
-5. **Paired range fields (e.g. minPrice/maxPrice)** describe ONE item's range across
-   its variants — they are not two prices to choose between. minPrice is the cheapest
-   variant, maxPrice the dearest.
-   - "under $X" / "below $X" / "cheaper than $X" → minPrice <= X.
-     The shopper wants something buyable for under $X, so one qualifying variant is enough.
-     Filtering maxPrice <= X demands EVERY variant is under $X and returns almost nothing.
-   - "over $X" / "above $X" → maxPrice >= X.
-   - "between $X and $Y" → minPrice <= Y and maxPrice >= X.
-   - If only one of the pair is filterable, use that one rather than skipping the filter.
-6. If the phrase carries no structured constraint at all, return it as the query with
-   an empty filters array. Do not force a filter that was not asked for.
-7. Comparison language ("more than", "at least", "over", "under", "at most", "below")
-   states a numeric threshold. Only turn it into a gt/gte/lt/lte filter on a field
-   that is genuinely numeric. Never snap it onto a text field's valid-value list by
-   picking the closest-sounding entry — e.g. "more than 80% cotton" against a
-   material field whose values are whole composition sentences ("97% cotton, 3%
-   elastane") is not the same claim as "material is 100% cotton", and forcing that
-   match changes what the shopper asked for. When no field can express the
-   threshold, leave that part of the phrase in the query instead.`;
-
-    if (customInstructions) {
-        prompt += `\n\n## Additional instructions\n${customInstructions}`;
-    }
-
-    return prompt;
+): Record<string, string> {
+    return { fieldList: describeFields(constraints), customInstructions: customInstructions ?? '' };
 }
 
 /** JSON schema for the model's structured response. */

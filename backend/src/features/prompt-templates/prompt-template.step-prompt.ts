@@ -70,34 +70,56 @@ export async function loadStepTemplate(step: PromptTemplateStep, experienceId?: 
   return { content: shippedContent(step), source: FALLBACK_SOURCE };
 }
 
-/** Put the prompt's origin on the active span. */
-export function recordPromptSource(step: PromptTemplateStep, source: PromptSource): void {
-  addSpanAttributes({
+/**
+ * loadStepTemplate, bounded: when the read has not finished within `ms`, the shipped default is
+ * used (source 'inline_fallback', no template id or version) and the read is left to finish on
+ * its own (the resolver caches it, so a later call may find it). Never throws.
+ */
+export async function loadStepTemplateWithin(step: PromptTemplateStep, ms: number): Promise<LoadedStepTemplate> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), Math.max(0, ms)); });
+  try {
+    const loaded = await Promise.race([loadStepTemplate(step), late]);
+    if (loaded) return loaded;
+    logger.warn('Prompt template read took too long, using the shipped default', { step, ms });
+    return { content: shippedContent(step), source: FALLBACK_SOURCE };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The span attributes that say which template a step's prompt came from. */
+export function promptSourceAttributes(step: PromptTemplateStep, source: PromptSource): Record<string, string | number> {
+  return {
     [ATTR.PROMPT_STEP]: step,
     [ATTR.PROMPT_TEMPLATE_ID]: source.templateId ?? '',
     [ATTR.PROMPT_TEMPLATE_VERSION]: source.version ?? 0,
     [ATTR.PROMPT_SOURCE]: source.source,
-  });
+  };
+}
+
+/** Put the prompt's origin on the active span. */
+export function recordPromptSource(step: PromptTemplateStep, source: PromptSource): void {
+  addSpanAttributes(promptSourceAttributes(step, source));
 }
 
 /**
- * Load, render and record a step's prompt. A template that fails to render falls back to the
- * shipped default (logged), rather than failing the turn.
+ * Render a loaded template. A template that fails to render falls back to the shipped default
+ * (logged), rather than failing the turn. Records nothing: for a caller that has no active span
+ * yet (see renderStepPrompt, which does).
  *
  * `finish` adjusts the rendered text knowing which template text produced it (the planner adds
  * blocks an older custom template does not place itself).
  */
-export async function renderStepPrompt(
+export function renderLoadedTemplate(
   step: PromptTemplateStep,
   experienceId: string | undefined,
+  loaded: LoadedStepTemplate,
   variables: Record<string, string | undefined>,
   finish: (rendered: string, templateContent: string) => string = (rendered) => rendered,
-): Promise<{ prompt: string; source: PromptSource }> {
-  const loaded = await loadStepTemplate(step, experienceId);
-  let prompt: string;
-  let source = loaded.source;
+): { prompt: string; source: PromptSource } {
   try {
-    prompt = finish(renderTemplate(loaded.content, variables), loaded.content);
+    return { prompt: finish(renderTemplate(loaded.content, variables), loaded.content), source: loaded.source };
   } catch (error) {
     logger.warn('Could not render the prompt template, using the shipped default', {
       step,
@@ -106,9 +128,18 @@ export async function renderStepPrompt(
       error: error instanceof Error ? error.message : String(error),
     });
     const shipped = shippedContent(step);
-    prompt = finish(renderTemplate(shipped, variables), shipped);
-    source = FALLBACK_SOURCE;
+    return { prompt: finish(renderTemplate(shipped, variables), shipped), source: FALLBACK_SOURCE };
   }
-  recordPromptSource(step, source);
-  return { prompt, source };
+}
+
+/** Load, render and record a step's prompt on the active span. */
+export async function renderStepPrompt(
+  step: PromptTemplateStep,
+  experienceId: string | undefined,
+  variables: Record<string, string | undefined>,
+  finish?: (rendered: string, templateContent: string) => string,
+): Promise<{ prompt: string; source: PromptSource }> {
+  const rendered = renderLoadedTemplate(step, experienceId, await loadStepTemplate(step, experienceId), variables, finish);
+  recordPromptSource(step, rendered.source);
+  return rendered;
 }

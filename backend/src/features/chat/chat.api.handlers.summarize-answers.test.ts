@@ -10,6 +10,7 @@ import { NextRequest } from 'next/server';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { answeredEvents, citationModes, displayConfig, lateNoAnswerEvents, modelReplies, noAnswerEvents, readEvents, summarizeBody } from './summary-answers.test-support';
 
+vi.mock('@/features/prompt-templates/prompt-template.resolver', async () => (await import('@/shared/test/prompt-template-resolver-stub')).promptTemplateResolver);
 vi.mock('server-only', () => ({}));
 const model = vi.hoisted(() => ({ pieces: [] as string[], recorded: undefined as unknown }));
 vi.mock('@/features/ai-service/ai-service.service', async () => {

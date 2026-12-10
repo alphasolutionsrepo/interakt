@@ -203,7 +203,7 @@ type Hit = { title: string; url: string | null };
 type Summary = { text: string; noAnswer: boolean; tokens?: number } | { empty: true };
 
 /** Decides how the AI summary of these hits is served (stored, joined or a new model call); the caller charges the daily cap for a new call only */
-function prepareHitsSummary(experience: SearchExperienceWithIndexes, query: string, results: Array<{ id: string; index: { id: string; name: string }; fields: Record<string, unknown> }>, total: number): PreparedSummary {
+function prepareHitsSummary(experience: SearchExperienceWithIndexes, query: string, results: Array<{ id: string; index: { id: string; name: string }; fields: Record<string, unknown> }>, total: number): Promise<PreparedSummary> {
   return prepareSummary(experience, summarizeAPIRequestSchema.parse({ query, results, totalResults: total }));
 }
 
@@ -279,7 +279,7 @@ const tryExperienceTool = readTool({
       // and the person's per-minute limit is not charged for a summary that is not made
       const wantsOne = wantSummary && hits.length > 0;
       // (a stored or running identical summary is not a new model call and is not counted)
-      const prepared = wantsOne ? prepareHitsSummary(experience, query, hits.map(({ hit, origin }) => ({ id: hit.id, index: { id: origin.id, name: origin.name }, fields: hit.source })), results.total.value) : null;
+      const prepared = wantsOne ? await prepareHitsSummary(experience, query, hits.map(({ hit, origin }) => ({ id: hit.id, index: { id: origin.id, name: origin.name }, fields: hit.source })), results.total.value) : null;
       const overCap = prepared ? await refuseOverDailyCap(experience, prepared) : null;
       const charge = wantsOne && !overCap ? rateLimiter.check(summaryKey(access.userId), SUMMARIES_PER_MINUTE, 60_000) : undefined;
       if (charge && !charge.allowed) {

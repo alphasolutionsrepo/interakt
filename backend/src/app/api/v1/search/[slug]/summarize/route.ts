@@ -74,7 +74,7 @@ async function post(
     // A visitor's summary may be a stored or running one; the admin playground always runs fresh (a signed-in admin,
     // or a token call the Test page marks as the admin's). The daily cap counts every new model call, the admin
     // playground's too; the admin is told where to raise it
-    const summary = prepareSummary(experience, validated as SummarizeAPIRequest, { fresh: isAdmin || analyticsSource === 'admin_test' });
+    const summary = await prepareSummary(experience, validated as SummarizeAPIRequest, { fresh: isAdmin || analyticsSource === 'admin_test' });
     const overCap = await refuseOverDailyCap(experience, summary);
     if (overCap) return apiResponse.tooManyRequests(overCap.retryAfter, overCap.message);
 
