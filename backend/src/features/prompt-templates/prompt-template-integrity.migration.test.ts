@@ -161,6 +161,9 @@ describe('migration 0055: one number per version and one default per step', () =
       (await rolledBack.query<{ id: string; content: string }>(`SELECT id, content FROM prompt_templates WHERE step = '${step}' AND is_system_default`)).rows;
     const shipped = (step: string) => SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === step)!.content;
     expect((await defaults('turn_planner')).map((r) => r.id)).toEqual([`${A}21`]); // the rollback stays
+    // ...and the newer shipped text is saved once, as a version that is not live, for an Admin to choose
+    const notLive = (await rolledBack.query<{ content: string }>(`SELECT content FROM prompt_templates WHERE step = 'turn_planner' AND NOT is_system_default AND content = $1`, [shipped('turn_planner')])).rows;
+    expect(notLive).toHaveLength(1);
     // Untouched defaults (the highest version, or the only one) are upgraded to the shipped text
     for (const [step, old] of [['response_synthesis', `${A}24`], ['param_extraction', `${A}25`]]) {
       const [now] = await defaults(step);
