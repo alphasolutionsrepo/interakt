@@ -389,6 +389,14 @@ describe('the changing tools need write access, through the real wrapper', () =>
     expect((await through('list_prompts', {}, viewer)).isError).toBeUndefined();
   });
 
+  it('says once that nothing was changed when a confirm value is no longer valid', async () => {
+    const saved = JSON.parse((await through('save_prompt_version', { step: STEP, content: await edited('Another line.') }, editor)).content[0]!.text);
+    const answer = await through('make_prompt_version_live', { templateId: saved.id, confirm: '000-000' });
+    expect(answer.isError).toBe(true);
+    expect(answer.content[0]!.text).toMatch(/^That confirmation is no longer valid for this change .* Nothing was changed\.$/);
+    expect(answer.content[0]!.text.match(/Nothing was changed/g)).toHaveLength(1);
+  });
+
   it('records a save and a make-live with the step and version only, never the text, and the confirm step as a look', async () => {
     const saved = JSON.parse((await through('save_prompt_version', { step: STEP, content: await edited('A secret line.'), label: 'Secret label' }, editor)).content[0]!.text);
     const first = JSON.parse((await through('make_prompt_version_live', { templateId: saved.id })).content[0]!.text);

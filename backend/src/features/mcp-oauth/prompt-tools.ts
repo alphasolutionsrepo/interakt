@@ -46,7 +46,7 @@ import { z } from '@/shared/validation/zod';
 const CONFIRM_RECORD = 'PromptLive';
 
 const NOT_FOUND = 'That prompt version was not found. Use list_prompts to see the steps, and get_prompt for the versions of one.';
-const NOT_VALID = 'That confirmation is no longer valid for this change (it expired, was already used, or the prompt changed). Nothing was changed. Call make_prompt_version_live without confirm to show the person the change again and ask them to confirm.';
+const NOT_VALID = 'That confirmation is no longer valid for this change (it expired, was already used, or the prompt changed). Call make_prompt_version_live without confirm to show the person the change again and ask them to confirm.';
 
 const labelOf = (step: string) => STEP_LABELS[step as PromptTemplateStep]?.label ?? step;
 
