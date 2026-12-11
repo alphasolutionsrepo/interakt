@@ -54,7 +54,9 @@ export function SummaryFieldsChoice({
   onChange: (contextFields: string[]) => void;
 }) {
   const onlyPicked = readsOnlyPicked(contextFields);
-  const rows = summaryFieldRows(available, contextFields);
+  // Only a whole list can say a saved field is gone, or be the start of "only these"
+  const listComplete = !isLoading && !loadFailed;
+  const rows = summaryFieldRows(available, contextFields, listComplete);
   const pickedCount = rows.filter((r) => r.checked && !r.missing).length;
 
   return (
@@ -77,14 +79,16 @@ export function SummaryFieldsChoice({
           <Label htmlFor="summary-fields-all" className="text-sm font-normal">All fields</Label>
         </div>
         <div className="flex items-center gap-2">
-          <RadioGroupItem value="picked" id="summary-fields-picked" disabled={available.length === 0} />
+          <RadioGroupItem value="picked" id="summary-fields-picked" disabled={!onlyPicked && (!listComplete || available.length === 0)} />
           <Label htmlFor="summary-fields-picked" className="text-sm font-normal">Only the fields I tick</Label>
         </div>
       </RadioGroup>
 
       {isLoading && <p className="text-xs text-muted-foreground">Loading the index&apos;s fields…</p>}
       {loadFailed && (
-        <p className="text-xs text-destructive">Some of the index&apos;s fields could not be loaded, so the list may be missing some.</p>
+        <p className="text-xs text-destructive">
+          Some of the index&apos;s fields could not be loaded, so the list may be missing some. Reload the page to pick fields.
+        </p>
       )}
       {!isLoading && available.length === 0 && (
         <p className="text-xs text-muted-foreground">

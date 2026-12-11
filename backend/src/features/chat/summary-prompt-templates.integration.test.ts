@@ -172,6 +172,18 @@ describe('the fields the summary reads (summary.contextFields)', () => {
     expect(sent).not.toContain('SKU-1');
   });
 
+  it('reads a ticked dotted field whether the engine returns it flat or nested', async () => {
+    const nested = { query: 'opening hours', results: [{ id: 'p1', index: { id: 'i', name: 'i' }, fields: { name: 'Library', specs: { sku: 'SKU-9' }, skuList: 'SKU-1' } }] } as never;
+    const flat = { query: 'opening hours', results: [{ id: 'p1', index: { id: 'i', name: 'i' }, fields: { name: 'Library', 'specs.sku': 'SKU-9', skuList: 'SKU-1' } }] } as never;
+    for (const req of [nested, flat]) {
+      const prepared = await prepareSummary(withFields(['specs.sku']) as never, req);
+      await drain(prepared.stream());
+      const sent = model.sent.at(-1)![1].content;
+      expect(sent).toContain('SKU-9');
+      expect(sent).not.toContain('SKU-1');
+    }
+  });
+
   it('gives a new answer, not the stored one, once the fields change', async () => {
     const exp = withFields();
     const first = await prepareSummary(exp as never, wide());

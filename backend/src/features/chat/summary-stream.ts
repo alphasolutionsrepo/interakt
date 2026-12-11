@@ -421,12 +421,15 @@ function requestSourceAttributes(source: PromptSource) {
 
 /**
  * Each result with only the named fields, in the order the result has them. No names (unset or
- * empty) keeps every field. A name a result does not have is skipped.
+ * empty) keeps every field. A name a result does not have is skipped. A dotted name (specs.sku)
+ * matches the result's field of that name, or the object it sits in when the engine returns it
+ * nested ({ specs: { sku } }): the whole object is then kept, never nothing.
  */
 export function withContextFields(results: SummaryResultInput[], names?: string[]): SummaryResultInput[] {
   if (!names?.length) return results;
   const keep = new Set(names);
-  return results.map((r) => ({ ...r, fields: Object.fromEntries(Object.entries(r.fields).filter(([key]) => keep.has(key))) }));
+  const keepsKey = (key: string) => keep.has(key) || names.some((name) => name.startsWith(`${key}.`));
+  return results.map((r) => ({ ...r, fields: Object.fromEntries(Object.entries(r.fields).filter(([key]) => keepsKey(key))) }));
 }
 
 /** What the "AI summary request" template is filled in with: the search, and the results the model reads */

@@ -15,8 +15,9 @@ const fields = [
   { fieldName: 'price', displayName: null, fieldType: 'float' },
   { fieldName: 'variants', displayName: 'Variants', fieldType: 'json' },
 ];
-const html = (contextFields?: string[], available = fields) =>
-  renderToStaticMarkup(createElement(SummaryFieldsChoice, { available, contextFields, onChange: vi.fn() }));
+const html = (contextFields?: string[], available = fields, state: { isLoading?: boolean; loadFailed?: boolean } = {}) =>
+  renderToStaticMarkup(createElement(SummaryFieldsChoice, { available, contextFields, onChange: vi.fn(), ...state }));
+const pickedRadio = (out: string) => out.match(/<button[^>]*id="summary-fields-picked"[^>]*>/)![0];
 
 describe('the choice', () => {
   it('reads every field with no list or an empty one, as before the setting', () => {
@@ -44,6 +45,14 @@ describe('the choice', () => {
     expect(rows.find((r) => r.fieldName === 'oldField')).toMatchObject({ checked: true, missing: true });
     expect(toggleSummaryField(fields, ['name', 'oldField'], 'oldField')).toEqual(['name']);
   });
+
+  it('goes back to every field when the only saved field is one the index no longer has, and it is unticked', () => {
+    expect(toggleSummaryField(fields, ['oldField'], 'oldField')).toEqual([]);
+  });
+
+  it('marks no saved field as gone while the list is incomplete (loading, or part failed to load)', () => {
+    expect(summaryFieldRows([], ['name'], false)).toEqual([expect.objectContaining({ fieldName: 'name', checked: true, missing: false })]);
+  });
 });
 
 describe('what the person sees', () => {
@@ -64,6 +73,18 @@ describe('what the person sees', () => {
 
   it('marks a saved field that is no longer in the index', () => {
     expect(html(['name', 'oldField'])).toContain('no longer in the index: untick to remove');
+  });
+
+  it('does not start "only these" from a list still loading or partly loaded, and says how to fix a failed load', () => {
+    expect(pickedRadio(html(undefined, [], { isLoading: true }))).toContain('disabled');
+    const failed = html(undefined, fields.slice(0, 1), { loadFailed: true });
+    expect(pickedRadio(failed)).toContain('disabled');
+    expect(failed).toContain('Reload the page to pick fields.');
+    expect(pickedRadio(html(undefined))).not.toContain('disabled=""');
+    // A saved choice stays editable, with no field marked gone
+    const loading = html(['name'], [], { isLoading: true });
+    expect(pickedRadio(loading)).not.toContain('disabled=""');
+    expect(loading).not.toContain('no longer in the index');
   });
 
   it('says so when the indexes return no fields, and that every field is read', () => {
