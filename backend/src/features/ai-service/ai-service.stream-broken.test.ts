@@ -49,11 +49,13 @@ afterEach(() => vi.unstubAllGlobals());
 describe.each(['ollama', 'openai'])('a %s provider that closes the connection', (key) => {
   it('ends the call with StreamBrokenError and records it as failed with CONNECTION_CLOSED', async () => {
     provider.key = key;
-    droppingModel();
+    const fetch = droppingModel();
     const read = async () => {
       for await (const _ of streamChat([{ role: 'user', content: 'hi' }], { providerId: 'prov-1', modelId: 7 })) { /* no text */ }
     };
     await expect(read()).rejects.toBeInstanceOf(StreamBrokenError);
+    // Dropped before any text: tried once more, as any stream that fails before its first chunk
+    expect(fetch).toHaveBeenCalledTimes(2);
     expect(usage.trackUsage).toHaveBeenCalledTimes(1);
     expect(usage.trackUsage.mock.calls[0][0]).toMatchObject({ success: false, errorCode: 'CONNECTION_CLOSED' });
   });

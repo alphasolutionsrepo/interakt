@@ -275,9 +275,10 @@ export class StreamStalledError extends AdapterError {
 }
 
 /**
- * The provider closed the connection before the stream finished (the read failed, nobody here
- * cancelled it). AI gateways do this when a key's token quota or request limit is used up: some
- * check it only after answering 200, so all they can do then is drop the connection.
+ * The provider closed the connection before the stream finished (the read failed with a dropped
+ * connection; nobody here cancelled it). The connection may simply have broken, or an AI gateway
+ * may have dropped it because the key's token quota or request limit is used up: some check it
+ * only after answering 200, so all they can do then is close the connection.
  */
 export class StreamBrokenError extends AdapterError {
     /** Stored on the usage row, so these failures can be counted apart from the rest */
@@ -287,8 +288,23 @@ export class StreamBrokenError extends AdapterError {
     }
 }
 
-/** A read that failed because this side aborted it (a cancel or a time limit), not the provider */
-const isAbort = (error: unknown) => error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
+/** The codes Node gives a connection the other side closed or reset */
+const DROPPED_CODES = new Set(['UND_ERR_SOCKET', 'ECONNRESET', 'EPIPE', 'UND_ERR_CLOSED']);
+
+/**
+ * A read that failed because the connection dropped: undici's "terminated", or a reset socket.
+ * Anything else (a cancel or time limit this side set, whatever its reason) is passed on as it is.
+ */
+function connectionDropped(error: unknown): boolean {
+    let current: unknown = error;
+    for (let i = 0; current instanceof Error && i < 4; i++) {
+        if (current.name === 'AbortError' || current.name === 'TimeoutError') return false;
+        if (current instanceof TypeError && current.message === 'terminated') return true;
+        if (DROPPED_CODES.has(String((current as { code?: unknown }).code))) return true;
+        current = (current as { cause?: unknown }).cause;
+    }
+    return false;
+}
 
 /**
  * Read a provider's streaming response body as text.
@@ -342,7 +358,7 @@ function readWithin(
             (error: unknown) => {
                 clearTimeout(timer);
                 // Ours to explain only when the provider broke it off: a cancel stays a cancel
-                reject(isAbort(error) || error instanceof AdapterError ? error : new StreamBrokenError(providerKey, error instanceof Error ? error : undefined));
+                reject(connectionDropped(error) ? new StreamBrokenError(providerKey, error as Error) : error);
             },
         );
     });

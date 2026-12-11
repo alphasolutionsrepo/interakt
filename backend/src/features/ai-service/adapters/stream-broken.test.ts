@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import { OllamaAdapter } from './ollama.adapter';
 import { OpenAIAdapter } from './openai.adapter';
-import { AdapterError, StreamBrokenError } from './types';
+import { parseSSEStream, StreamBrokenError, StreamSilenceLimit } from './types';
 
 let server: Server | undefined;
 afterEach(() => new Promise<void>((done) => (server ? server.close(() => done()) : done())));
@@ -81,14 +81,31 @@ describe('a stream this side cancels', () => {
     const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     const controller = new AbortController();
     const stream = new OpenAIAdapter().streamChat({ ...request, signal: controller.signal }, config(baseUrl));
-    const { error } = await read((async function* () {
+    const { text, error } = await read((async function* () {
       for await (const c of stream) {
         yield c;
         controller.abort();
       }
     })());
-    expect(error).not.toBeInstanceOf(StreamBrokenError);
-    if (error) expect(error instanceof AdapterError ? error.message : (error as Error).name).not.toMatch(/closed the connection/);
+    expect(text).toBe('Linen ');
+    // The cancel ends it as a cancel (or quietly), never as the provider's doing
+    expect(error === undefined || (error as Error).name === 'AbortError').toBe(true);
     server.closeAllConnections();
+  });
+});
+
+describe('a read that fails for another reason', () => {
+  const failing = (reason: unknown) => new Response(new ReadableStream<Uint8Array>({ start: (c) => c.error(reason) }), { status: 200 });
+  const drain = (stream: AsyncIterable<string>) => (async () => { for await (const _ of stream) { /* none */ } })();
+
+  it('is passed on as it is: a cancel with its own reason, or any other error', async () => {
+    for (const reason of [new Error('visitor left'), Object.assign(new Error('time is up'), { name: 'TimeoutError' })]) {
+      await expect(drain(parseSSEStream(failing(reason), 'campus-gateway', new StreamSilenceLimit(10_000)))).rejects.toBe(reason);
+    }
+  });
+
+  it('is the provider\'s doing when the socket was reset', async () => {
+    const reset = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+    await expect(drain(parseSSEStream(failing(reset), 'campus-gateway', new StreamSilenceLimit(10_000)))).rejects.toBeInstanceOf(StreamBrokenError);
   });
 });

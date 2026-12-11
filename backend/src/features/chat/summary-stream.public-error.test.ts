@@ -147,12 +147,21 @@ describe('a summary whose provider closes the connection (a gateway whose key is
     expect(JSON.stringify(event)).not.toMatch(/ollama|quota/i);
   });
 
-  it('tells an admin the provider closed the connection, and that a used-up quota or limit is the usual cause', async () => {
+  it('tells an admin the provider closed the connection, and that a used-up quota or limit is a possible cause', async () => {
     model.failure = broken;
     const event = await errorEvent(true);
     model.failure = undefined;
 
     expect(event.message).toBe('Ollama closed the connection before answering.');
-    expect(JSON.stringify(event)).toContain("token quota or request limit is used up");
+    expect(JSON.stringify(event)).toContain("token quota or request limit may be used up");
+  });
+
+  it('does not take a provider\'s own words for a closed connection', async () => {
+    // A provider answer whose text happens to say it, with a status: an ordinary provider error
+    model.failure = () => Object.assign(new Error('The provider closed the connection before the answer finished'), { name: 'AdapterError', providerKey: 'ollama', statusCode: 500 });
+    const event = await errorEvent(true);
+    model.failure = undefined;
+
+    expect(event.code).not.toBe('UPSTREAM_CONNECTION_CLOSED');
   });
 });

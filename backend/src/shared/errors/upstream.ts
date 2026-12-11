@@ -101,7 +101,7 @@ const COPY: Record<UpstreamCode, { status: number; message: string; hint?: strin
     UPSTREAM_CONNECTION_CLOSED: {
         status: 502,
         message: '{provider} closed the connection before answering.',
-        hint: "AI gateways do this when the key's token quota or request limit is used up. Check the key's usage limits with whoever runs {provider}, then try again.",
+        hint: "The connection may simply have broken: try again. If it keeps happening, the key's token quota or request limit may be used up (some AI gateways close the connection then): check the key's usage limits with whoever runs {provider}.",
     },
     UPSTREAM_UNAVAILABLE: {
         status: 503,
@@ -132,7 +132,8 @@ export function classifyUpstream(err: unknown): AppError | undefined {
     // Read from the provider's own error, not our wrappers: their codes and details
     // (an index name, PROVIDER_ERROR) would pick the wrong explanation
     const detail = toErrorDetail(provider.error);
-    const serviceCode = aiServiceCode(err) ?? transportCode(err);
+    // A stream the provider broke off is known by our adapter's own code, never by text a provider sent
+    const serviceCode = aiServiceCode(err) ?? transportCode(err) ?? (connectionClosed(provider.error) ? 'UPSTREAM_CONNECTION_CLOSED' : undefined);
     const found = serviceCode ?? codeFor(detail.statusCode, detailText(detail));
     // Advice about the index definition is for writes, never for a search: external sources
     // are only searched, a search's failure comes wrapped in a SearchError (Azure's own text
@@ -233,8 +234,6 @@ function codeFor(status: number | undefined, rawText: string): UpstreamCode {
     }
     if (/dimension/.test(text) && /vector|embedding|dims/.test(text)) return 'UPSTREAM_DIMENSION_MISMATCH';
     if (/insufficient_quota|quota exceeded|exceeded your current quota|out of quota/.test(text)) return 'UPSTREAM_QUOTA';
-    // A stream the provider broke off (StreamBrokenError): it gave no status or reason
-    if (/closed the connection before the answer finished/.test(text)) return 'UPSTREAM_CONNECTION_CLOSED';
     if (status === 429 || /rate.?limit|too many requests/.test(text)) return 'UPSTREAM_RATE_LIMITED';
     if (status === 401 || status === 403 || /unauthorized|forbidden|authentication|invalid api key|access denied/.test(text)) return 'UPSTREAM_AUTH';
     if (status === 408 || status === 504 || /timed? ?out|etimedout|timeout/.test(text)) return 'UPSTREAM_TIMEOUT';
@@ -323,6 +322,12 @@ const TRANSPORT_ERROR_CODES: Record<string, UpstreamCode> = {
     NoLivingConnectionsError: 'UPSTREAM_UNAVAILABLE',
     TimeoutError: 'UPSTREAM_TIMEOUT',
 };
+
+/** Our adapters' StreamBrokenError: the provider closed the connection partway through a stream */
+function connectionClosed(error: Error): boolean {
+    const e = error as Error & { code?: unknown; providerKey?: unknown };
+    return e.name === 'AdapterError' && typeof e.providerKey === 'string' && e.code === 'CONNECTION_CLOSED';
+}
 
 function transportCode(err: unknown): UpstreamCode | undefined {
     let current: unknown = err;
