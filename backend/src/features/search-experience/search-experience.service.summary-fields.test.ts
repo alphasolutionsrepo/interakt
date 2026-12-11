@@ -54,10 +54,17 @@ describe('saving the fields the AI summary reads', () => {
     expect(stored().contextFields).toEqual([]);
   });
 
-  it('refuses a blank field name or more than 200 names', async () => {
+  it('stores a long list: an index can return hundreds of fields', async () => {
+    vi.mocked(repository.getSearchExperienceById).mockResolvedValue(saved() as never);
+    const fields = Array.from({ length: 1000 }, (_, i) => `f${i}`);
+    await updateSearchExperience('exp', { aiConfig: { summary: { enabled: true, maxResultsForContext: 10, contextFields: fields } } } as never, 'admin');
+    expect(stored().contextFields).toHaveLength(1000);
+  });
+
+  it('refuses a blank field name or more than 1,000 names', async () => {
     vi.mocked(repository.getSearchExperienceById).mockResolvedValue(saved() as never);
     await expect(updateSearchExperience('exp', { aiConfig: { summary: { enabled: true, maxResultsForContext: 10, contextFields: ['  '] } } } as never, 'admin')).rejects.toThrow();
-    const many = Array.from({ length: 201 }, (_, i) => `f${i}`);
+    const many = Array.from({ length: 1001 }, (_, i) => `f${i}`);
     await expect(updateSearchExperience('exp', { aiConfig: { summary: { enabled: true, maxResultsForContext: 10, contextFields: many } } } as never, 'admin')).rejects.toThrow();
     expect(repository.updateSearchExperience).not.toHaveBeenCalled();
   });

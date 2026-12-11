@@ -110,7 +110,7 @@ export const aiSummaryConfigSchema = z.object({
    * The result fields the summary reads, by name. Unset (or empty) reads every field the result
    * has, as before. The title is always read: it is on each result's [n] line.
    */
-  contextFields: z.array(z.string().trim().min(1).max(200)).max(200).optional(),
+  contextFields: z.array(z.string().trim().min(1).max(200)).max(1000).optional(),
 });
 
 export const queryUnderstandingConfigSchema = z.object({
