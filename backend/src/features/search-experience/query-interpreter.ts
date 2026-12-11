@@ -106,7 +106,9 @@ function passthrough(query: string, startedAt: number, outcome: Exclude<QueryInt
 export class QueryStepTimeoutError extends Error {
     constructor(timeoutMs: number) {
         super(`Query understanding took longer than ${timeoutMs} ms`);
-        this.name = 'QueryStepTimeoutError';
+        // The platform's name for a time limit: the AI service then records the stopped model call as
+        // timed out (a failed call that is not the provider's fault), not as one a visitor cancelled
+        this.name = 'TimeoutError';
     }
 }
 
