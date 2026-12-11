@@ -295,15 +295,6 @@ export async function updateContent(
   return row;
 }
 
-export async function updateStatus(id: string, status: 'draft' | 'active' | 'archived') {
-  const [row] = await db
-    .update(promptTemplates)
-    .set({ status, updatedAt: new Date() })
-    .where(eq(promptTemplates.id, id))
-    .returning();
-  return row;
-}
-
 /**
  * Rename a template without versioning it.
  *

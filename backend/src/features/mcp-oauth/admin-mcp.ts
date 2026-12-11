@@ -41,6 +41,7 @@ export const ADMIN_MCP_INSTRUCTIONS = [
   'To get that plan from Interakt itself, call create_index, create_search_experience or create_chat_experience with preview: true. A preview makes nothing and needs no write access.',
   'For a whole demo, call demo_recipes and follow the recipe: it says what to ask the person at each step.',
   'Give every item of one demo the same demo name, so clean_up_demo can remove them together.',
+  'To review a prompt, read it with get_prompt and compare how its versions performed with compare_prompt_versions; show the person the new text before save_prompt_version, which never makes it live. Making a version live is done by an Admin on the Prompts page in Interakt.',
 ].join(' ');
 
 export async function createAdminMcpServer(access: UserAccess, clientId: string, grantId: string): Promise<McpServer> {

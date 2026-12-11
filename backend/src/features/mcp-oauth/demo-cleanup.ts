@@ -9,9 +9,7 @@
  *  2. With that code it removes exactly that list, in an order that frees each item before the
  *     one it depends on. The value is valid 10 minutes, once, for this connection and for exactly
  *     that list: if anything changed in between, or the value is wrong, nothing is removed.
- * The confirm record is an oauth_records row of the connection (kind DemoCleanup, its grant_id set),
- * so Disconnect and the hourly cleanup remove it like the connection's other records. A new
- * server is built for every request, so the record has to live in the database.
+ * The confirm record is kept by confirm-record.ts (kind DemoCleanup).
  *
  * Whose demos: the person's own, from any of their connections; an Admin may name `owner` (a
  * person's email) to clean up that person's demo of that name, and no one else's. Each item still needs the permission its admin delete route needs,
@@ -23,14 +21,13 @@
 
 import 'server-only';
 
-import { createHash, randomInt } from 'node:crypto';
-
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 
+import { CONFIRM_MINUTES, newConfirmValue, saveConfirm, sha, takeConfirm } from './confirm-record';
 import { demosOf, untagDemo, type DemoKind } from './demo-tag';
-import { readCode, showCode } from './pairing';
+import { readCode } from './pairing';
 import { requireAnyOf, requireArea, requireChangeable } from './tool-guards';
-import { setupTool, ToolRefusal, type SetupToolResult } from './tool-types';
+import { blankAsLeftOut, setupTool, ToolRefusal, type SetupToolResult } from './tool-types';
 
 import { db } from '@/db/index';
 import { aiExperiences, aiExperienceTools } from '@/db/schema/ai-experience.schema';
@@ -39,7 +36,6 @@ import { demoItems } from '@/db/schema/demo-items.schema';
 import { domainKnowledge } from '@/db/schema/domain-knowledge.schema';
 import { indexingBatches } from '@/db/schema/indexing-batches.schema';
 import { ingestionKeyIndexes, ingestionKeys } from '@/db/schema/ingestion-keys.schema';
-import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { searchExperienceExternalSources, searchExperiences } from '@/db/schema/search-experience.schema';
 import { searchIndex } from '@/db/schema/search-index.schema';
 import { tools } from '@/db/schema/tools.schema';
@@ -63,7 +59,6 @@ import { z } from '@/shared/validation/zod';
 const logger = createLogger('admin-mcp-demo-cleanup');
 
 const CONFIRM_RECORD = 'DemoCleanup';
-const CONFIRM_MINUTES = 10;
 
 type Loaded = { name: string; updatedBy: string | null };
 type Label = { one: string; many: string };
@@ -271,8 +266,6 @@ type Tag = { kind: string; itemId: string; userId: string };
 
 const demoKeys = (tags: Tag[]): ReadonlySet<string> => new Set(tags.map((t) => keyOf(t.kind, t.itemId)));
 
-const sha = (text: string) => createHash('sha256').update(text).digest('hex');
-
 /** Why this person may not remove an item the demo made, or null when they may (role, area, built-in rule, changed by someone else) */
 async function refusalFor(access: UserAccess, spec: KindSpec, id: string, loaded: Loaded, madeBy: string): Promise<string | null> {
   if (!can(access, spec.permission)) return `Your role cannot delete ${spec.label.many}. Ask someone whose role can, or an Admin.`;
@@ -328,28 +321,9 @@ async function planCleanup(access: UserAccess, demo: string, owner: string, tags
 
 // ── The confirm record ───────────────────────────────────────────────────────
 
-async function saveConfirm(grantId: string, code: string, fingerprint: string): Promise<void> {
-  const payload = { codeHash: sha(code), fingerprint };
-  const expiresAt = new Date(Date.now() + CONFIRM_MINUTES * 60_000);
-  await db.insert(oauthRecords)
-    .values({ kind: CONFIRM_RECORD, id: grantId, grantId, payload, expiresAt })
-    .onConflictDoUpdate({ target: [oauthRecords.kind, oauthRecords.id], set: { payload, grantId, expiresAt, createdAt: new Date() } });
-}
-
-/** Takes the connection's live confirm record: one statement, so a code works once even when two calls use it at the same moment */
-async function takeConfirm(grantId: string): Promise<{ codeHash: string; fingerprint: string } | null> {
-  const [row] = await db.delete(oauthRecords)
-    .where(and(eq(oauthRecords.kind, CONFIRM_RECORD), eq(oauthRecords.id, grantId), sql`${oauthRecords.expiresAt} > now()`))
-    .returning({ payload: oauthRecords.payload });
-  return row ? { codeHash: String(row.payload.codeHash), fingerprint: String(row.payload.fingerprint) } : null;
-}
-
 const NOT_VALID = 'That confirmation is no longer valid for this list (it expired, was already used, or the demo changed). Nothing was removed. Call clean_up_demo without confirm to show the person the list again and ask them to confirm.';
 
 // ── The tool ─────────────────────────────────────────────────────────────────
-
-/** An AI app often sends "" for an input it leaves out: read as left out, not as a value */
-const blankAsLeftOut = <T extends z.ZodTypeAny>(schema: T) => z.preprocess((value) => (typeof value === 'string' && value.trim() === '' ? undefined : value), schema);
 
 const cleanUpSchema = z.object({
   demo: z.string().min(1).max(200).describe('The demo label the items were made under (the `demo` you passed when making them, or the name of the first item)'),
@@ -418,8 +392,8 @@ async function preview(demo: string, plan: Plan, grantId: string): Promise<Setup
       record: false,
     };
   }
-  const code = showCode(String(randomInt(0, 1_000_000)).padStart(6, '0'));
-  await saveConfirm(grantId, code.replace('-', ''), plan.fingerprint);
+  const code = newConfirmValue();
+  await saveConfirm(CONFIRM_RECORD, grantId, code, plan.fingerprint);
   return {
     data: {
       demo,
@@ -494,7 +468,7 @@ export const cleanUpDemoTool = setupTool({
   inputSchema: cleanUpSchema,
   async run(input, { access, grantId }) {
     // Taken first, whatever was typed and whatever is refused below: a refused try always uses the confirmation up, as the refusal says
-    const record = input.confirm === undefined ? null : await takeConfirm(grantId);
+    const record = input.confirm === undefined ? null : await takeConfirm(CONFIRM_RECORD, grantId);
     requireAnyOf(access, ...Object.values(KINDS).map((k) => k.permission));
     if (input.owner !== undefined && !access.isAdmin) throw new ToolRefusal('Only an Admin can clean up someone else\'s demo.');
     const other = input.owner === undefined ? undefined : await ownerOf(input.owner);

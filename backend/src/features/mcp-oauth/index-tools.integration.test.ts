@@ -619,7 +619,7 @@ describe('every registered admin tool checks the role and the area before it doe
     const { id } = await makeIndex();
     await call('load_documents', { indexId: id, documents: SAMPLE });
     // One argument set that fits every tool, so the refusal can only come from a check
-    const args = { indexId: id, field: 'price', filter: true, documents: SAMPLE, sample: SAMPLE, name: 'Refused', fields: [{ name: 'a', path: 'a', type: 'keyword' }], provider: 'elasticsearch', url: 'https://es.example.test', indexName: 'refused', authType: 'none', experienceId: '00000000-0000-4000-8000-000000000999', query: 'refused', indexIds: [id], demo: 'Refused' };
+    const args = { indexId: id, field: 'price', filter: true, documents: SAMPLE, sample: SAMPLE, name: 'Refused', fields: [{ name: 'a', path: 'a', type: 'keyword' }], provider: 'elasticsearch', url: 'https://es.example.test', indexName: 'refused', authType: 'none', experienceId: '00000000-0000-4000-8000-000000000999', query: 'refused', indexIds: [id], demo: 'Refused', content: 'Refused' };
     const before = await stored();
 
     const noRole = await answerOf(kind, noPermissions, t, args);
@@ -640,12 +640,12 @@ describe('every registered admin tool checks the role and the area before it doe
     }
   });
 
-  it('names the area of every tool that needs one: the index tools need Managed indexes, the search tools Search, the chat tool Chat, trying an experience the Playground (and its kind\'s area itself), sharing and connecting an external index none', () => {
+  it('names the area of every tool that needs one: the index tools need Managed indexes, the search tools Search, the chat tool Chat, trying an experience the Playground (and its kind\'s area itself), sharing, connecting an external index, the prompt tools and clean-up none', () => {
     expect(all.filter(([, t]) => t.areas?.includes('managed-indexes')).map(([, t]) => t.name).sort()).toEqual(['change_field', 'check_index', 'create_index', 'load_documents', 'make_upload_link', 'suggest_fields']);
     expect(all.filter(([, t]) => t.areas?.includes('search')).map(([, t]) => t.name).sort()).toEqual(['create_search_experience']);
     expect(all.filter(([, t]) => t.areas?.includes('chat')).map(([, t]) => t.name)).toEqual(['create_chat_experience']);
     expect(all.find(([, t]) => t.name === 'try_experience')![1].areas).toEqual(['playground']);
-    expect(all.filter(([, t]) => !t.areas?.length).map(([, t]) => t.name)).toEqual(['connect_external_index', 'share_experience', 'clean_up_demo', 'demo_recipes']);
+    expect(all.filter(([, t]) => !t.areas?.length).map(([, t]) => t.name)).toEqual(['connect_external_index', 'share_experience', 'save_prompt_version', 'clean_up_demo', 'list_prompts', 'get_prompt', 'compare_prompt_versions', 'demo_recipes']);
   });
 });
 
