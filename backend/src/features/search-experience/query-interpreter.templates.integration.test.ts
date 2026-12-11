@@ -79,6 +79,10 @@ const systemPrompt = () => String(vi.mocked(aiService.chat).mock.calls.at(-1)![0
 const sourceOf = (step: string) =>
     spanAttributes.mock.calls.map((c) => c[0]).filter((a) => a['alpha.prompt.step'] === step).at(-1)?.['alpha.prompt.source'];
 
+/** What the model call says it was asked with, as stored on its usage row */
+const promptsOf = () => vi.mocked(aiService.chat).mock.calls.at(-1)![1]?.prompts;
+const FALLBACK = (step: string) => [{ step, templateId: null, version: null, source: 'inline_fallback' }];
+
 function modelReplies(content: object) {
     vi.mocked(aiService.chat).mockResolvedValue({ message: { content: JSON.stringify(content) } } as never);
 }
@@ -258,5 +262,44 @@ describe('search-terms rewrite with the seeded template', () => {
         const result = await rewrite(300);
         expect(result.outcome).toBe('rewritten');
         expect(sourceOf('query_rewrite')).toBe('inline_fallback');
+    });
+});
+
+describe('which prompt the model call names (stored on its usage row)', () => {
+    it('names the seeded template and its version for both steps', async () => {
+        modelReplies({ query: 'waterproof jackets', filters: [] });
+        await interpret();
+        const interpretation = (await getSystemDefault('query_interpretation'))!;
+        expect(promptsOf()).toEqual([{ step: 'query_interpretation', templateId: interpretation.id, version: interpretation.version, source: 'system_default' }]);
+
+        modelReplies({ query: 'apply financial aid transfer student' });
+        await rewrite();
+        const rewriteTemplate = (await getSystemDefault('query_rewrite'))!;
+        expect(promptsOf()).toEqual([{ step: 'query_rewrite', templateId: rewriteTemplate.id, version: rewriteTemplate.version, source: 'system_default' }]);
+    });
+
+    it('names the built-in text, with no template and no version, when the lookup fails', async () => {
+        dbDown = true;
+        modelReplies({ query: 'waterproof jackets', filters: [] });
+        await interpret();
+        expect(promptsOf()).toEqual(FALLBACK('query_interpretation'));
+
+        modelReplies({ query: 'apply financial aid transfer student' });
+        await rewrite();
+        expect(promptsOf()).toEqual(FALLBACK('query_rewrite'));
+    });
+
+    it("names the built-in text when the operator's template fails to render", async () => {
+        await operatorVersion('query_interpretation', 'Always prefer waterproof items.');
+        vi.mocked(renderTemplate).mockImplementationOnce(() => { throw new Error('bad template'); });
+        modelReplies({ query: 'waterproof jackets', filters: [] });
+        await interpret();
+        expect(promptsOf()).toEqual(FALLBACK('query_interpretation'));
+
+        await operatorVersion('query_rewrite', 'Keep course codes.');
+        vi.mocked(renderTemplate).mockImplementationOnce(() => { throw new Error('bad template'); });
+        modelReplies({ query: 'apply financial aid transfer student' });
+        await rewrite();
+        expect(promptsOf()).toEqual(FALLBACK('query_rewrite'));
     });
 });

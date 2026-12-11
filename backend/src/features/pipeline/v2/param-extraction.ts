@@ -31,7 +31,7 @@ import type {
   ToolParameterSchema,
   ToolParameterProperty,
 } from '@/features/ai-service/ai-service.types';
-import { renderStepPrompt } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { renderStepPrompt, promptUse, type PromptSource } from '@/features/prompt-templates/prompt-template.step-prompt';
 import { createLogger } from '@/shared/logger/logger';
 
 
@@ -109,7 +109,7 @@ export async function extractParameters(
     const responseFormat = buildResponseFormat(input.action.toolSlug, input.toolInputSchema);
 
     // 2. Build prompt messages
-    const messages = await buildMessages(input);
+    const { messages, source: promptSource } = await buildMessages(input);
 
     // 3. Call AI with the tool-specific schema
     const aiResult = await deps.chat(messages, {
@@ -119,6 +119,7 @@ export async function extractParameters(
       modelId: cfg.modelId,
       responseFormat,
       feature: 'param-extraction',
+      prompts: [promptUse('param_extraction', promptSource)],
     });
 
     // 4. Check for truncation (finishReason === 'length' means maxTokens hit)
@@ -333,15 +334,22 @@ export {
 // PROMPT BUILDING
 // ============================================================================
 
-async function buildMessages(input: ParamExtractionInput): Promise<ChatMessage[]> {
-  const systemPrompt = await buildSystemPrompt(input);
-  return [
-    { role: 'system', content: systemPrompt },
-    { role: 'user', content: buildUserPrompt(input) },
-  ];
+async function buildMessages(input: ParamExtractionInput): Promise<{ messages: ChatMessage[]; source: PromptSource }> {
+  const { prompt: systemPrompt, source } = await buildSystemPromptWithSource(input);
+  return {
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: buildUserPrompt(input) },
+    ],
+    source,
+  };
 }
 
 async function buildSystemPrompt(input: ParamExtractionInput): Promise<string> {
+  return (await buildSystemPromptWithSource(input)).prompt;
+}
+
+async function buildSystemPromptWithSource(input: ParamExtractionInput): Promise<{ prompt: string; source: PromptSource }> {
   // Build variable values
   const fieldDescriptions = Object.entries(input.toolInputSchema.properties)
     .map(([name, prop]) => {
@@ -376,13 +384,12 @@ async function buildSystemPrompt(input: ParamExtractionInput): Promise<string> {
   }
 
   // The experience's override for this step if it has one, else the system default
-  const { prompt } = await renderStepPrompt('param_extraction', input.experienceId, {
+  return renderStepPrompt('param_extraction', input.experienceId, {
     toolSlug: input.action.toolSlug,
     fieldDescriptions,
     requiredFields,
     fieldConstraints,
   });
-  return prompt;
 }
 
 function buildUserPrompt(input: ParamExtractionInput): string {

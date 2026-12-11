@@ -50,7 +50,7 @@ import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 vi.mock('node:dns/promises', () => ({ lookup: async (host: string) => [{ address: host === 'localhost' ? '127.0.0.1' : '93.184.216.34', family: 4 }] }));
 let testDb: AppTestDb;
 let session: { user: { id: string } } | null = null;
-vi.mock('@/db/index', () => ({ get db() { return testDb.db; } }));
+vi.mock('@/db/index', () => ({ get db() { return testDb.db; }, analyticsDB: null }));
 vi.mock('@/features/auth/auth.api.handlers', () => ({ auth: async () => session }));
 // The real user and role lookups, counted (to check a save looks each up once)
 vi.mock('@/features/auth/auth.repository', async (importOriginal) => {
@@ -88,6 +88,7 @@ import * as indexFieldsRoute from '@/app/api/search-indexes/[id]/fields/route';
 import * as exportRoute from '@/app/api/search-indexes/[id]/export/route';
 import * as promptTemplateRoute from '@/app/api/prompt-templates/[id]/route';
 import * as promptHistoryRoute from '@/app/api/prompt-templates/[id]/history/route';
+import * as promptResultsRoute from '@/app/api/prompt-templates/[id]/results/route';
 import * as knowledgeBaseRoute from '@/app/api/knowledge-base/route';
 import * as documentsRoute from '@/app/api/search-indexes/[id]/documents/route';
 import * as authRepository from '@/features/auth/auth.repository';
@@ -717,6 +718,49 @@ describe('review round 2', () => {
     // An Admin gets past the check (an unknown action is then refused as such)
     as(admin);
     expect((await call(setupDocsRoute.POST, 'POST', '/api/admin/setup-docs', { action: 'check-only' })).status).toBe(400);
+  });
+
+  it('shows the results by prompt version only to a role that can view prompts', async () => {
+    const label = `Results template ${n}`;
+    const inserted = await testDb.db.execute(sql`INSERT INTO prompt_templates (step, version, label, content, metadata, is_system_default) VALUES ('query_rewrite', 98, ${label}, 'text', '{"variables":[],"sections":[]}', true) RETURNING id`);
+    const template = (inserted as unknown as { rows: Array<{ id: string }> }).rows[0];
+    const url = `/api/prompt-templates/${template.id}/results?days=30`;
+
+    // A chat editor can pick prompts but not read their pages or what they did
+    as(await makeUser(await makeRole(`Chat editors results ${n}`, ['ai-experiences:edit'])));
+    expect((await call(promptResultsRoute.GET, 'GET', url, undefined, { id: template.id })).status).toBe(403);
+
+    as(await makeUser(await makeRole(`Prompt viewers results ${n}`, ['prompts:view'])));
+    const res = await call(promptResultsRoute.GET, 'GET', url, undefined, { id: template.id });
+    expect(res.status).toBe(200);
+    expect(res.body?.data).toMatchObject({ step: 'query_rewrite', days: 30, analyticsAvailable: false, versions: [] });
+    // Only the periods the page offers
+    expect((await call(promptResultsRoute.GET, 'GET', `/api/prompt-templates/${template.id}/results?days=5`, undefined, { id: template.id })).status).toBe(400);
+    await testDb.db.execute(sql`DELETE FROM prompt_templates WHERE id = ${template.id}`);
+  });
+
+  it('answers the results of a prompt version with the right status for every kind of request', async () => {
+    const inserted = await testDb.db.execute(sql`INSERT INTO prompt_templates (step, version, label, content, metadata, is_system_default) VALUES ('query_rewrite', 97, ${`Results query ${n}`}, 'text', '{"variables":[],"sections":[]}', true) RETURNING id`);
+    const id = (inserted as unknown as { rows: Array<{ id: string }> }).rows[0].id;
+    const get = (path: string, tid = id) => call(promptResultsRoute.GET, 'GET', `/api/prompt-templates/${tid}/results${path}`, undefined, { id: tid });
+    as(await makeUser(await makeRole(`Prompt viewers query ${n}`, ['prompts:view'])));
+
+    // No query: the last 30 days, visitors only
+    expect((await get('')).body?.data).toMatchObject({ days: 30, includesTests: false });
+    // Each period the page offers; nothing else
+    for (const days of [7, 30, 90]) expect((await get(`?days=${days}`)).body?.data).toMatchObject({ days });
+    for (const days of ['14', '0', '-7', 'abc', '30.5']) expect((await get(`?days=${days}`)).status, days).toBe(400);
+    // Admin tests: only the two spellings count, and the answer says what it counted
+    expect((await get('?includeTests=true')).body?.data).toMatchObject({ includesTests: true });
+    expect((await get('?includeTests=false')).body?.data).toMatchObject({ includesTests: false });
+    expect((await get('?includeTests=yes')).status).toBe(400);
+    // Not a prompt: a made-up id and an id that is not an id at all
+    expect((await get('?days=30', '11111111-1111-4111-8111-111111111111')).status).toBe(404);
+    expect((await get('?days=30', 'not-an-id')).status).toBe(404);
+    // Signed out
+    as(null);
+    expect((await get('?days=30')).status).toBe(401);
+    await testDb.db.execute(sql`DELETE FROM prompt_templates WHERE id = ${id}`);
   });
 
   it("lets a chat editor load the lists the experience's pickers choose from, and nothing more", async () => {

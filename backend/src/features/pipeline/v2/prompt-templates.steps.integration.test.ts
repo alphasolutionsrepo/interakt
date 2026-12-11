@@ -19,7 +19,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { ParamExtractionStep } from './action-steps/param-extraction.step';
 import { extractParameters, _buildSystemPrompt as extractionPrompt } from './param-extraction';
 import { synthesizeLightweightResponse, synthesizeResponse } from './response-synthesis';
-import { _buildSystemPrompt as plannerPrompt } from './turn-planner';
+import { _buildSystemPrompt as plannerPrompt, planTurn } from './turn-planner';
 import type { ActionResult, ParamExtractionInput, SynthesisInput, TurnPlannerInput } from './v2.types';
 
 import { aiExperiences } from '@/db/schema/ai-experience.schema';
@@ -279,5 +279,48 @@ describe('when the template cannot be read', () => {
         vi.mocked(renderTemplate).mockImplementation(real);
       }
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The model call carries which template wrote its prompt, to be stored on its usage row
+// ---------------------------------------------------------------------------
+
+/** Run the real step with a chat stub; the options its model call was made with */
+async function callOptions(step: string, experienceId: string) {
+  const options: Array<Record<string, unknown> | undefined> = [];
+  const chat = vi.fn(async (_messages: unknown, opts?: Record<string, unknown>) => {
+    options.push(opts);
+    return { message: { role: 'assistant', content: '{}' }, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, finishReason: 'stop', metadata: {} };
+  });
+  const deps = { chat } as never;
+  switch (step) {
+    case 'turn_planner': await planTurn(plannerInput(experienceId), deps); break;
+    case 'param_extraction': await extractParameters(extractionInput(experienceId), deps); break;
+    case 'response_synthesis': await synthesizeResponse(synthesisInput(experienceId), deps, () => {}); break;
+    case 'response_synthesis_direct':
+      await synthesizeResponse(synthesisInput(experienceId, { actionResults: [], directResponse: true, clarificationQuestion: 'Which colour?' }), deps, () => {});
+      break;
+    default: await synthesizeLightweightResponse({ userMessage: 'hi', experienceId, personaConfig: persona, classification: 'greeting' }, deps);
+  }
+  expect(options).toHaveLength(1);
+  return options[0];
+}
+
+describe.each(STEPS)('%s: the prompt version on the model call', (step) => {
+  it('names the override version for its experience, the default for another, and the shipped text when no template exists', async () => {
+    await seedSystemDefaults();
+    const [v1] = await testDb.db.select().from(promptTemplates).where(eq(promptTemplates.step, step as never));
+    const v2 = await createVersion({ parentId: v1.id, content: `${v1.content}\nVERSION-TWO`, isAdmin: true });
+    const [exp, other] = [await experience(), await experience()];
+    await setExperienceOverride(exp, step, v2.id);
+
+    expect((await callOptions(step, exp))?.prompts).toEqual([{ step, templateId: v2.id, version: 2, source: 'override' }]);
+    expect((await callOptions(step, other))?.prompts).toEqual([{ step, templateId: v1.id, version: 1, source: 'system_default' }]);
+
+    await testDb.db.delete(aiExperiencePromptOverrides);
+    await testDb.db.delete(promptTemplates);
+    invalidateTemplateCache();
+    expect((await callOptions(step, other))?.prompts).toEqual([{ step, templateId: null, version: null, source: 'inline_fallback' }]);
   });
 });

@@ -28,7 +28,7 @@ import type {
 
 import type { ToolDisplayConfig } from '@/db/schema/tools.schema';
 import type { ChatMessage } from '@/features/ai-service/ai-service.types';
-import { renderStepPrompt } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { renderStepPrompt, promptUse } from '@/features/prompt-templates/prompt-template.step-prompt';
 import { createLogger } from '@/shared/logger/logger';
 
 
@@ -488,7 +488,7 @@ async function synthesizeFromResults(
     ? input.remainingActions.map((a) => `- ${a.intent}`).join('\n')
     : '';
 
-  const { prompt: systemPrompt } = await renderStepPrompt('response_synthesis', input.experienceId, {
+  const { prompt: systemPrompt, source: promptSource } = await renderStepPrompt('response_synthesis', input.experienceId, {
     personaInstructions: persona.systemInstructions,
     actionSummary,
     resultData,
@@ -509,6 +509,7 @@ async function synthesizeFromResults(
     providerId: config.providerId,
     modelId: config.modelId,
     feature: 'response-synthesis',
+    prompts: [promptUse('response_synthesis', promptSource)],
   });
 
   return typeof aiResult.message.content === 'string'
@@ -523,7 +524,7 @@ async function synthesizeDirectResponse(
 ): Promise<string> {
   const persona = input.personaConfig;
 
-  const { prompt: systemPrompt } = await renderStepPrompt('response_synthesis_direct', input.experienceId, {
+  const { prompt: systemPrompt, source: promptSource } = await renderStepPrompt('response_synthesis_direct', input.experienceId, {
     personaInstructions: persona.systemInstructions,
     tone: persona.tone ?? 'professional',
     clarificationQuestion: input.clarificationQuestion ?? '',
@@ -540,6 +541,7 @@ async function synthesizeDirectResponse(
     providerId: config.providerId,
     modelId: config.modelId,
     feature: 'response-synthesis',
+    prompts: [promptUse('response_synthesis_direct', promptSource)],
   });
 
   return typeof aiResult.message.content === 'string'
@@ -622,7 +624,7 @@ export async function synthesizeLightweightResponse(
     }
   }
 
-  const { prompt: systemPrompt } = await renderStepPrompt('response_synthesis_lightweight', input.experienceId, {
+  const { prompt: systemPrompt, source: promptSource } = await renderStepPrompt('response_synthesis_lightweight', input.experienceId, {
     personaInstructions: persona.systemInstructions,
     tone,
     contextInstruction,
@@ -640,6 +642,7 @@ export async function synthesizeLightweightResponse(
         providerId: cfg.providerId,
         modelId: cfg.modelId,
         feature: 'lightweight-synthesis',
+        prompts: [promptUse('response_synthesis_lightweight', promptSource)],
       },
     );
 

@@ -25,7 +25,7 @@ import type {
 } from './v2.types';
 
 import type { ChatMessage, ChatResult, ChatOptions, ResponseFormat } from '@/features/ai-service/ai-service.types';
-import { renderStepPrompt } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { renderStepPrompt, promptUse, type PromptSource } from '@/features/prompt-templates/prompt-template.step-prompt';
 import { redactedError } from '@/features/telemetry/log-content';
 import { createLogger } from '@/shared/logger/logger';
 
@@ -140,7 +140,7 @@ export async function planTurn(
 
   try {
     // 1. Build prompt messages
-    const messages = await buildMessages(input);
+    const { messages, source } = await buildMessages(input);
 
     // 2. Call AI
     const aiResult = await deps.chat(messages, {
@@ -150,6 +150,7 @@ export async function planTurn(
       modelId: cfg.modelId,
       responseFormat: TURN_PLAN_RESPONSE_FORMAT,
       feature: 'turn-planner',
+      prompts: [promptUse('turn_planner', source)],
     });
 
     // 3. Parse response
@@ -314,8 +315,8 @@ export { validatePlan as _validatePlan };
 // PROMPT BUILDING
 // ============================================================================
 
-async function buildMessages(input: TurnPlannerInput): Promise<ChatMessage[]> {
-  const systemPrompt = await buildSystemPrompt(input, input.experienceId);
+async function buildMessages(input: TurnPlannerInput): Promise<{ messages: ChatMessage[]; source: PromptSource }> {
+  const { prompt: systemPrompt, source } = await buildSystemPromptWithSource(input, input.experienceId);
   const userPrompt = buildUserPrompt(input);
 
   const messages: ChatMessage[] = [
@@ -335,10 +336,14 @@ async function buildMessages(input: TurnPlannerInput): Promise<ChatMessage[]> {
   // Current user message as the final message (turn log is included in it)
   messages.push({ role: 'user', content: userPrompt });
 
-  return messages;
+  return { messages, source };
 }
 
 async function buildSystemPrompt(input: TurnPlannerInput, experienceId?: string): Promise<string> {
+  return (await buildSystemPromptWithSource(input, experienceId)).prompt;
+}
+
+async function buildSystemPromptWithSource(input: TurnPlannerInput, experienceId?: string): Promise<{ prompt: string; source: PromptSource }> {
   const toolList = input.availableTools
     .map((t) => `- **${t.slug}**: ${t.description}`)
     .join('\n');
@@ -350,7 +355,7 @@ async function buildSystemPrompt(input: TurnPlannerInput, experienceId?: string)
 
   // The step's template (the experience's override, else the system default, else the shipped
   // default text): one prompt, no second copy here to drift from it.
-  const { prompt } = await renderStepPrompt(
+  return renderStepPrompt(
     'turn_planner',
     experienceId,
     {
@@ -379,7 +384,6 @@ async function buildSystemPrompt(input: TurnPlannerInput, experienceId?: string)
         : `${withPersona}\n\n${dataContextBlock}`;
     },
   );
-  return prompt;
 }
 
 /**

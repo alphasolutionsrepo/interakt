@@ -41,6 +41,30 @@ export type SearchType = 'lexical' | 'semantic' | 'hybrid';
 export type AIOperation = 'text' | 'chat' | 'embedding';
 
 /**
+ * Which prompt template a model call used: stored on the call's usage row so results can be
+ * compared per prompt version. templateId and version are null for the shipped fallback text.
+ */
+export interface AIPromptUse {
+  step: string; // a PromptTemplateStep, e.g. 'turn_planner' or 'search_summary'
+  templateId: string | null;
+  version: number | null;
+  source: 'override' | 'system_default' | 'inline_fallback';
+}
+
+/**
+ * Keys of a usage row's request metadata that the results by prompt version read. One name, used by
+ * the code that writes them and the query that reads them.
+ */
+export const USAGE_METADATA = {
+  /** true when the visitor left before the answer finished */
+  cancelled: 'cancelled',
+  /** true when the caller's time limit stopped the call: query understanding's own (it falls back to the visitor's words) or the whole chat turn's */
+  timedOut: 'timedOut',
+  /** 'answered' or 'no_answer': how an AI summary ended */
+  summaryOutcome: 'summaryOutcome',
+} as const;
+
+/**
  * What an AI call was made for, stored on its AI usage row and its trace span as is (the trace
  * view matches some of these names, so existing ones keep their spelling). Every embedding call
  * names one.
@@ -200,7 +224,10 @@ export interface AIEventData {
 
   // Performance
   durationMs: number;
-  timeToFirstToken?: number; // For streaming
+  timeToFirstToken?: number; // For streaming: ms from the request start to the first text
+
+  // Prompt templates the call used (one per template; the AI summary uses two)
+  prompts?: AIPromptUse[];
 
   // Status
   success: boolean;

@@ -21,11 +21,12 @@ import type {
   DocumentReference,
   SummarizeAPIRequest,
 } from '@/features/search-experience/search-experience.types';
+import { USAGE_METADATA } from '@/features/analytics/analytics.types';
 import { AnswerGate, type GateEvent } from '@/features/chat/summary-answer-gate';
 import { CitationMarkerStripper } from '@/features/chat/summary-citation-markers';
 import { buildSummarySources, citedSources, type SummaryResultInput, type SummarySource } from '@/features/chat/summary-sources';
 import { formatFieldsForContext, summarySystemVariables } from '@/features/chat/prompt-builder';
-import { loadStepTemplateWithin, promptSourceAttributes, renderLoadedTemplate, type PromptSource } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { loadStepTemplateWithin, promptSourceAttributes, promptUse, renderLoadedTemplate, type PromptSource } from '@/features/prompt-templates/prompt-template.step-prompt';
 import { SEARCH_SUMMARY_NO_ANSWER_RULE } from '@/features/prompt-templates/prompt-template.defaults';
 import { resolveSummaryLanguage, summaryLanguageLine } from '@/features/chat/summary-language';
 import { selectFieldPassages } from '@/features/chat/summary-context';
@@ -317,6 +318,8 @@ export async function prepareSummary(
         maxTokens,
         temperature: SUMMARY_TEMPERATURE, // Lower temperature for summaries
         feature: 'search_experience_summary',
+        // The system and request templates that wrote the prompt: one call, two versions
+        prompts: [promptUse('search_summary', system.source), promptUse('search_summary_request', request.source)],
         // Links the model call to the experience and applies its trace level
         experienceId: experience.id,
         signal: run.abort.signal,
@@ -325,7 +328,7 @@ export async function prepareSummary(
         // An empty reply has no outcome and records none.
         usageMetadata: () => {
           if (!isCancelled()) endReply();
-          return gate.outcome ? { summaryOutcome: gate.outcome } : {};
+          return gate.outcome ? { [USAGE_METADATA.summaryOutcome]: gate.outcome } : {};
         },
       });
 

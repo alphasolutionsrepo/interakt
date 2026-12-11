@@ -20,6 +20,7 @@ import { shippedDefaultFor } from './prompt-template.defaults';
 import { renderTemplate } from './prompt-template.renderer';
 import type { PromptTemplateStep } from './prompt-template.types';
 
+import type { AIPromptUse } from '@/features/analytics/analytics.types';
 import { ATTR } from '@/features/telemetry/attribute-keys';
 import { addSpanAttributes } from '@/features/telemetry/tracing-utils';
 import { createLogger } from '@/shared/logger/logger';
@@ -96,6 +97,11 @@ export function promptSourceAttributes(step: PromptTemplateStep, source: PromptS
     [ATTR.PROMPT_TEMPLATE_VERSION]: source.version ?? 0,
     [ATTR.PROMPT_SOURCE]: source.source,
   };
+}
+
+/** The prompt's origin as stored on the model call's usage row (see AIServiceOptions.prompts). */
+export function promptUse(step: PromptTemplateStep, source: PromptSource): AIPromptUse {
+  return { step, templateId: source.templateId, version: source.version, source: source.source };
 }
 
 /** Put the prompt's origin on the active span. */

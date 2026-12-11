@@ -2,11 +2,13 @@
 
 import { NextRequest } from 'next/server';
 
+import { getPromptResults } from './prompt-template.results.service';
 import * as service from './prompt-template.service';
 import {
   listTemplatesQuerySchema,
   createVersionSchema,
   rollbackSchema,
+  resultsQuerySchema,
   setExperienceOverrideSchema,
   removeExperienceOverrideParamsSchema,
 } from './prompt-template.validation';
@@ -113,6 +115,31 @@ export async function handleGetVersionHistory(
   } catch (error) {
     const err = error as Error;
     return apiResponse.error(err, undefined, { operation: 'getVersionHistory' });
+  }
+}
+
+// ============================================================================
+// RESULTS BY VERSION
+// ============================================================================
+
+export async function handleGetResults(
+  request: NextRequest,
+  context: { params: Promise<{ id: string }> },
+) {
+  try {
+    const [userId, { id }] = await Promise.all([getCurrentUserId(), context.params]);
+    if (!userId) return apiResponse.unauthorized();
+    if (!isUuidShape(id)) return apiResponse.notFound('Template not found');
+
+    const validation = resultsQuerySchema.safeParse(Object.fromEntries(request.nextUrl.searchParams));
+    if (!validation.success) return apiResponse.validationError(validation.error);
+
+    const results = await getPromptResults(id, validation.data);
+    if (!results) return apiResponse.notFound('Template not found');
+    return apiResponse.success(results);
+  } catch (error) {
+    const err = error as Error;
+    return apiResponse.error(err, undefined, { operation: 'getPromptResults' });
   }
 }
 

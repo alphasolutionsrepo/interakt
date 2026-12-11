@@ -94,6 +94,10 @@ Every version of this template:
 
 You can also click any version to view it. The system default is the one chat experiences use unless they've been pinned to a specific version.
 
+### Results by version card *(below the prompt content)*
+
+Shows how each version of this prompt did with real visitors, so you can tell which one performed better. Pick the last 7, 30 or 90 days. Each row is one version, with the live one marked: how many answers it gave (for the AI summary, the summaries the model wrote: a summary shown again for the same search, or shared with an identical request, makes no model call and is not counted), how long the first words took to appear (for the AI summary, which streams), how long it took to finish, the average words read and written, how often it failed, how often it was stopped by a time limit, query understanding's own or the chat turn's (shown once a version was; it isn't counted as failed: query understanding then searches with the visitor's own words, and a chat turn ends with a message saying it took too long) and, for the AI summary, how often it could not answer from the results. Compare versions over the same period, and wait for a few dozen answers before drawing a conclusion. Admin test chats and the playground are not counted, and neither are answers a visitor left unfinished. A prompt an experience has set for itself is counted in its own row, marked "set on an experience". Answers recorded before this card existed have no version and do not appear. Results need the analytics database (the `ANALYTICS_POSTGRES_URL` setting); without it the card says so.
+
 ## Editing a prompt
 
 Prompts are pure text — the editing workflow is:

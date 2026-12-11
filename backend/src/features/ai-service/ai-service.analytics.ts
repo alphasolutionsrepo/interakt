@@ -101,6 +101,7 @@ export async function flushAnalytics(): Promise<number> {
                 sessionId: metrics.sessionId,
                 operation: metrics.operation,
                 feature: metrics.feature,
+                prompts: metrics.prompts,
                 providerId: metrics.providerId,
                 providerKey: metrics.providerKey,
                 modelId: metrics.modelId,

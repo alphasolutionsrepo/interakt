@@ -39,6 +39,7 @@ vi.mock('../../_components/PromptEditor', () => ({
   PromptEditor: (props: (typeof page.editorProps)[number]) => { page.editorProps.push(props); return null; },
 }));
 vi.mock('../../_components/VersionHistory', () => ({ VersionHistory: () => null }));
+vi.mock('../../_components/ResultsByVersion', () => ({ ResultsByVersion: () => null }));
 vi.mock('../../_components/VariableLegend', () => ({ VariableLegend: () => null }));
 vi.mock('../../_components/SectionsList', () => ({ SectionsList: () => null }));
 vi.mock('@/shared/ui/custom/PageHeader', () => ({ PageHeader: () => null }));

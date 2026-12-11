@@ -57,7 +57,7 @@ import * as searchIndexService from '@/features/search-index/search-index.servic
 import { EMBEDDING_FIELD_NAME } from '@/shared/constants/embedding.constants';
 import { failureLevel } from '@/shared/errors/to-app-error';
 import { createLogger } from '@/shared/logger/logger';
-import { loadStepTemplateWithin, recordPromptSource, renderLoadedTemplate, type LoadedStepTemplate } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { loadStepTemplateWithin, promptUse, recordPromptSource, renderLoadedTemplate, type LoadedStepTemplate } from '@/features/prompt-templates/prompt-template.step-prompt';
 
 const logger = createLogger('query-interpreter');
 
@@ -106,7 +106,9 @@ function passthrough(query: string, startedAt: number, outcome: Exclude<QueryInt
 export class QueryStepTimeoutError extends Error {
     constructor(timeoutMs: number) {
         super(`Query understanding took longer than ${timeoutMs} ms`);
-        this.name = 'QueryStepTimeoutError';
+        // The platform's name for a time limit: the AI service then records the stopped model call as
+        // timed out (a failed call that is not the provider's fault), not as one a visitor cancelled
+        this.name = 'TimeoutError';
     }
 }
 
@@ -549,7 +551,7 @@ async function interpretWithModel(
 
     const cacheKey = interpretationCacheKey(options, config, template);
     return interpretationCache.getOrSet<QueryInterpretation | null>(cacheKey, async () => {
-        const { prompt: systemPrompt } = renderLoadedTemplate('query_interpretation', options.experienceId, template, interpreterVariables(constraints, config.customInstructions));
+        const { prompt: systemPrompt, source: promptSource } = renderLoadedTemplate('query_interpretation', options.experienceId, template, interpreterVariables(constraints, config.customInstructions));
 
         const completion = await startSharedCall(interpretationCallId(options, config, template), signal => aiService.chat(
             [
@@ -562,6 +564,7 @@ async function interpretWithModel(
                 temperature: 0,
                 maxTokens: 500,
                 feature: 'search_query_understanding',
+                prompts: [promptUse('query_interpretation', promptSource)],
                 experienceId: options.experienceId,
                 signal,
                 responseFormat: {
@@ -661,9 +664,10 @@ export async function rewriteQueryForExternalSearch(options: {
         const callId = `rewrite:${cacheKey}`;
         const rewritten = await waitForSharedCall(callId, remainingMs(timeoutMs, startedAt), () =>
             rewriteCache.getOrSet<string | null>(cacheKey, async () => {
+                const { prompt: rewritePrompt, source: promptSource } = renderLoadedTemplate('query_rewrite', experienceId, template, rewriteVariables(config.customInstructions));
                 const completion = await startSharedCall(callId, signal => aiService.chat(
                     [
-                        { role: 'system', content: renderLoadedTemplate('query_rewrite', experienceId, template, rewriteVariables(config.customInstructions)).prompt },
+                        { role: 'system', content: rewritePrompt },
                         { role: 'user', content: query },
                     ],
                     {
@@ -672,6 +676,7 @@ export async function rewriteQueryForExternalSearch(options: {
                         temperature: 0,
                         maxTokens: 100,
                         feature: 'search_query_understanding',
+                        prompts: [promptUse('query_rewrite', promptSource)],
                         experienceId,
                         signal,
                         responseFormat: {

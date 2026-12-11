@@ -4,7 +4,10 @@ import type { LiveWarnings } from './live-warnings';
 
 import { ApiError, handleApiResponse } from '@/shared/api/api-error';
 
+import type { PromptResults, VersionResults } from '@/features/prompt-templates/prompt-template.results.types';
+
 export { ApiError };
+export type { PromptResults, VersionResults };
 
 
 // ============================================================================
@@ -98,6 +101,11 @@ export interface ExperienceOverride {
 // API CLIENT
 // ============================================================================
 
+/** The results address: admin test chats are asked for only when switched on */
+export function resultsUrl(id: string, days: number, includeTests = false): string {
+  return `/api/prompt-templates/${id}/results?days=${days}${includeTests ? '&includeTests=true' : ''}`;
+}
+
 export const promptTemplatesApi = {
   list: async (params?: ListTemplatesParams): Promise<PromptTemplate[]> => {
     const p = new URLSearchParams();
@@ -122,6 +130,11 @@ export const promptTemplatesApi = {
   getHistory: async (id: string): Promise<PromptTemplate[]> => {
     const response = await fetch(`/api/prompt-templates/${id}/history`);
     return handleApiResponse<PromptTemplate[]>(response);
+  },
+
+  getResults: async (id: string, days: number, includeTests = false): Promise<PromptResults> => {
+    const response = await fetch(resultsUrl(id, days, includeTests));
+    return handleApiResponse<PromptResults>(response);
   },
 
   createVersion: async (data: CreateVersionPayload): Promise<PromptTemplate> => {
