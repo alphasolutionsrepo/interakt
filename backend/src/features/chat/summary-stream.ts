@@ -422,16 +422,29 @@ function requestSourceAttributes(source: PromptSource) {
 /**
  * Each result with only the named fields, in the order the result has them. No names (unset or
  * empty) keeps every field. A name a result does not have is skipped. A dotted name (specs.sku)
- * matches the result's field of that name, or the object it sits in when the engine returns it
- * nested ({ specs: { sku } }): the whole object is then kept, never nothing. A ticked parent
- * (specs) keeps its flat dotted keys (specs.sku) too.
+ * matches a flat key of that name, or the part of a nested object it names ({ specs: { sku } },
+ * also inside a list of objects): the object keeps only its ticked parts. A ticked parent (specs)
+ * keeps the whole object and its flat dotted keys (specs.sku).
  */
 export function withContextFields(results: SummaryResultInput[], names?: string[]): SummaryResultInput[] {
   if (!names?.length) return results;
-  const keep = new Set(names);
-  // The field itself, the object a ticked dotted field sits in, or a flat key under a ticked parent (specs.sku under specs)
-  const keepsKey = (key: string) => keep.has(key) || names.some((name) => name.startsWith(`${key}.`) || key.startsWith(`${name}.`));
-  return results.map((r) => ({ ...r, fields: Object.fromEntries(Object.entries(r.fields).filter(([key]) => keepsKey(key))) }));
+  return results.map((r) => ({ ...r, fields: pickPaths(r.fields, names) as Record<string, unknown> }));
+}
+
+/** The parts of `value` the paths name; a path that ends at this value keeps it whole */
+function pickPaths(value: unknown, paths: string[]): unknown {
+  if (Array.isArray(value)) return value.map((item) => pickPaths(item, paths));
+  if (!value || typeof value !== 'object') return value;
+  const kept: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (paths.some((p) => p === key || key.startsWith(`${p}.`))) {
+      kept[key] = child;
+      continue;
+    }
+    const below = paths.filter((p) => p.startsWith(`${key}.`)).map((p) => p.slice(key.length + 1));
+    if (below.length > 0 && child && typeof child === 'object') kept[key] = pickPaths(child, below);
+  }
+  return kept;
 }
 
 /** What the "AI summary request" template is filled in with: the search, and the results the model reads */

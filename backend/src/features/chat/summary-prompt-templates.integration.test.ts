@@ -184,6 +184,15 @@ describe('the fields the summary reads (summary.contextFields)', () => {
     }
   });
 
+  it('still names each result by the experience\'s title field when that field is not ticked', async () => {
+    const exp = withFields(['body']) as unknown as Record<string, unknown>;
+    exp.displayConfig = { displayFields: [{ fieldName: 'headline', role: 'title', order: 0 }] };
+    const req = { query: 'opening hours', results: [{ id: 'p1', index: { id: 'i', name: 'i' }, fields: { headline: 'City Library', body: 'Open 9 to 5', skuList: 'SKU-1' } }] } as never;
+    const prepared = await prepareSummary(exp as never, req);
+    await drain(prepared.stream());
+    expect(model.sent.at(-1)![1].content).toContain('[1] City Library\nBody: Open 9 to 5');
+  });
+
   it('keeps the flat dotted keys under a ticked parent field', async () => {
     const flat = { query: 'opening hours', results: [{ id: 'p1', index: { id: 'i', name: 'i' }, fields: { name: 'Library', 'specs.sku': 'SKU-9', skuList: 'SKU-1' } }] } as never;
     const prepared = await prepareSummary(withFields(['specs']) as never, flat);
