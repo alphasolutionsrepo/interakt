@@ -121,7 +121,8 @@ export async function prepareSummary(
   // reuse key hashes, so a new live version of either gives fresh answers, never a stored old one.
   const request = renderLoadedTemplate('search_summary_request', undefined, requestTemplate, summaryRequestVariables(
     validated.query,
-    resultsForPrompt,
+    // Only the fields the experience lets the summary read (the titles and language come from the whole result)
+    withContextFields(resultsForPrompt, summaryConfig.contextFields),
     validated.totalResults,
     validated.instruction,
     summaryConfig.contextCharsPerResult,
@@ -417,6 +418,41 @@ function requestSourceAttributes(source: PromptSource) {
     [ATTR.PROMPT_REQUEST_SOURCE]: source.source,
   };
 }
+
+/**
+ * Each result with only the named fields, in the order the result has them. No names (unset or
+ * empty) keeps every field. A name a result does not have is skipped. A dotted name (specs.sku)
+ * matches a flat key of that name, or the part of a nested object it names ({ specs: { sku } },
+ * also inside a list of objects): the object keeps only its ticked parts. A ticked parent (specs)
+ * keeps the whole object and its flat dotted keys (specs.sku).
+ */
+export function withContextFields(results: SummaryResultInput[], names?: string[]): SummaryResultInput[] {
+  if (!names?.length) return results;
+  return results.map((r) => ({ ...r, fields: pickPaths(r.fields, names) as Record<string, unknown> }));
+}
+
+/** The parts of `value` the paths name; a path that ends at this value keeps it whole */
+function pickPaths(value: unknown, paths: string[]): unknown {
+  // A path into a list names parts of its objects: a plain value (tags.x on ["a"]) has none, so it goes
+  if (Array.isArray(value)) return value.filter((item) => item && typeof item === 'object').map((item) => pickPaths(item, paths));
+  if (!value || typeof value !== 'object') return value;
+  const kept: Record<string, unknown> = {};
+  for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+    if (paths.some((p) => p === key || key.startsWith(`${p}.`))) {
+      kept[key] = child;
+      continue;
+    }
+    const below = paths.filter((p) => p.startsWith(`${key}.`)).map((p) => p.slice(key.length + 1));
+    if (below.length === 0 || !child || typeof child !== 'object') continue;
+    const picked = pickPaths(child, below);
+    // An object with none of its parts here, or a list of them, says nothing: leave it out
+    if (!isEmptyPick(picked)) kept[key] = picked;
+  }
+  return kept;
+}
+
+const isEmptyPick = (value: unknown): boolean =>
+  Array.isArray(value) ? value.every(isEmptyPick) : !!value && typeof value === 'object' && Object.keys(value).length === 0;
 
 /** What the "AI summary request" template is filled in with: the search, and the results the model reads */
 export function summaryRequestVariables(

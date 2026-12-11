@@ -133,6 +133,11 @@ export interface SearchExperienceAISummaryConfig {
    * Unset: each field is cut at 500 characters.
    */
   contextCharsPerResult?: number;
+  /**
+   * The result fields the summary reads, by name. Unset or empty: every field the result has.
+   * The title is always read (it is on each result's [n] line). Fewer fields, sooner first words.
+   */
+  contextFields?: string[];
 }
 
 /**

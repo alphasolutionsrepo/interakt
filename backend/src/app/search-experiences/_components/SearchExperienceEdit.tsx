@@ -43,6 +43,7 @@ import { CustomInstructionsGenerator } from './CreateWizard/CustomInstructionsGe
 import { ExperienceSourcesCard } from './ExperienceSources';
 import { RateLimitsFields } from './RateLimitsFields';
 import { SummaryAreaGuard, useSummaryAreaOff } from './SummaryAreaGuard';
+import { SummaryFieldsPicker } from './SummaryFieldsPicker';
 import { TimeLimitInput } from './TimeLimitInput';
 
 import { Badge } from '@/components/ui/badge';
@@ -435,7 +436,7 @@ type AiFormData = { aiConfig: NonNullable<UpdateSearchExperienceDTO['aiConfig']>
 
 interface AiTabProps {
   formData: AiFormData;
-  experience: { indexes?: unknown[] } | null | undefined;
+  experience: { indexes?: Array<{ searchIndexId: string }>; externalSources?: Array<{ dataSourceId: string }> } | null | undefined;
   updateAIConfig<K extends keyof AiFormData['aiConfig']>(field: K, value: AiFormData['aiConfig'][K]): void;
   updateSummaryConfig<K extends keyof AiFormData['aiConfig']['summary']>(
     field: K,
@@ -587,6 +588,14 @@ export function AiTab({
                         query (the opening plus matching passages). Empty reads the first 500 characters. More text gives
                         richer answers but takes longer to read, especially on local models.
                       </p>
+                    </div>
+
+                    <div className="rounded-xl border border-border bg-card p-4">
+                      <SummaryFieldsPicker
+                        experience={{ indexes: experience?.indexes ?? [], externalSources: experience?.externalSources }}
+                        contextFields={formData.aiConfig.summary?.contextFields}
+                        onChange={(next) => updateSummaryConfig('contextFields', next)}
+                      />
                     </div>
 
                     {/* Custom Instructions Section - Collapsible */}
@@ -795,6 +804,7 @@ export function SearchExperienceEdit({ id, basePath = '/search-experiences', lis
         enabled: boolean;
         maxResultsForContext: number;
         contextCharsPerResult?: number;
+        contextFields?: string[];
         maxTokens?: number;
         customInstructions?: string;
       };
