@@ -172,6 +172,34 @@ describe('filter interpretation with the seeded template', () => {
         expect(sourceOf('query_interpretation')).toBe('inline_fallback');
     });
 
+    it('a slow read that finishes in time is used, and its time comes out of the model call\'s share', async () => {
+        await operatorVersion('query_interpretation', 'Always prefer waterproof items.');
+        const actual = (await vi.importActual<typeof import('@/features/prompt-templates/prompt-template.resolver')>('@/features/prompt-templates/prompt-template.resolver')).resolveTemplate;
+        const slowRead = () => vi.mocked(resolveTemplate).mockImplementationOnce(async (...args) => {
+            await new Promise((r) => setTimeout(r, 100)); // within half of the 300 ms limit
+            return actual(...args);
+        });
+        const modelTakes = (ms: number) => vi.mocked(aiService.chat).mockImplementation(async () => {
+            await new Promise((r) => setTimeout(r, ms));
+            return { message: { content: JSON.stringify({ query: 'waterproof jackets', filters: [] }) } } as never;
+        });
+
+        // 100 ms read + 100 ms model: inside the limit, with the stored version
+        slowRead();
+        modelTakes(100);
+        expect((await interpret(300)).interpretation?.outcome).toBe('interpreted');
+        expect(systemPrompt()).toContain('Always prefer waterproof items.');
+        expect(sourceOf('query_interpretation')).toBe('system_default');
+
+        // 100 ms read + 250 ms model: the model alone fits the limit, the two together do not
+        slowRead();
+        modelTakes(250);
+        const started = Date.now();
+        const late = await interpret(300);
+        expect(late.interpretation?.outcome).toBe('timed_out');
+        expect(Date.now() - started).toBeLessThan(600);
+    });
+
     it('still uses the stored version when the read is fast', async () => {
         await operatorVersion('query_interpretation', 'Always prefer waterproof items.');
         modelReplies({ query: 'waterproof jackets', filters: [] });

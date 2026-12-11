@@ -12,8 +12,11 @@
  * See: docs/platform-evolution/DETERMINISTIC-PIPELINE-V2.md § D3
  */
 
-import { renderStepPrompt, promptUse } from '@/features/prompt-templates/prompt-template.step-prompt';
-import { createLogger } from '@/shared/logger/logger';
+import { classifyLlmFailure } from '../fallback-messages';
+import type { PipelineStreamEvent } from '../pipeline.types';
+import { stepFailure } from '../turn-abandoned';
+
+import type { ChatFn } from './turn-planner';
 import type {
   SynthesisInput,
   SynthesisResult,
@@ -22,12 +25,13 @@ import type {
   PresetPayload,
   ModuleResult,
 } from './v2.types';
+
 import type { ToolDisplayConfig } from '@/db/schema/tools.schema';
 import type { ChatMessage } from '@/features/ai-service/ai-service.types';
-import type { ChatFn } from './turn-planner';
-import type { PipelineStreamEvent } from '../pipeline.types';
-import { classifyLlmFailure } from '../fallback-messages';
-import { stepFailure } from '../turn-abandoned';
+import { renderStepPrompt, promptUse } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { createLogger } from '@/shared/logger/logger';
+
+
 
 const logger = createLogger('v2:response-synthesis');
 

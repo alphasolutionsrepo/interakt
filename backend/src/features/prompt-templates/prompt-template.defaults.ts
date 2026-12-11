@@ -14,8 +14,9 @@
  * The full text (scaffolding + placeholders + editable sections) is the versioned artifact.
  */
 
-import type { PromptTemplateMetadata } from '@/db/schema/prompt-templates.schema';
 import type { PromptTemplateStep } from './prompt-template.types';
+
+import type { PromptTemplateMetadata } from '@/db/schema/prompt-templates.schema';
 
 export interface SystemDefaultTemplate {
   step: PromptTemplateStep;
@@ -337,7 +338,7 @@ You are an assistant with access to: {{indexNames}}
     variables: [
       { name: 'citingRules', description: 'How the model cites results by number. Fixed: the page turns the numbers into links', source: 'pipeline_context' },
       { name: 'indexNames', description: 'Names of the indexes the experience searches (optional)', source: 'experience_config' },
-      { name: 'customInstructions', description: "The search experience's own custom instructions, set in its AI settings (optional)", source: 'experience_config' },
+      { name: 'customInstructions', description: "The search experience's own custom instructions, set in its AI settings (required: one prompt serves every search experience; empty when none are set)", source: 'experience_config' },
       { name: 'alwaysApplies', description: 'Rules that hold whatever the custom instructions say (citing, and the exact NO_ANSWER reply). Fixed', source: 'pipeline_context' },
     ],
     sections: [
@@ -423,7 +424,7 @@ const QUERY_INTERPRETATION_TEMPLATE: SystemDefaultTemplate = {
   metadata: {
     variables: [
       { name: 'fieldList', description: "The index's filterable fields, with the values that exist for text fields", source: 'pipeline_context' },
-      { name: 'customInstructions', description: "The search experience's own custom instructions, set in its AI settings (optional)", source: 'experience_config' },
+      { name: 'customInstructions', description: "The search experience's own custom instructions, set in its AI settings (required: one prompt serves every search experience; empty when none are set)", source: 'experience_config' },
     ],
     sections: [
       { id: 'rules', label: 'Interpretation Rules', startMarker: '<!-- section:rules -->', endMarker: '<!-- /section:rules -->', editable: true },
@@ -451,7 +452,7 @@ const QUERY_REWRITE_TEMPLATE: SystemDefaultTemplate = {
 {{customInstructions}}{{/if}}`,
   metadata: {
     variables: [
-      { name: 'customInstructions', description: "The search experience's own custom instructions, set in its AI settings (optional)", source: 'experience_config' },
+      { name: 'customInstructions', description: "The search experience's own custom instructions, set in its AI settings (required: one prompt serves every search experience; empty when none are set)", source: 'experience_config' },
     ],
     sections: [
       { id: 'rules', label: 'Rewrite Rules', startMarker: '<!-- section:rules -->', endMarker: '<!-- /section:rules -->', editable: true },
@@ -502,8 +503,12 @@ export function shippedDefaultFor(step: string): SystemDefaultTemplate | undefin
  * - query_interpretation: fieldList. Without the fields the model cannot choose a real one. The
  *   JSON the parser needs is not in the prompt at all: it is enforced by the response schema
  *   the call sends (INTERPRETER_SCHEMA), so no template can break it.
- * - query_rewrite: none. The reply format is enforced by the response schema (REWRITE_SCHEMA),
- *   and a rewrite that is unusable falls back to the visitor's own words.
+ * - query_rewrite: nothing of its own. The reply format is enforced by the response schema
+ *   (REWRITE_SCHEMA), and a rewrite that is unusable falls back to the visitor's own words.
+ * - customInstructions, in search_summary, query_interpretation and query_rewrite. These steps
+ *   have one prompt for the whole app, so a version without it would silently stop the custom
+ *   instructions of every search experience from applying. It may sit inside its own
+ *   {{#if customInstructions}} block, as the shipped text does.
  *
  * personaInstructions and tone stay optional everywhere: an operator may put the voice in the
  * text itself.
@@ -514,8 +519,8 @@ export const REQUIRED_VARIABLES: Readonly<Record<string, readonly string[]>> = {
   response_synthesis: ['resultData', 'actionSummary'],
   response_synthesis_direct: ['clarificationQuestion'],
   response_synthesis_lightweight: ['contextInstruction'],
-  search_summary: ['citingRules', 'alwaysApplies'],
+  search_summary: ['citingRules', 'alwaysApplies', 'customInstructions'],
   search_summary_request: ['query', 'resultsText', 'languageLine', 'noAnswerRule'],
-  query_interpretation: ['fieldList'],
-  query_rewrite: [],
+  query_interpretation: ['fieldList', 'customInstructions'],
+  query_rewrite: ['customInstructions'],
 };

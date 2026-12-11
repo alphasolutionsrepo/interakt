@@ -9,10 +9,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { promptTemplates } from '@/db/schema/prompt-templates.schema';
-import * as repo from '@/features/prompt-templates/prompt-template.repository';
 import { SYSTEM_DEFAULT_TEMPLATES } from '@/features/prompt-templates/prompt-template.defaults';
+import * as repo from '@/features/prompt-templates/prompt-template.repository';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
-
 import { reported, type LogLine } from '@/shared/test/log-recorder';
 
 let testDb: AppTestDb;

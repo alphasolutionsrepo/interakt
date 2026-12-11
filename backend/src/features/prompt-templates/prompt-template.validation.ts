@@ -1,10 +1,10 @@
 // src/features/prompt-templates/prompt-template.validation.ts
 
-import { z } from '@/shared/validation/zod';
-
 import { DEFAULT_RESULT_DAYS, RESULT_PERIOD_DAYS } from './prompt-template.results.constants';
 import { MAX_TEMPLATE_LENGTH } from './prompt-template.syntax';
 import { SEARCH_PROMPT_STEPS } from './prompt-template.types';
+
+import { z } from '@/shared/validation/zod';
 
 // ============================================================================
 // CONSTANTS

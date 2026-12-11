@@ -5,6 +5,7 @@
  */
 
 import { eq, and, desc, max } from 'drizzle-orm';
+
 import { db } from '@/db/index';
 import { promptTemplates, aiExperiencePromptOverrides } from '@/db/schema/prompt-templates.schema';
 import type { NewPromptTemplate } from '@/db/schema/prompt-templates.schema';
@@ -238,6 +239,36 @@ export async function createNextVersion(
   }));
 
   return row;
+}
+
+/** The step's newest version with exactly this text, or undefined */
+export async function latestWithContent(step: string, content: string, executor: Pick<typeof db, 'select'> = db) {
+  const [row] = await executor
+    .select()
+    .from(promptTemplates)
+    .where(and(eq(promptTemplates.step, step as any), eq(promptTemplates.content, content)))
+    .orderBy(desc(promptTemplates.version))
+    .limit(1);
+  return row;
+}
+
+/**
+ * The step's version with exactly this text, saving it as a new version (not live) when the
+ * step has none. For newer shipped text on a step whose default a person chose: it is kept
+ * ready to make live, once, however often the app starts. The step's default row is locked
+ * first, so app copies starting together save it once.
+ */
+export async function saveVersionWithContent(data: Omit<NewPromptTemplate, 'version' | 'isSystemDefault'>) {
+  return retryOnDuplicate(() => db.transaction(async (tx) => {
+    await tx
+      .select({ id: promptTemplates.id })
+      .from(promptTemplates)
+      .where(and(eq(promptTemplates.step, data.step), eq(promptTemplates.isSystemDefault, true)))
+      .for('update');
+    const existing = await latestWithContent(data.step, data.content, tx);
+    if (existing) return { row: existing, created: false };
+    return { row: await insertNumbered(tx, data, false), created: true };
+  }));
 }
 
 /**

@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { contentProblems } from './prompt-template.content-check';
+import { contentProblems, liveCheck } from './prompt-template.content-check';
 import { REQUIRED_VARIABLES, SYSTEM_DEFAULT_TEMPLATES } from './prompt-template.defaults';
 import { conditionalProblems, malformedPlaceholders, missingRequired, MAX_TEMPLATE_LENGTH } from './prompt-template.syntax';
 
@@ -82,14 +82,29 @@ describe('the search steps', () => {
 
   it('lets length, format and tone be changed freely', () => {
     const summary = SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === 'search_summary')!.content;
-    expect(contentProblems('search_summary', `Answer in one line.\n\n{{citingRules}}\n\n{{alwaysApplies}}`)).toEqual([]);
+    expect(contentProblems('search_summary', `Answer in one line.\n\n{{customInstructions}}\n\n{{citingRules}}\n\n{{alwaysApplies}}`)).toEqual([]);
     expect(contentProblems('search_summary', summary)).toEqual([]);
   });
 
-  it('requires the field list of the interpreter, and nothing of the rewrite (its reply format is the response schema)', () => {
+  it('requires the field list of the interpreter, and no format of the rewrite (its reply format is the response schema)', () => {
     expect(contentProblems('query_interpretation', 'Convert the phrase.').join(' ')).toMatch(/must use: fieldList/);
-    expect(contentProblems('query_rewrite', 'Rewrite the phrase as search terms.')).toEqual([]);
+    expect(contentProblems('query_rewrite', 'Rewrite the phrase as search terms. {{customInstructions}}')).toEqual([]);
   });
+
+  it.each(['search_summary', 'query_interpretation', 'query_rewrite'])(
+    '%s requires the custom instructions, since one prompt serves every search experience',
+    (step) => {
+      const shipped = SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === step)!.content;
+      expect(contentProblems(step, shipped)).toEqual([]);
+      const without = shipped.replace(/\{\{#if customInstructions\}\}[\s\S]*?\{\{\/if\}\}/, '');
+      expect(without).not.toContain('customInstructions');
+      expect(contentProblems(step, without).join(' ')).toContain('must use: customInstructions');
+      expect(liveCheck(step, without).problems.join(' ')).toContain('must use: customInstructions');
+      // Hidden behind a different variable's condition, it could be left out: refused too
+      const hidden = `${without}\n{{#if indexNames}}{{customInstructions}}{{/if}}`;
+      expect(contentProblems(step, hidden).join(' ')).toContain('must use: customInstructions');
+    },
+  );
 
   it('refuses a variable of another step', () => {
     expect(contentProblems('query_rewrite', '{{fieldList}}').join(' ')).toMatch(/do not exist for this step: fieldList/);

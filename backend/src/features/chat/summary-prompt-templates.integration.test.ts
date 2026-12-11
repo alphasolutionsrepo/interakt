@@ -30,6 +30,19 @@ vi.mock('@/features/ai-service/ai-service.service', () => ({
   },
 }));
 
+// The renderer fails on one marker only (it does not throw on any text a person can save today)
+const RENDER_FAILS = 'BREAKS-THE-RENDER';
+vi.mock('@/features/prompt-templates/prompt-template.renderer', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/features/prompt-templates/prompt-template.renderer')>();
+  return {
+    ...real,
+    renderTemplate: (content: string, variables: Record<string, string | undefined>) => {
+      if (content.includes('BREAKS-THE-RENDER')) throw new Error('bad template');
+      return real.renderTemplate(content, variables);
+    },
+  };
+});
+
 const spans = vi.hoisted(() => ({ list: [] as Array<{ name: string; attributes: Record<string, unknown> }> }));
 vi.mock('@/features/telemetry', async () => ({
   ATTR: (await import('@/features/telemetry/attribute-keys')).ATTR,
@@ -150,6 +163,16 @@ describe('the summary span', () => {
     const v2 = await makeLive('search_summary', (text) => `${text}\nExtra.`);
     await summarize(exp);
     expect(spans.list.at(-1)!.attributes).toMatchObject({ [ATTR.PROMPT_TEMPLATE_ID]: v2.id, [ATTR.PROMPT_TEMPLATE_VERSION]: 2, [ATTR.PROMPT_REQUEST_TEMPLATE_VERSION]: 1 });
+  });
+
+  it('sends the shipped text when the live template fails to render, and says so', async () => {
+    await makeLive('search_summary', (text) => `${text}\n${RENDER_FAILS}`);
+    const prepared = await prepareSummary(experience(), request());
+    await drain(prepared.stream());
+    const sent = model.sent.at(-1)!;
+    expect(sent[0].content).toContain('You are generating a summary of search results for the user.');
+    expect(sent[0].content).not.toContain(RENDER_FAILS);
+    expect(spans.list.at(-1)!.attributes).toMatchObject({ [ATTR.PROMPT_SOURCE]: 'inline_fallback', [ATTR.PROMPT_REQUEST_SOURCE]: 'system_default' });
   });
 
   it('says the shipped text was used when the database has no template', async () => {

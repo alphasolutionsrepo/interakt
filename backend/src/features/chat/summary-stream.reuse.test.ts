@@ -74,7 +74,7 @@ vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({ resolve
 vi.mock('@/features/chat/prompt-builder', () => ({ summarySystemVariables: () => ({}), formatFieldsForContext: () => '' }));
 vi.mock('@/features/telemetry/redact-visitor-text', async (importOriginal) => importOriginal());
 
-import { prepareSummary, createSummaryStream, SUMMARY_BUSY_CODE } from './summary-stream';
+import { prepareSummary, createSummaryStream, SUMMARY_BUSY_CODE, SUMMARY_FAILED_CODE } from './summary-stream';
 import { summarySlotsInUse } from './summary-slots';
 import { clearStoredSummaries, SUMMARY_REUSE_MAX_ENTRIES, SUMMARY_REUSE_MS } from './summary-reuse';
 
@@ -283,6 +283,18 @@ describe('a finished summary', () => {
     expect((await prepareSummary(experience(), request({ query: 'q0' }))).needsNewCall).toBe(true);
     expect((await prepareSummary(experience(), request({ query: 'q1' }))).needsNewCall).toBe(false);
     expect((await prepareSummary(experience(), request({ query: `q${SUMMARY_REUSE_MAX_ENTRIES}` }))).needsNewCall).toBe(false);
+  }, 30_000); // 501 whole summaries: about 3 s here, past the 5 s default on a slower machine
+
+  it('a summary being written when a provider or model changes finishes for its readers, but is not stored or joined', async () => {
+    const first = readAll((await prepareSummary(experience(), request())).stream());
+    await settle();
+    clearStoredSummaries(); // what a provider, model or default change does
+    // A request after the change starts its own call instead of joining the old one
+    expect((await prepareSummary(experience(), request())).needsNewCall).toBe(true);
+    calls()[0].say('Old settings.');
+    calls()[0].finish();
+    expect(await first).toContain('Old settings.');
+    expect((await prepareSummary(experience(), request())).needsNewCall).toBe(true);
   });
 
   it('is not stored when the model fails, and the next request asks the model again', async () => {
@@ -327,7 +339,9 @@ describe('a finished summary', () => {
       return JSON.parse(line.slice(line.indexOf('{')));
     };
     expect(errorOf(await starter)).toMatchObject({ code: 'UPSTREAM_AUTH', error: 'OpenAI rejected the credentials.' });
-    const plain = { type: 'error', error: "The AI summary isn't available right now.", code: SUMMARY_BUSY_CODE };
+    // Its own code: SUMMARY_BUSY means only that no place came free
+    const plain = { type: 'error', error: "The AI summary isn't available right now.", code: SUMMARY_FAILED_CODE };
+    expect(SUMMARY_FAILED_CODE).not.toBe(SUMMARY_BUSY_CODE);
     const joined = await liveJoiner;
     expect(errorOf(joined)).toEqual(plain);
     expect(joined).not.toMatch(/OpenAI|provider-secret-detail/);

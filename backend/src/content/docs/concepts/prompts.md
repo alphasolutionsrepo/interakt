@@ -37,7 +37,7 @@ The AI behind a **search experience** has prompt templates too. They are listed 
 | **Query understanding** | When a search on your own indexes has query understanding on. | Turns a typed phrase such as "men's t-shirts under 110" into a search plus filters. |
 | **Query rewrite for external search** | When a search on an external source has query understanding on. | Turns a question into the search terms the external site search matches well. |
 
-These are versioned like the chat steps, and an Admin makes a version live. Two differences: they have one prompt for the whole app, so an experience can't override them (the custom instructions you set on the search experience reach the prompt through `{{customInstructions}}`, so keep it where you want them), and a few parts can't be removed because the page depends on them: the numbered citations, the exact `NO_ANSWER` reply when no result answers, and the list of fields the query understanding chooses from. Saving a version that leaves one out is refused with a message that says which.
+These are versioned like the chat steps, and an Admin makes a version live. Two differences: they have one prompt for the whole app, so an experience can't override them (the custom instructions you set on the search experience reach the prompt through `{{customInstructions}}`), and a few parts can't be removed: the numbered citations and the exact `NO_ANSWER` reply when no result answers (the page depends on them), the list of fields the query understanding chooses from, and `{{customInstructions}}` (without it, no search experience's custom instructions would apply). Saving a version that leaves one out is refused with a message that says which.
 
 A new live version applies to the next summary. A summary written with the old version is not shown again for a search that now uses the new one.
 
@@ -110,6 +110,10 @@ Prompts are pure text — the editing workflow is:
 6. If you make it default and *then* discover it's worse, rollback to the previous version with one click.
 
 You don't get a destructive edit. Every version is saved forever; rollback is non-destructive.
+
+### When an upgrade ships new prompt text
+
+If nobody chose a step's default, an upgrade makes the new shipped text the default. If a person chose it (made a version the default, or wrote it), that version stays the default. The new shipped text is saved as a new version of the step, not the default, and the startup log names the step and the version. Compare the two versions, and make the new one the system default when you are ready.
 
 ### What to change
 

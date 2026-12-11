@@ -15,17 +15,20 @@
  * See: docs/platform-evolution/DETERMINISTIC-PIPELINE-V2.md § D1
  */
 
-import { renderStepPrompt, promptUse, type PromptSource } from '@/features/prompt-templates/prompt-template.step-prompt';
-import { redactedError } from '@/features/telemetry/log-content';
-import { createLogger } from '@/shared/logger/logger';
+import { stepFailure } from '../turn-abandoned';
+
 import type {
   TurnPlannerInput,
   TurnPlan,
   ToolSummary,
   ModuleResult,
 } from './v2.types';
+
 import type { ChatMessage, ChatResult, ChatOptions, ResponseFormat } from '@/features/ai-service/ai-service.types';
-import { stepFailure } from '../turn-abandoned';
+import { renderStepPrompt, promptUse, type PromptSource } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { redactedError } from '@/features/telemetry/log-content';
+import { createLogger } from '@/shared/logger/logger';
+
 
 const logger = createLogger('v2:turn-planner');
 
