@@ -40,7 +40,7 @@ const summaryVersions = [
 describe('results rows', () => {
   it('puts times, tokens and rates in plain units', () => {
     const { rows, columns } = resultRows(results(summaryVersions));
-    expect(columns).toEqual({ showNoAnswer: true, showTimeToFirstWords: true, showTimedOut: false });
+    expect(columns).toEqual({ showNoAnswer: true, showTimeToFirstWords: true, showTimedOut: false, showReusedNote: true });
     expect(rows[0]).toMatchObject({
       version: 'v3', isLive: true, calls: '1,234',
       timeToFirstWords: '850 ms', slowFirstWords: 'slowest 1 in 10: 2.4 s', totalTime: '4.2 s',
@@ -55,8 +55,8 @@ describe('results rows', () => {
   });
 
   it('leaves out the columns that do not apply to this prompt', () => {
-    const { columns } = resultRows(results([version({ calls: 2, medianDurationMs: 800 })]));
-    expect(columns).toEqual({ showNoAnswer: false, showTimeToFirstWords: false, showTimedOut: false });
+    const { columns } = resultRows({ ...results([version({ calls: 2, medianDurationMs: 800 })]), step: 'query_interpretation' });
+    expect(columns).toEqual({ showNoAnswer: false, showTimeToFirstWords: false, showTimedOut: false, showReusedNote: false });
   });
 
   it('adds "Ran out of time" once a version has calls stopped by the time limit, apart from failures', () => {
@@ -92,6 +92,14 @@ describe('results table', () => {
     expect(none).toContain('Tokens read / written');
     expect(none).toContain('1,520 / 89');
     expect(none).toContain('slowest 1 in 10: 2.4 s');
+  });
+
+  it('says, for the AI summary only, that summaries shown again or shared make no model call and are not counted', () => {
+    const note = 'a summary shown again for the same search, or shared with an identical request, makes no model call and is not counted';
+    expect(html(results(summaryVersions))).toContain(note);
+    expect(html({ ...results(summaryVersions), step: 'search_summary_request' })).toContain(note);
+    expect(html({ ...results(summaryVersions), step: 'query_rewrite' })).not.toContain(note);
+    expect(html({ ...results(summaryVersions), step: 'agentic_loop' })).not.toContain(note);
   });
 
   it('says so in plain words when no version has any answers', () => {
