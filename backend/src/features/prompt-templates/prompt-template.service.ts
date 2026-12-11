@@ -6,16 +6,17 @@
  * Handles template CRUD, versioning, seeding, and cache management.
  */
 
+import { contentProblems, liveCheck } from './prompt-template.content-check';
+import { SYSTEM_DEFAULT_TEMPLATES } from './prompt-template.defaults';
+import { isOperatorChosen } from './prompt-template.operator-chosen';
+import * as repo from './prompt-template.repository';
+import { invalidateTemplateCache, invalidateTemplateCacheForStep } from './prompt-template.resolver';
+import { isSearchPromptStep, type PromptTemplateStep } from './prompt-template.types';
+
 import { AccessDeniedError } from '@/features/access/access-policy';
 import { PROMPT_DEFAULT_REFUSAL } from '@/features/access/permissions';
 import { ConflictError, NotFoundError, ValidationError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
-import { contentProblems, liveCheck } from './prompt-template.content-check';
-import { isOperatorChosen } from './prompt-template.operator-chosen';
-import * as repo from './prompt-template.repository';
-import { invalidateTemplateCache, invalidateTemplateCacheForStep } from './prompt-template.resolver';
-import { SYSTEM_DEFAULT_TEMPLATES } from './prompt-template.defaults';
-import { isSearchPromptStep, type PromptTemplateStep } from './prompt-template.types';
 
 const logger = createLogger('prompt-template-service');
 
@@ -221,7 +222,8 @@ export async function removeExperienceOverride(experienceId: string, step: Promp
  * set by a rollback or "make default") or one a person wrote (createdBy). Seeded rows carry
  * neither. That is what separates "a shipped default nobody has an opinion about" from "a
  * deliberate choice", and only the former is superseded automatically. A rollback to a seeded
- * version therefore sticks across restarts.
+ * version therefore sticks across restarts. Newer shipped text for such a step is saved as a
+ * version that is not live, once, for an Admin to make live.
  *
  * Safe when several app copies start at once: the database refuses a second row with the same
  * (step, version) or a second default, and that refusal means another copy already did it.
@@ -264,7 +266,7 @@ export async function seedSystemDefaults() {
 
   if (operatorOwned.length > 0) {
     logger.warn(
-      'A newer shipped default exists for prompt steps whose system default was promoted manually — left unchanged',
+      'Newer shipped prompt text exists for steps whose default a person chose: the chosen version stays live, and the new text is saved as a version to make live',
       { steps: operatorOwned },
     );
   }
@@ -308,9 +310,25 @@ async function seedStep(def: (typeof SYSTEM_DEFAULT_TEMPLATES)[number]): Promise
     return 'skipped';
   }
 
-  // A person chose this version — leave it alone and let the upgrade preflight
-  // tell them a newer shipped default exists.
-  if (operatorChosen) return 'operatorOwned';
+  // A person chose this version: it stays live. The newer shipped text is saved beside it (not
+  // live), so an Admin can make it live in one click; the upgrade preflight names the version.
+  if (operatorChosen) {
+    const { row, created } = await repo.saveVersionWithContent({
+      step: def.step as any,
+      parentId: existing.id,
+      label: def.label,
+      content: def.content,
+      metadata: def.metadata,
+      status: 'active',
+    });
+    if (!created) return 'skipped'; // saved on an earlier start, or a person already has it
+    logger.info('Saved newer shipped prompt text as a version, not live: a person chose the default', {
+      step: def.step,
+      version: row.version,
+      liveVersion: existing.version,
+    });
+    return 'operatorOwned';
+  }
 
   // Saved and promoted together, and only while the default is still the one read above:
   // an app copy that got there first has already upgraded this step.

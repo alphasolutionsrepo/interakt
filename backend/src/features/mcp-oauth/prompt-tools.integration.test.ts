@@ -144,12 +144,12 @@ describe('get_prompt', () => {
 });
 
 describe('compare_prompt_versions', () => {
-  const useLive = async (o: { success?: boolean; source?: 'api' | 'admin_test' } = {}) => {
+  const useLive = async (o: { success?: boolean; source?: 'api' | 'admin_test'; timedOut?: boolean } = {}) => {
     const live = await liveOf();
     await analyticsDb.db.insert(aiUsageEvents).values({
       requestId: crypto.randomUUID(), timestamp: new Date(Date.now() - 3_600_000), operation: 'chat', providerId: crypto.randomUUID(), providerKey: 'ollama', modelKey: 'm',
       inputTokens: 100, outputTokens: 10, totalTokens: 110, durationMs: 1000, timeToFirstToken: 400, success: o.success ?? true, source: o.source ?? 'api',
-      prompts: [{ step: STEP, templateId: live.id, version: live.version, source: 'system_default' }], requestMetadata: null,
+      prompts: [{ step: STEP, templateId: live.id, version: live.version, source: 'system_default' }], requestMetadata: o.timedOut ? { timedOut: true } : null,
     });
     return live;
   };
@@ -162,6 +162,16 @@ describe('compare_prompt_versions', () => {
     expect(out.data.versions).toEqual([expect.objectContaining({ templateId: live.id, version: 1, isLive: true, usedAs: 'live', calls: 2, medianTimeToFirstWordsMs: 400, p90TimeToFirstWordsMs: 400, avgInputTokens: 100, avgOutputTokens: 10, failureRate: 0 })]);
     expect(out.data.reading).toContain('Rates are 0 to 1');
     expect(out.data.explanation).toBeUndefined();
+  });
+
+  it('gives calls stopped by a time limit apart from failures, and says what that rate means', async () => {
+    await useLive();
+    await useLive({ success: false });
+    await useLive({ success: false, timedOut: true });
+    await useLive({ success: false, timedOut: true });
+    const out = await call('compare_prompt_versions', { step: STEP, days: 7 }, viewer);
+    expect(out.data.versions).toEqual([expect.objectContaining({ calls: 4, failureRate: 0.25, timedOutRate: 0.5 })]);
+    expect(out.data.reading).toContain('timedOutRate counts calls stopped by a time limit');
   });
 
   it('works from a version id, leaves tests out unless asked, and refuses a period that is not 7, 30 or 90', async () => {

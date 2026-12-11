@@ -24,7 +24,7 @@
  * and never blocks startup.
  */
 
-import { OPERATOR_CHOSEN_SQL } from '@/features/prompt-templates/prompt-template.operator-chosen';
+import { pendingShippedText } from '@/features/prompt-templates/prompt-template.pending-shipped';
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('upgrade-preflight');
@@ -35,7 +35,7 @@ export interface PreflightFinding {
     | 'inert_pipeline_config'
     | 'inert_agentic_loop_override'
     | 'unmigrated_agentic_config'
-    | 'stale_planner_template';
+    | 'newer_shipped_prompt';
   /** Human-readable explanation including what to do about it. */
   message: string;
   /** Affected experience slugs, capped for log readability. */
@@ -117,33 +117,20 @@ export async function collectUpgradeFindings(): Promise<PreflightFinding[]> {
     });
   }
 
-  // 4. A system default the operator promoted themselves, which a newer shipped
-  // default has since superseded.
-  //
-  // seedSystemDefaults() upgrades shipped defaults automatically by creating a new
-  // version and promoting it — but only when nobody chose the current one. Seeded
-  // rows carry neither createdBy nor promotedBy; a version a person wrote or made the
-  // default through the UI does. Overwriting that would discard a deliberate decision,
-  // so it is reported instead.
-  const operatorOwnedRows = await db.execute(sql`
-    SELECT step FROM prompt_templates
-    WHERE is_system_default = true
-      AND ${OPERATOR_CHOSEN_SQL}
-      AND step = 'turn_planner'
-      AND content NOT LIKE '%toolWorkflow%'
-  `);
-  const operatorOwned = extractColumn(operatorOwnedRows, 'step');
-  if (operatorOwned.length > 0) {
+  // 4. A prompt step whose default a person chose (wrote it, or made it live), while newer
+  // shipped text exists. Seeding leaves the chosen version live and saves the shipped text as a
+  // version that is not live; this names that version so an Admin can make it live.
+  const behind = (await pendingShippedText()).map(({ step, version }) =>
+    version == null ? step : `${step} (version ${version})`);
+  if (behind.length > 0) {
     findings.push({
-      code: 'stale_planner_template',
-      count: operatorOwned.length,
-      slugs: operatorOwned.slice(0, MAX_SLUGS_LOGGED),
+      code: 'newer_shipped_prompt',
+      count: behind.length,
+      slugs: behind.slice(0, MAX_SLUGS_LOGGED),
       message:
-        'The system default for these prompt steps was promoted manually, and a newer shipped default exists that ' +
-        'they predate — so it was left untouched rather than overwriting your choice. Tool-sequencing guidance still ' +
-        'applies (the planner appends it when a template omits it), but you cannot control its placement. ' +
-        'To adopt the new default, add {{toolWorkflow}} and {{personaInstructions}} to your version in ' +
-        'Prompt Templates.',
+        'A person chose the default for these prompt steps, and newer shipped text exists. The chosen version ' +
+        'stays live. The new text is saved as the version named next to each step. To use it, open the step in ' +
+        'Prompt Templates, compare the two versions and make the new one live.',
     });
   }
 

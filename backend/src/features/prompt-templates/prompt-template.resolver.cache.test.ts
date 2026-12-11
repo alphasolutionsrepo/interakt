@@ -9,13 +9,17 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { shippedDefaultFor } from './prompt-template.defaults';
+
 import { promptTemplates } from '@/db/schema/prompt-templates.schema';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
+import { reported, type LogLine } from '@/shared/test/log-recorder';
 
-import { shippedDefaultFor } from './prompt-template.defaults';
 
 let testDb: AppTestDb;
 vi.mock('@/db/index', () => ({ get db() { return testDb.db; } }));
+const logs = vi.hoisted(() => [] as LogLine[]);
+vi.mock('@/shared/logger/logger', async () => (await import('@/shared/test/log-recorder')).recordingLogger(logs));
 
 beforeAll(async () => { testDb = await createAppTestDb(); }, 60_000);
 afterAll(() => testDb.close());
@@ -32,6 +36,7 @@ const setContent = (content: string) =>
   testDb.db.update(promptTemplates).set({ content }).where(eq(promptTemplates.step, STEP));
 
 beforeEach(async () => {
+  logs.length = 0;
   await testDb.db.delete(promptTemplates);
   const shipped = shippedDefaultFor(STEP)!;
   await testDb.db.insert(promptTemplates).values({
@@ -99,6 +104,11 @@ describe('the template cache', () => {
     const select = vi.spyOn(testDb.db, 'select').mockImplementationOnce(() => { throw new Error('connection lost'); });
     expect(await resolver.resolveTemplate(STEP)).toBeNull();
     expect(select).toHaveBeenCalled();
+    // Logged as an error, with the error itself, so alerting sees it (the step falls back quietly)
+    const failed = reported(logs).filter((line) => line.message.includes('Could not look up the prompt template'));
+    expect(failed).toHaveLength(1);
+    expect(failed[0].level).toBe('error');
+    expect((failed[0].context.err as Error).message).toBe('connection lost');
     // The next turn asks again and gets the template
     expect((await resolver.resolveTemplate(STEP))?.content).toBe('first');
   });

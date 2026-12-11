@@ -165,7 +165,7 @@ const compareTool = readTool({
   name: 'compare_prompt_versions',
   title: 'Compare prompt versions',
   description:
-    'Shows how each version of a step\'s prompt performed over 7, 30 or 90 days: answers, time to first words (median and 90th percentile), tokens, how many failed and, for the AI summary, how often it could not answer. '
+    'Shows how each version of a step\'s prompt performed over 7, 30 or 90 days: answers, time to first words (median and 90th percentile), tokens, how many failed, how many were stopped by a time limit (query understanding\'s own or the whole chat turn\'s; not counted as failed) and, for the AI summary, how often it could not answer. '
     + 'Use it before making a version live, and to check that a new live version did better. Admin test chats are left out unless includeTests is true. A version with few answers says little.',
   inputSchema: z.object({
     ...which,
@@ -181,7 +181,7 @@ const compareTool = readTool({
       data: {
         ...results,
         stepLabel: labelOf(results.step),
-        ...(results.analyticsAvailable ? { reading: 'One row per version and way it was used: "live" (the live version), "experience prompt" (a prompt an experience chose for itself) or "shipped text". Rates are 0 to 1. Time to first words is only recorded for the AI summary.' } : { explanation: NO_ANALYTICS }),
+        ...(results.analyticsAvailable ? { reading: 'One row per version and way it was used: "live" (the live version), "experience prompt" (a prompt an experience chose for itself) or "shipped text". Rates are 0 to 1. failureRate counts errors; timedOutRate counts calls stopped by a time limit (query understanding\'s own, or the whole chat turn\'s), which may point to a slow prompt rather than a broken one. Time to first words is only recorded for the AI summary.' } : { explanation: NO_ANALYTICS }),
       },
     };
   },

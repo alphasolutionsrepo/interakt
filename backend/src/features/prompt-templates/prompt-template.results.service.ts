@@ -8,7 +8,10 @@
  * What a row counts:
  *  - calls: model calls that used the version. A call the visitor left (cancelled) is not counted:
  *    it has no finished answer to judge.
- *  - failureRate: calls that failed, of all calls.
+ *  - failureRate: calls that failed, of all calls. A call stopped by the caller's time limit
+ *    (query understanding's own, or the whole chat turn's, which may have been spent on other
+ *    steps) is not a failure: it is counted in timedOutRate, so a slow turn or version is not
+ *    mistaken for a broken prompt.
  *  - times and tokens: finished (successful) calls only.
  *  - timeToFirstWords: only calls that stream (the AI summary); null for the rest, which return
  *    the whole answer at once.
@@ -40,6 +43,7 @@ const SUMMARY_STEPS = ['search_summary', 'search_summary_request'];
 /** The metadata keys production writes (USAGE_METADATA), as fixed text in the query */
 const SUMMARY_OUTCOME_KEY = sql.raw(`'${USAGE_METADATA.summaryOutcome}'`);
 const CANCELLED_KEY = sql.raw(`'${USAGE_METADATA.cancelled}'`);
+const TIMED_OUT_KEY = sql.raw(`'${USAGE_METADATA.timedOut}'`);
 
 type Use = VersionResults['usedAs'];
 const USED_AS: Record<string, Use> = { override: 'experience prompt', inline_fallback: 'shipped text' };
@@ -53,6 +57,7 @@ interface Row {
   source: string | null;
   calls: number;
   failed: number;
+  timed_out: number;
   p50_ttft: number | null;
   p90_ttft: number | null;
   p50_duration: number | null;
@@ -86,7 +91,8 @@ async function getStepResultsByVersion(
       (p->>'version')::int AS version,
       p->>'source' AS source,
       COUNT(*)::int AS calls,
-      COUNT(*) FILTER (WHERE NOT e.success)::int AS failed,
+      COUNT(*) FILTER (WHERE NOT e.success AND COALESCE(e.request_metadata->>${TIMED_OUT_KEY}, '') <> 'true')::int AS failed,
+      COUNT(*) FILTER (WHERE NOT e.success AND e.request_metadata->>${TIMED_OUT_KEY} = 'true')::int AS timed_out,
       percentile_cont(0.5) WITHIN GROUP (ORDER BY e.time_to_first_token) FILTER (WHERE e.success AND e.time_to_first_token IS NOT NULL) AS p50_ttft,
       percentile_cont(0.9) WITHIN GROUP (ORDER BY e.time_to_first_token) FILTER (WHERE e.success AND e.time_to_first_token IS NOT NULL) AS p90_ttft,
       percentile_cont(0.5) WITHIN GROUP (ORDER BY e.duration_ms) FILTER (WHERE e.success) AS p50_duration,
@@ -139,6 +145,7 @@ export async function getPromptResults(
     avgInputTokens: average(row?.avg_input ?? null),
     avgOutputTokens: average(row?.avg_output ?? null),
     failureRate: row && row.calls > 0 ? row.failed / row.calls : null,
+    timedOutRate: row && row.calls > 0 ? row.timed_out / row.calls : null,
     noAnswerRate: isSummary && row && row.decided > 0 ? row.no_answer / row.decided : null,
   });
 

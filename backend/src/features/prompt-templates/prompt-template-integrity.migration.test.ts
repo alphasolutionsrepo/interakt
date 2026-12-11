@@ -156,12 +156,20 @@ describe('migration 0055: one number per version and one default per step', () =
     }
     await seedSystemDefaults();
 
+    // Full ids: a new version's id is random, and its last characters can match a fixture's
     const defaults = async (step: string) =>
-      (await rolledBack.query<{ id: string }>(`SELECT id FROM prompt_templates WHERE step = '${step}' AND is_system_default`)).rows.map((r) => r.id.slice(-2));
-    expect(await defaults('turn_planner')).toEqual(['21']); // the rollback stays
+      (await rolledBack.query<{ id: string; content: string }>(`SELECT id, content FROM prompt_templates WHERE step = '${step}' AND is_system_default`)).rows;
+    const shipped = (step: string) => SYSTEM_DEFAULT_TEMPLATES.find((t) => t.step === step)!.content;
+    expect((await defaults('turn_planner')).map((r) => r.id)).toEqual([`${A}21`]); // the rollback stays
+    // ...and the newer shipped text is saved once, as a version that is not live, for an Admin to choose
+    const notLive = (await rolledBack.query<{ content: string }>(`SELECT content FROM prompt_templates WHERE step = 'turn_planner' AND NOT is_system_default AND content = $1`, [shipped('turn_planner')])).rows;
+    expect(notLive).toHaveLength(1);
     // Untouched defaults (the highest version, or the only one) are upgraded to the shipped text
-    expect(await defaults('response_synthesis')).not.toEqual(['24']);
-    expect(await defaults('param_extraction')).not.toEqual(['25']);
+    for (const [step, old] of [['response_synthesis', `${A}24`], ['param_extraction', `${A}25`]]) {
+      const [now] = await defaults(step);
+      expect(now.id).not.toBe(old);
+      expect(now.content).toBe(shipped(step));
+    }
   });
 
   it('refuses a repeated version and a second default from then on', async () => {

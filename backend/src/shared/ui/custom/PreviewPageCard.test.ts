@@ -11,8 +11,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { PreviewPageCard } from './PreviewPageCard';
 
-import { STILL_OPEN_NOTE } from '@/features/preview-page/preview-link';
-
+import { UI_ACTIONS } from '@/features/access/ui-actions';
+import { RENEW_LABEL, RENEW_WARNING, STILL_OPEN_NOTE, STILL_OPEN_WHEN_EXPIRED_NOTE, STILL_OPEN_WHEN_OFF_NOTE } from '@/features/preview-page/preview-link';
 import { controlState, textOf } from '@/shared/test/rendered-controls';
 import { uiAccess } from '@/shared/test/ui-access-stub';
 
@@ -24,32 +24,87 @@ vi.mock('@/shared/ui/custom/CollapsibleCard', async () => {
   return { CollapsibleCard: ({ children, headerExtras }: { children?: unknown; headerExtras?: unknown }) => h('div', null, headerExtras as never, children as never) };
 });
 
-const dialog = vi.hoisted(() => ({ description: '' }));
-vi.mock('@/components/ui/confirmation-dialog', () => ({ ConfirmationDialog: (props: { description: string }) => ((dialog.description = props.description), null) }));
+const dialog = vi.hoisted(() => ({ description: '', all: [] as Array<{ title: string; description: string; onConfirm: () => void }> }));
+vi.mock('@/components/ui/confirmation-dialog', () => ({
+  ConfirmationDialog: (props: { title: string; description: string; onConfirm: () => void }) => {
+    dialog.all.push({ title: props.title, description: props.description, onConfirm: props.onConfirm });
+    // The preview link dialog is the first one drawn
+    if (!props.title.startsWith(RENEW_LABEL)) dialog.description = props.description;
+    return null;
+  },
+}));
 
 const TOKEN = 'T'.repeat(43);
 const future = () => new Date(Date.now() + 10 * 24 * 60 * 60 * 1000).toISOString();
 type Experience = Parameters<typeof PreviewPageCard>[0]['experience'];
-const render = (experience: Partial<Experience> = {}, kind: 'search' | 'chat' = 'search') =>
+type Handlers = Partial<Pick<Parameters<typeof PreviewPageCard>[0], 'turnOn' | 'turnOff' | 'turnOffAndRenewToken' | 'isChanging'>>;
+const render = (experience: Partial<Experience> = {}, kind: 'search' | 'chat' = 'search', handlers: Handlers = {}) =>
   renderToStaticMarkup(createElement(PreviewPageCard, {
     kind,
     experience: { name: 'Docs', isActive: true, isBuiltIn: false, previewToken: null, previewExpiresAt: null, ...experience },
     turnOn: async () => {},
     turnOff: async () => {},
+    turnOffAndRenewToken: async () => {},
     isChanging: false,
+    ...handlers,
   }));
 const on = (extra: Partial<Experience> = {}) => ({ previewToken: TOKEN, previewExpiresAt: '2027-01-06T10:00:00.000Z', ...extra });
 
 describe('the Preview page card', () => {
   it('says, wherever it offers to turn the page off, that people who opened it keep the experience until the token is regenerated', () => {
     uiAccess.asAdmin();
-    expect(STILL_OPEN_NOTE).toContain('Regenerate Token');
-    // Off: before it is turned on, and in the confirmation
-    expect(textOf(render())).toContain(`Turning it off ends the link at once. ${STILL_OPEN_NOTE}`);
+    expect(STILL_OPEN_NOTE).toContain(RENEW_LABEL);
+    // Off: the card has no one-step action then, so it points to the header's Regenerate Token
+    expect(textOf(render())).toContain(`Turning it off ends the link at once. ${STILL_OPEN_WHEN_OFF_NOTE}`);
+    expect(textOf(render())).not.toContain(RENEW_LABEL);
+    expect(STILL_OPEN_WHEN_OFF_NOTE).toContain('Regenerate Token');
+    // The confirmation to turn it on: once on, the card offers the one-step action
     expect(dialog.description).toContain(`the link stops working at once. ${STILL_OPEN_NOTE}`);
     // On: next to Turn off, and in the confirmation for a new link
     expect(textOf(render(on({ previewExpiresAt: future() })))).toContain(STILL_OPEN_NOTE);
     expect(dialog.description).toContain(STILL_OPEN_NOTE);
+  });
+
+  it('offers one action that turns the link off and makes a new access token, and the confirmation says what changes', () => {
+    uiAccess.hold('search-experiences:view', 'search-experiences:edit');
+    dialog.all.length = 0;
+    const html = render(on({ previewExpiresAt: future() }));
+    expect(controlState(html, { text: RENEW_LABEL })).toBe('open');
+    expect(controlState(render(), { text: RENEW_LABEL })).toBe('missing');
+    const renew = dialog.all.find((d) => d.title === `${RENEW_LABEL} for Docs?`)!;
+    expect(renew.description).toBe(RENEW_WARNING);
+    expect(RENEW_WARNING).toContain('stops working');
+    expect(RENEW_WARNING).toContain('embed code must be updated with the new token');
+  });
+
+  it('confirming the new access token runs only the one-step action, not turn on or turn off', () => {
+    uiAccess.asAdmin();
+    const calls: string[] = [];
+    dialog.all.length = 0;
+    render(on({ previewExpiresAt: future() }), 'search', {
+      turnOn: async () => { calls.push('on'); },
+      turnOff: async () => { calls.push('off'); },
+      turnOffAndRenewToken: async () => { calls.push('renew'); },
+    });
+    dialog.all.find((d) => d.title === `${RENEW_LABEL} for Docs?`)!.onConfirm();
+    expect(calls).toEqual(['renew']);
+    calls.length = 0;
+    dialog.all.find((d) => d.title === 'Make a new link for Docs?')!.onConfirm();
+    expect(calls).toEqual(['on']);
+  });
+
+  it('disables every button while a change is under way', () => {
+    uiAccess.asAdmin();
+    const html = render(on({ previewExpiresAt: future() }), 'search', { isChanging: true });
+    for (const text of ['Turn off', 'Make a new link', RENEW_LABEL]) expect(controlState(html, { text })).toBe('disabled');
+    expect(controlState(render({}, 'search', { isChanging: true }), { text: 'Turn on preview page' })).toBe('disabled');
+  });
+
+  it('locks that action for a role that may not edit, and holds it to both the token and the preview permission', () => {
+    uiAccess.hold('search-experiences:view');
+    expect(controlState(render(on({ previewExpiresAt: future() })), { text: RENEW_LABEL })).toBe('locked');
+    expect(UI_ACTIONS['search-experiences.token'].permission).toBe(UI_ACTIONS['search-experiences.preview'].permission);
+    expect(UI_ACTIONS['ai-experiences.token'].permission).toBe(UI_ACTIONS['ai-experiences.preview'].permission);
   });
 
   it('says Off and what turning it on does, with no link', () => {
@@ -95,6 +150,10 @@ describe('the Preview page card', () => {
     uiAccess.hold('search-experiences:view', 'search-experiences:edit');
     const html = render(on({ previewExpiresAt: '2026-01-01T00:00:00.000Z' }));
     expect(textOf(html)).toContain('The link expired on 1 January 2026 and no longer works. Turn it on again for a new link.');
+    // The renew action is offered here, so the card says what it is for
+    expect(textOf(html)).toContain(STILL_OPEN_WHEN_EXPIRED_NOTE);
+    expect(STILL_OPEN_WHEN_EXPIRED_NOTE).toContain(RENEW_LABEL);
+    expect(controlState(html, { text: RENEW_LABEL })).toBe('open');
     expect(html).not.toContain(`/preview/${TOKEN}`);
     expect(controlState(html, { text: 'Turn on again' })).toBe('open');
   });

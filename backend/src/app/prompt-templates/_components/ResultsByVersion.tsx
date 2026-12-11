@@ -33,16 +33,16 @@ export function ResultsTable({ results }: { results: PromptResults }) {
 
   return (
     <div className="space-y-2">
-      <Table>
+      <Table className="text-xs">
         <TableHeader>
-          <TableRow>
+          <TableRow className="[&>th]:h-auto [&>th]:py-2 [&>th]:whitespace-normal [&>th]:align-bottom">
             <TableHead>Version</TableHead>
             <TableHead className="text-right">Answers</TableHead>
             {columns.showTimeToFirstWords && <TableHead className="text-right">Time to first words</TableHead>}
             <TableHead className="text-right">Time to finish</TableHead>
-            <TableHead className="text-right">Words read (tokens)</TableHead>
-            <TableHead className="text-right">Words written (tokens)</TableHead>
+            <TableHead className="text-right">Tokens read / written</TableHead>
             <TableHead className="text-right">Failed</TableHead>
+            {columns.showTimedOut && <TableHead className="text-right">Ran out of time</TableHead>}
             {columns.showNoAnswer && <TableHead className="text-right">Could not answer</TableHead>}
           </TableRow>
         </TableHeader>
@@ -55,11 +55,16 @@ export function ResultsTable({ results }: { results: PromptResults }) {
                 {row.usedAsNote && <span className="ml-2 text-xs font-normal text-muted-foreground">{row.usedAsNote}</span>}
               </TableCell>
               <TableCell className="text-right">{row.calls}</TableCell>
-              {columns.showTimeToFirstWords && <TableCell className="text-right">{row.timeToFirstWords}</TableCell>}
+              {columns.showTimeToFirstWords && (
+                <TableCell className="text-right">
+                  {row.timeToFirstWords}
+                  {row.slowFirstWords && <div className="text-[10px] text-muted-foreground">{row.slowFirstWords}</div>}
+                </TableCell>
+              )}
               <TableCell className="text-right">{row.totalTime}</TableCell>
-              <TableCell className="text-right">{row.inputTokens}</TableCell>
-              <TableCell className="text-right">{row.outputTokens}</TableCell>
+              <TableCell className="text-right whitespace-nowrap">{row.tokens}</TableCell>
               <TableCell className="text-right">{row.failed}</TableCell>
+              {columns.showTimedOut && <TableCell className="text-right">{row.timedOut}</TableCell>}
               {columns.showNoAnswer && <TableCell className="text-right">{row.noAnswer}</TableCell>}
             </TableRow>
           ))}
@@ -70,6 +75,7 @@ export function ResultsTable({ results }: { results: PromptResults }) {
           ? 'Counts answers to visitors, plus admin test chats and the playground.'
           : 'Counts answers to visitors. Admin test chats and the playground are left out; switch on "Include admin tests" to add them.'}
         {' '}A prompt set on an experience is counted in its own row. Times are the middle value; answers a visitor left unfinished are not counted.
+        {columns.showTimedOut && ' "Ran out of time" counts calls stopped by a time limit, query understanding\'s own or the whole chat turn\'s; they are not counted as failed.'}
       </p>
     </div>
   );

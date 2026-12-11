@@ -25,11 +25,13 @@ vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({
   resolveTemplate: vi.fn().mockResolvedValue(null),
 }));
 
+import type { PipelineStreamEvent } from '../pipeline.types';
+
 import { runV2Pipeline } from './orchestrator';
 import type { V2PipelineInput, V2PipelineDeps } from './orchestrator';
+
 import { GOVERNED_POLICY, AUTONOMOUS_POLICY } from '@/features/ai-experience/execution-policy';
 import type { ExecutionPolicy } from '@/features/ai-experience/execution-policy';
-import type { PipelineStreamEvent } from '../pipeline.types';
 import type { ChatResult } from '@/features/ai-service/ai-service.types';
 
 // ============================================================================

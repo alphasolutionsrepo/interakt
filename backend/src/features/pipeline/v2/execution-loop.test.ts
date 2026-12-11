@@ -16,9 +16,11 @@ vi.mock('@/features/prompt-templates/prompt-template.resolver', () => ({
   resolveTemplate: vi.fn().mockResolvedValue(null),
 }));
 
-import { executeLoop } from './execution-loop';
+import type { PipelineStreamEvent } from '../pipeline.types';
+
 import { _buildSnapshot } from './action-steps/result-capture.step';
 import { _isEmptyResult, _relaxQueryForFilters } from './action-steps/zero-result-retry.step';
+import { executeLoop } from './execution-loop';
 import type { ExecutionLoopDeps } from './execution-loop';
 import type {
   ExecutionLoopInput,
@@ -26,7 +28,8 @@ import type {
   TurnPlan,
   PlannedAction,
 } from './v2.types';
-import type { PipelineStreamEvent } from '../pipeline.types';
+
+
 import type { ChatResult } from '@/features/ai-service/ai-service.types';
 
 // ============================================================================

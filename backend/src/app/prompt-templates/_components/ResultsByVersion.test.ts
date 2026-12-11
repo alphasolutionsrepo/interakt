@@ -27,7 +27,7 @@ import { ResultsByVersion, ResultsTable } from './ResultsByVersion';
 const version = (over: Partial<VersionResults>): VersionResults => ({
   templateId: 'tpl', version: 1, isLive: false, usedAs: 'live', calls: 0,
   medianTimeToFirstWordsMs: null, p90TimeToFirstWordsMs: null, medianDurationMs: null,
-  avgInputTokens: null, avgOutputTokens: null, failureRate: null, noAnswerRate: null, ...over,
+  avgInputTokens: null, avgOutputTokens: null, failureRate: null, timedOutRate: null, noAnswerRate: null, ...over,
 });
 const results = (versions: VersionResults[], days = 30): PromptResults => ({ step: 'search_summary', days, includesTests: false, analyticsAvailable: true, versions });
 const html = (r: PromptResults) => renderToStaticMarkup(createElement(ResultsTable, { results: r }));
@@ -40,23 +40,32 @@ const summaryVersions = [
 describe('results rows', () => {
   it('puts times, tokens and rates in plain units', () => {
     const { rows, columns } = resultRows(results(summaryVersions));
-    expect(columns).toEqual({ showNoAnswer: true, showTimeToFirstWords: true });
+    expect(columns).toEqual({ showNoAnswer: true, showTimeToFirstWords: true, showTimedOut: false });
     expect(rows[0]).toMatchObject({
       version: 'v3', isLive: true, calls: '1,234',
-      timeToFirstWords: '850 ms (slowest 1 in 10: 2.4 s)', totalTime: '4.2 s',
-      inputTokens: '1,520', outputTokens: '89', failed: '1.3%', noAnswer: '20%',
+      timeToFirstWords: '850 ms', slowFirstWords: 'slowest 1 in 10: 2.4 s', totalTime: '4.2 s',
+      tokens: '1,520 / 89', failed: '1.3%', noAnswer: '20%',
     });
-    expect(rows[1]).toMatchObject({ version: 'v2', isLive: false, timeToFirstWords: '1.2 s', failed: '0%', noAnswer: '50%' });
+    expect(rows[1]).toMatchObject({ version: 'v2', isLive: false, timeToFirstWords: '1.2 s', slowFirstWords: '', failed: '0%', noAnswer: '50%' });
   });
 
   it('shows a dash where nothing was measured and names the shipped text', () => {
     const { rows } = resultRows(results([version({ templateId: null, version: null, calls: 3 })]));
-    expect(rows[0]).toMatchObject({ version: 'Built-in text', timeToFirstWords: '–', totalTime: '–', failed: '–', noAnswer: '–' });
+    expect(rows[0]).toMatchObject({ version: 'Built-in text', timeToFirstWords: '–', totalTime: '–', tokens: '– / –', failed: '–', timedOut: '–', noAnswer: '–' });
   });
 
   it('leaves out the columns that do not apply to this prompt', () => {
     const { columns } = resultRows(results([version({ calls: 2, medianDurationMs: 800 })]));
-    expect(columns).toEqual({ showNoAnswer: false, showTimeToFirstWords: false });
+    expect(columns).toEqual({ showNoAnswer: false, showTimeToFirstWords: false, showTimedOut: false });
+  });
+
+  it('adds "Ran out of time" once a version has calls stopped by the time limit, apart from failures', () => {
+    const { rows, columns } = resultRows(results([
+      version({ isLive: true, version: 2, calls: 10, failureRate: 0.1, timedOutRate: 0.3 }),
+      version({ version: 1, calls: 4, failureRate: 0, timedOutRate: 0 }),
+    ]));
+    expect(columns.showTimedOut).toBe(true);
+    expect(rows.map((r) => [r.failed, r.timedOut])).toEqual([['10%', '30%'], ['0%', '0%']]);
   });
 });
 
@@ -68,6 +77,21 @@ describe('results table', () => {
     expect(out).toContain('Time to first words');
     expect(out).toContain('Could not answer');
     expect(out).toContain('Admin test chats and the playground are left out');
+  });
+
+  it('shows "Ran out of time" and says what it counts only when a version ran out of time', () => {
+    const timed = html(results([version({ isLive: true, version: 2, calls: 10, failureRate: 0, timedOutRate: 0.3 })]));
+    expect(timed).toContain('Ran out of time');
+    expect(timed).toContain('not counted as failed');
+    // Either time limit: query understanding's own, or the whole chat turn's
+    expect(timed).toContain('query understanding&#x27;s own or the whole chat turn&#x27;s');
+    expect(timed).toContain('30%');
+    const none = html(results(summaryVersions));
+    expect(none).not.toContain('Ran out of time');
+    // Tokens in one column, the slow end of the first words under the middle value
+    expect(none).toContain('Tokens read / written');
+    expect(none).toContain('1,520 / 89');
+    expect(none).toContain('slowest 1 in 10: 2.4 s');
   });
 
   it('says so in plain words when no version has any answers', () => {

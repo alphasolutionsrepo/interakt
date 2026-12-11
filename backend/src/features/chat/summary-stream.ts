@@ -26,9 +26,8 @@ import { AnswerGate, type GateEvent } from '@/features/chat/summary-answer-gate'
 import { CitationMarkerStripper } from '@/features/chat/summary-citation-markers';
 import { buildSummarySources, citedSources, type SummaryResultInput, type SummarySource } from '@/features/chat/summary-sources';
 import { formatFieldsForContext, summarySystemVariables } from '@/features/chat/prompt-builder';
-import { loadStepTemplate, promptSourceAttributes, promptUse, renderLoadedTemplate, type PromptSource } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { loadStepTemplateWithin, promptSourceAttributes, promptUse, renderLoadedTemplate, type PromptSource } from '@/features/prompt-templates/prompt-template.step-prompt';
 import { SEARCH_SUMMARY_NO_ANSWER_RULE } from '@/features/prompt-templates/prompt-template.defaults';
-import type { PromptTemplateStep } from '@/features/prompt-templates/prompt-template.types';
 import { resolveSummaryLanguage, summaryLanguageLine } from '@/features/chat/summary-language';
 import { selectFieldPassages } from '@/features/chat/summary-context';
 import { runningSummary, startSummaryRun, storedSummary, summaryKey, type SummaryRun } from '@/features/chat/summary-reuse';
@@ -42,6 +41,10 @@ const SUMMARY_TEMPERATURE = 0.3;
 /** What a visitor is told when no place for a model call came free in time (the widget shows its "isn't available right now" note on any error) */
 export const SUMMARY_BUSY_MESSAGE = "The AI summary isn't available right now.";
 export const SUMMARY_BUSY_CODE = 'SUMMARY_BUSY';
+/** How long the two summary prompt templates may take to read before the shipped text is used (the model call must not wait on the database) */
+export const SUMMARY_PROMPT_LOAD_MS = 1500;
+/** A shared run that failed, as joiners and replays see it: plain, and not mistaken for "busy" */
+export const SUMMARY_FAILED_CODE = 'SUMMARY_FAILED';
 
 // ============================================================================
 // SUMMARY STREAM
@@ -100,8 +103,13 @@ export async function prepareSummary(
 ): Promise<PreparedSummary> {
   const summaryConfig = experience.aiConfig.summary;
 
+  // Both live templates, read together and each within one short limit (the shipped text when slower)
+  const [systemTemplate, requestTemplate] = await Promise.all([
+    loadStepTemplateWithin('search_summary', SUMMARY_PROMPT_LOAD_MS),
+    loadStepTemplateWithin('search_summary_request', SUMMARY_PROMPT_LOAD_MS),
+  ]);
   // The system part: the live "AI summary" prompt template, filled in from the experience's settings
-  const system = await renderSearchPrompt('search_summary', summarySystemVariables(experience));
+  const system = renderLoadedTemplate('search_summary', undefined, systemTemplate, summarySystemVariables(experience));
 
   // Build the user prompt with search results
   // Cast validated.results to the expected type - Zod ensures these are present
@@ -111,7 +119,7 @@ export async function prepareSummary(
   const sources = buildSummarySources(resultsForPrompt, experience.displayConfig);
   // The request part: the live "AI summary request" template. Both are part of the messages the
   // reuse key hashes, so a new live version of either gives fresh answers, never a stored old one.
-  const request = await renderSearchPrompt('search_summary_request', summaryRequestVariables(
+  const request = renderLoadedTemplate('search_summary_request', undefined, requestTemplate, summaryRequestVariables(
     validated.query,
     resultsForPrompt,
     validated.totalResults,
@@ -376,7 +384,7 @@ export async function prepareSummary(
       // Joiners and replays get the plain error, whoever started the run (an admin or MCP caller may be told more)
       if (!isCancelled()) {
         const own: ChatStreamEvent = { type: 'error', ...describeError(error, 500, { operation: 'summaryStream', experienceId: experience.id }).body };
-        const shared: ChatStreamEvent = { type: 'error', error: SUMMARY_BUSY_MESSAGE, code: SUMMARY_BUSY_CODE };
+        const shared: ChatStreamEvent = { type: 'error', error: SUMMARY_BUSY_MESSAGE, code: SUMMARY_FAILED_CODE };
         run.writeError(encoder.encode(`data: ${JSON.stringify(own)}\n\n`), encoder.encode(`data: ${JSON.stringify(shared)}\n\n`));
       }
       await finish();
@@ -401,11 +409,6 @@ function toDocumentReference(source: SummarySource): DocumentReference {
 // ============================================================================
 // PROMPT
 // ============================================================================
-
-/** A search step's prompt: its live template (the shipped default when none is stored) filled in */
-async function renderSearchPrompt(step: PromptTemplateStep, variables: Record<string, string | undefined>) {
-  return renderLoadedTemplate(step, undefined, await loadStepTemplate(step), variables);
-}
 
 function requestSourceAttributes(source: PromptSource) {
   return {

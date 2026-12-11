@@ -118,4 +118,26 @@ describe('the prompt on the usage row of a query understanding call', () => {
             [{ step: 'query_rewrite', templateId: null, version: null, source: 'inline_fallback' }],
         ]));
     });
+
+    it('records a model call stopped by the time limit as timed out, not as a call a visitor cancelled', async () => {
+        // The model never answers; fetch rejects with the abort reason, as the real one does
+        vi.stubGlobal('fetch', vi.fn((_url: unknown, init?: RequestInit) => new Promise((_, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal!.reason));
+        })));
+        const slow = { ...config, queryUnderstanding: { ...config.queryUnderstanding, timeoutMs: 300 } } as SearchExperienceAIConfig;
+
+        await applyQueryInterpretation({ query: 'waterproof jackets under 200', clientFilters: undefined, searchIndexId: `idx-u-${++counter}`, aiConfig: slow, experienceId: `exp-u-${counter}` });
+        await rewriteQueryForExternalSearch({ query: 'how do I apply for financial aid as a transfer student', aiConfig: slow, experienceId: `exp-ur-${++counter}` });
+
+        const rows = await vi.waitFor(async () => {
+            const r = await stored();
+            expect(r).toHaveLength(2);
+            return r;
+        }, { timeout: 5_000 });
+        for (const row of rows) {
+            expect(row.success).toBe(false);
+            expect(row.requestMetadata).toMatchObject({ timedOut: true });
+            expect(row.requestMetadata).not.toHaveProperty('cancelled');
+        }
+    });
 });
