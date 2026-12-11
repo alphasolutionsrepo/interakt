@@ -275,6 +275,22 @@ export class StreamStalledError extends AdapterError {
 }
 
 /**
+ * The provider closed the connection before the stream finished (the read failed, nobody here
+ * cancelled it). AI gateways do this when a key's token quota or request limit is used up: some
+ * check it only after answering 200, so all they can do then is drop the connection.
+ */
+export class StreamBrokenError extends AdapterError {
+    /** Stored on the usage row, so these failures can be counted apart from the rest */
+    readonly code = 'CONNECTION_CLOSED';
+    constructor(providerKey: string, cause?: Error) {
+        super('The provider closed the connection before the answer finished', providerKey, undefined, true, cause);
+    }
+}
+
+/** A read that failed because this side aborted it (a cancel or a time limit), not the provider */
+const isAbort = (error: unknown) => error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError');
+
+/**
  * Read a provider's streaming response body as text.
  *
  * A caller that stops early (a summary the visitor cancelled) closes the body,
@@ -323,7 +339,11 @@ function readWithin(
         const timer = setTimeout(() => reject(new StreamStalledError(providerKey, ms)), ms);
         reader.read().then(
             (result) => { clearTimeout(timer); resolve(result); },
-            (error: unknown) => { clearTimeout(timer); reject(error); },
+            (error: unknown) => {
+                clearTimeout(timer);
+                // Ours to explain only when the provider broke it off: a cancel stays a cancel
+                reject(isAbort(error) || error instanceof AdapterError ? error : new StreamBrokenError(providerKey, error instanceof Error ? error : undefined));
+            },
         );
     });
 }

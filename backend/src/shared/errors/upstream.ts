@@ -24,6 +24,7 @@ export type UpstreamCode =
     | 'UPSTREAM_DIMENSION_MISMATCH'
     | 'UPSTREAM_READ_ONLY'
     | 'UPSTREAM_TIMEOUT'
+    | 'UPSTREAM_CONNECTION_CLOSED'
     | 'UPSTREAM_UNAVAILABLE'
     | 'UPSTREAM_ERROR';
 
@@ -96,6 +97,11 @@ const COPY: Record<UpstreamCode, { status: number; message: string; hint?: strin
         status: 504,
         message: "{provider} didn't respond in time.",
         hint: 'Try again. For large jobs, try fewer documents at a time.',
+    },
+    UPSTREAM_CONNECTION_CLOSED: {
+        status: 502,
+        message: '{provider} closed the connection before answering.',
+        hint: "AI gateways do this when the key's token quota or request limit is used up. Check the key's usage limits with whoever runs {provider}, then try again.",
     },
     UPSTREAM_UNAVAILABLE: {
         status: 503,
@@ -227,6 +233,8 @@ function codeFor(status: number | undefined, rawText: string): UpstreamCode {
     }
     if (/dimension/.test(text) && /vector|embedding|dims/.test(text)) return 'UPSTREAM_DIMENSION_MISMATCH';
     if (/insufficient_quota|quota exceeded|exceeded your current quota|out of quota/.test(text)) return 'UPSTREAM_QUOTA';
+    // A stream the provider broke off (StreamBrokenError): it gave no status or reason
+    if (/closed the connection before the answer finished/.test(text)) return 'UPSTREAM_CONNECTION_CLOSED';
     if (status === 429 || /rate.?limit|too many requests/.test(text)) return 'UPSTREAM_RATE_LIMITED';
     if (status === 401 || status === 403 || /unauthorized|forbidden|authentication|invalid api key|access denied/.test(text)) return 'UPSTREAM_AUTH';
     if (status === 408 || status === 504 || /timed? ?out|etimedout|timeout/.test(text)) return 'UPSTREAM_TIMEOUT';
