@@ -24,7 +24,7 @@ import { ADMIN_ROLE_ID, ALL_PERMISSIONS, PROMPT_DEFAULT_REFUSAL, effectivePermis
 import type { UserAccess } from '@/features/access/user-access';
 import * as repo from '@/features/prompt-templates/prompt-template.repository';
 import { invalidateTemplateCache } from '@/features/prompt-templates/prompt-template.resolver';
-import { rollbackSystemDefault, seedSystemDefaults } from '@/features/prompt-templates/prompt-template.service';
+import { LIVE_CHANGED_MEANWHILE, rollbackSystemDefault, seedSystemDefaults } from '@/features/prompt-templates/prompt-template.service';
 import { STEP_GROUPS, STEP_LABELS } from '@/features/prompt-templates/prompt-template.step-labels';
 import { createAnalyticsTestDb, type AnalyticsTestDb } from '@/shared/test/analytics-test-db';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
@@ -164,6 +164,13 @@ describe('compare_prompt_versions', () => {
     expect(out.data.explanation).toBeUndefined();
   });
 
+  it('says, for the AI summary only, that summaries shown again or shared make no model call and are not counted', async () => {
+    const note = 'a summary shown again for the same search, or shared with an identical request, makes no model call and is not counted';
+    expect((await call('compare_prompt_versions', { step: STEP }, viewer)).data.reading).toContain(note);
+    expect((await call('compare_prompt_versions', { step: 'search_summary_request' }, viewer)).data.reading).toContain(note);
+    expect((await call('compare_prompt_versions', { step: 'query_rewrite' }, viewer)).data.reading).not.toContain(note);
+  });
+
   it('gives calls stopped by a time limit apart from failures, and says what that rate means', async () => {
     await useLive();
     await useLive({ success: false });
@@ -298,6 +305,25 @@ describe('make_prompt_version_live', () => {
     const first = await call('make_prompt_version_live', { templateId: id });
     await rollbackSystemDefault(third, ADMIN_ID);
     await expect(call('make_prompt_version_live', { templateId: id, confirm: first.data.confirm })).rejects.toThrow(/no longer valid/);
+    expect((await liveOf()).id).toBe(third);
+  });
+
+  it('changes nothing when another version is made live between its own check and the change', async () => {
+    const live = await liveOf();
+    const id = await saveSecond();
+    const third = await saveSecond('A third line.');
+    const first = await call('make_prompt_version_live', { templateId: id });
+    // Another Admin makes the third version live just after this call read the live version
+    const read = vi.spyOn(repo, 'getSystemDefault').mockImplementationOnce(async () => {
+      await rollbackSystemDefault(third, ADMIN_ID);
+      return live;
+    });
+    try {
+      await expect(call('make_prompt_version_live', { templateId: id, confirm: first.data.confirm })).rejects.toThrow(LIVE_CHANGED_MEANWHILE);
+      expect(read).toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
     expect((await liveOf()).id).toBe(third);
   });
 

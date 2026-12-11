@@ -19,7 +19,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { SYSTEM_DEFAULT_TEMPLATES, shippedDefaultFor } from './prompt-template.defaults';
 import * as repo from './prompt-template.repository';
 import { invalidateTemplateCache, resolveTemplate } from './prompt-template.resolver';
-import { seedSystemDefaults } from './prompt-template.service';
+import { LIVE_CHANGED_MEANWHILE, rollbackSystemDefault, seedSystemDefaults } from './prompt-template.service';
 
 import * as overrideStepRoute from '@/app/api/ai-experiences/[id]/prompt-overrides/[step]/route';
 import * as overrideRoute from '@/app/api/ai-experiences/[id]/prompt-overrides/route';
@@ -665,6 +665,33 @@ describe('the database keeps one default and one number per step', () => {
     await expect(insert(5, true)).rejects.toThrow();
     await expect(insert(1, false)).rejects.toThrow();
     await expect(insert(5, false)).resolves.toBeDefined();
+  });
+});
+
+describe('making a version live only while the live one is the one the caller saw', () => {
+  it('changes nothing and says why when another version went live, or when one is live where none was expected; goes ahead otherwise', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const v2 = await storeText(v1, plannerText('Second.'));
+    const v3 = await storeText(v1, plannerText('Third.'));
+    await expect(rollbackSystemDefault(v3.id, admin, { onlyIfLiveIs: v2.id })).rejects.toThrow(LIVE_CHANGED_MEANWHILE);
+    await expect(rollbackSystemDefault(v3.id, admin, { onlyIfLiveIs: null })).rejects.toThrow(LIVE_CHANGED_MEANWHILE);
+    expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([v1.id]);
+    expect((await repo.getById(v3.id))!.promotedBy).toBeNull();
+
+    await rollbackSystemDefault(v3.id, admin, { onlyIfLiveIs: v1.id });
+    expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([v3.id]);
+  });
+
+  it('with no live version, goes ahead only when none was expected', async () => {
+    await seedSystemDefaults();
+    const [v1] = await rows(PLANNER);
+    const v2 = await storeText(v1, plannerText('Second.'));
+    await testDb.db.update(promptTemplates).set({ isSystemDefault: false }).where(eq(promptTemplates.step, PLANNER as never));
+    await expect(rollbackSystemDefault(v2.id, admin, { onlyIfLiveIs: v1.id })).rejects.toThrow(LIVE_CHANGED_MEANWHILE);
+    expect(await defaultOf(PLANNER)).toEqual([]);
+    await rollbackSystemDefault(v2.id, admin, { onlyIfLiveIs: null });
+    expect((await defaultOf(PLANNER)).map((r) => r.id)).toEqual([v2.id]);
   });
 });
 

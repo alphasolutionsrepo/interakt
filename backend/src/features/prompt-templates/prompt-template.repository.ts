@@ -194,9 +194,27 @@ async function promote(tx: Tx, id: string, step: string, promotedBy?: string) {
   return row;
 }
 
-export async function setSystemDefault(id: string, step: string, promotedBy?: string) {
-  const row = await retryOnDuplicate(() => db.transaction((tx) => promote(tx, id, step, promotedBy)));
+/**
+ * Make a version the step's default. `onlyIfDefaultIs` makes it conditional, as in
+ * createNextVersion: the default row is locked and the change is made only while the default is
+ * still that version (null: while the step has none). Returns null when the condition no longer holds.
+ */
+export async function setSystemDefault(id: string, step: string, promotedBy?: string, options: { onlyIfDefaultIs?: string | null } = {}) {
+  const row = await retryOnDuplicate(() => db.transaction(async (tx) => {
+    if (options.onlyIfDefaultIs !== undefined && !(await defaultStillIs(tx, step, options.onlyIfDefaultIs))) return null;
+    return promote(tx, id, step, promotedBy);
+  }));
   return row;
+}
+
+/** Locks the step's default row (until the transaction ends) and says whether it is still `expectedId`; null expects none */
+async function defaultStillIs(tx: Tx, step: string, expectedId: string | null) {
+  const [current] = await tx
+    .select({ id: promptTemplates.id })
+    .from(promptTemplates)
+    .where(and(eq(promptTemplates.step, step as any), eq(promptTemplates.isSystemDefault, true)))
+    .for('update');
+  return (current?.id ?? null) === expectedId;
 }
 
 /** Tries a few times when two writers collide on the unique indexes; the next try sees the other's row. */
@@ -224,14 +242,7 @@ export async function createNextVersion(
   options: { promote?: { by?: string }; onlyIfDefaultIs?: string } = {},
 ) {
   const row = await retryOnDuplicate(() => db.transaction(async (tx) => {
-    if (options.onlyIfDefaultIs) {
-      const [current] = await tx
-        .select({ id: promptTemplates.id })
-        .from(promptTemplates)
-        .where(and(eq(promptTemplates.step, data.step), eq(promptTemplates.isSystemDefault, true)))
-        .for('update');
-      if (current?.id !== options.onlyIfDefaultIs) return null;
-    }
+    if (options.onlyIfDefaultIs && !(await defaultStillIs(tx, data.step, options.onlyIfDefaultIs))) return null;
 
     const created = await insertNumbered(tx, data, false);
 

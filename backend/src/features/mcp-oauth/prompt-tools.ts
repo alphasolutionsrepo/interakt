@@ -34,12 +34,13 @@ import { diffPromptText } from '@/features/prompt-templates/prompt-template.diff
 import * as repo from '@/features/prompt-templates/prompt-template.repository';
 import { RESULT_PERIOD_DAYS, DEFAULT_RESULT_DAYS } from '@/features/prompt-templates/prompt-template.results.constants';
 import { getPromptResults } from '@/features/prompt-templates/prompt-template.results.service';
+import { SUMMARY_PROMPT_STEPS } from '@/features/prompt-templates/prompt-template.results.types';
 import { createVersion, rollbackSystemDefault } from '@/features/prompt-templates/prompt-template.service';
 import { STEP_GROUPS, STEP_LABELS } from '@/features/prompt-templates/prompt-template.step-labels';
 import type { PromptTemplate, PromptTemplateStep } from '@/features/prompt-templates/prompt-template.types';
 import { MAX_TEMPLATE_LENGTH } from '@/features/prompt-templates/prompt-template.syntax';
 import { PROMPT_TEMPLATE_STEPS } from '@/features/prompt-templates/prompt-template.validation';
-import { NotFoundError, ValidationError } from '@/shared/errors/app-error';
+import { ConflictError, NotFoundError, ValidationError } from '@/shared/errors/app-error';
 import { isUuidShape } from '@/shared/utils/uuid';
 import { z } from '@/shared/validation/zod';
 
@@ -160,6 +161,8 @@ const getPromptTool = readTool({
 // ── compare_prompt_versions ──────────────────────────────────────────────────
 
 const NO_ANALYTICS = 'This Interakt has no analytics database set up, so how each version performed is not recorded and cannot be compared. That does not mean nobody used the prompt.';
+/** For the AI summary's prompts: what the number of calls leaves out */
+const REUSED_NOT_COUNTED = ' For the AI summary, calls are the summaries the model wrote: a summary shown again for the same search, or shared with an identical request, makes no model call and is not counted.';
 
 const compareTool = readTool({
   name: 'compare_prompt_versions',
@@ -181,7 +184,7 @@ const compareTool = readTool({
       data: {
         ...results,
         stepLabel: labelOf(results.step),
-        ...(results.analyticsAvailable ? { reading: 'One row per version and way it was used: "live" (the live version), "experience prompt" (a prompt an experience chose for itself) or "shipped text". Rates are 0 to 1. failureRate counts errors; timedOutRate counts calls stopped by a time limit (query understanding\'s own, or the whole chat turn\'s), which may point to a slow prompt rather than a broken one. Time to first words is only recorded for the AI summary.' } : { explanation: NO_ANALYTICS }),
+        ...(results.analyticsAvailable ? { reading: `One row per version and way it was used: "live" (the live version), "experience prompt" (a prompt an experience chose for itself) or "shipped text". Rates are 0 to 1. failureRate counts errors; timedOutRate counts calls stopped by a time limit (query understanding\'s own, or the whole chat turn\'s), which may point to a slow prompt rather than a broken one. Time to first words is only recorded for the AI summary.${SUMMARY_PROMPT_STEPS.includes(results.step) ? REUSED_NOT_COUNTED : ''}` } : { explanation: NO_ANALYTICS }),
       },
     };
   },
@@ -290,7 +293,14 @@ const makeLiveTool = setupTool({
 
     const typed = readCode(input.confirm);
     if (!typed || !record || record.codeHash !== sha(typed) || record.fingerprint !== fingerprint) throw new ToolRefusal(NOT_VALID);
-    const promoted = await rollbackSystemDefault(target.id, access.userId);
+    // Only while the live version is still the one the preview showed: another Admin may have made one live since
+    let promoted;
+    try {
+      promoted = await rollbackSystemDefault(target.id, access.userId, { onlyIfLiveIs: current?.id ?? null });
+    } catch (error) {
+      if (error instanceof ConflictError) throw new ToolRefusal(error.message);
+      throw error;
+    }
     const done = (promoted as { warnings?: string[] }).warnings ?? warnings;
     return {
       data: {
