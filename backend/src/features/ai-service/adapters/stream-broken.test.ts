@@ -34,7 +34,7 @@ async function dropsAfter(before: string, contentType: string): Promise<string> 
 }
 
 const request = { messages: [{ role: 'user' as const, content: 'hi' }] };
-const config = (baseUrl: string) => ({ baseUrl, apiKey: 'k', modelKey: 'm', timeout: 10_000, settings: {}, capabilities: {}, providerKey: 'campus-gateway' });
+const config = (baseUrl: string) => ({ baseUrl, apiKey: 'k', modelKey: 'm', timeout: 10_000, settings: {}, capabilities: {}, providerKey: 'test-gateway' });
 
 async function read(stream: AsyncIterable<{ content: string }>) {
   const text: string[] = [];
@@ -58,7 +58,7 @@ describe.each([
     const { text, error } = await read(adapter().streamChat(request, config(baseUrl)));
     expect(text).toBe('');
     expect(error).toBeInstanceOf(StreamBrokenError);
-    expect(error).toMatchObject({ providerKey: 'campus-gateway', code: 'CONNECTION_CLOSED', message: 'The provider closed the connection before the answer finished' });
+    expect(error).toMatchObject({ providerKey: 'test-gateway', code: 'CONNECTION_CLOSED', message: 'The provider closed the connection before the answer finished' });
   });
 
   it('partway: keeps the text so far and ends the same way', async () => {
@@ -100,17 +100,17 @@ describe('a read that fails for another reason', () => {
 
   it('is passed on as it is: a cancel with its own reason, or any other error', async () => {
     for (const reason of [new Error('visitor left'), Object.assign(new Error('time is up'), { name: 'TimeoutError' })]) {
-      await expect(drain(parseSSEStream(failing(reason), 'campus-gateway', new StreamSilenceLimit(10_000)))).rejects.toBe(reason);
+      await expect(drain(parseSSEStream(failing(reason), 'test-gateway', new StreamSilenceLimit(10_000)))).rejects.toBe(reason);
     }
   });
 
   it('stays a cancel when a cancel sits under a terminated read', async () => {
     const wrapped = Object.assign(new TypeError('terminated'), { cause: Object.assign(new Error('aborted'), { name: 'AbortError' }) });
-    await expect(drain(parseSSEStream(failing(wrapped), 'campus-gateway', new StreamSilenceLimit(10_000)))).rejects.toBe(wrapped);
+    await expect(drain(parseSSEStream(failing(wrapped), 'test-gateway', new StreamSilenceLimit(10_000)))).rejects.toBe(wrapped);
   });
 
   it('is the provider\'s doing when the socket was reset', async () => {
     const reset = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
-    await expect(drain(parseSSEStream(failing(reset), 'campus-gateway', new StreamSilenceLimit(10_000)))).rejects.toBeInstanceOf(StreamBrokenError);
+    await expect(drain(parseSSEStream(failing(reset), 'test-gateway', new StreamSilenceLimit(10_000)))).rejects.toBeInstanceOf(StreamBrokenError);
   });
 });
