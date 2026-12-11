@@ -104,6 +104,9 @@ describe('classifyUpstream', () => {
         const said = new AdapterError('The provider closed the connection before the answer finished', 'openai', 500, true,
             Object.assign(new Error('terminated'), { code: 'CONNECTION_CLOSED' }));
         expect(classifyUpstream(said)?.code).not.toBe('UPSTREAM_CONNECTION_CLOSED');
+        // A plain or database error with that code isn't one: no provider is named
+        expect(classifyUpstream(Object.assign(new Error('terminated'), { code: 'CONNECTION_CLOSED' }))).toBeUndefined();
+        expect(classifyUpstream(Object.assign(new Error('Connection terminated'), { name: 'DatabaseError', code: 'CONNECTION_CLOSED' }))).toBeUndefined();
     });
 
     it('falls back to a general provider error', () => {

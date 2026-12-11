@@ -67,6 +67,20 @@ describe.each(['ollama', 'openai'])('a %s provider that closes the connection', 
     expect(usage.trackUsage.mock.calls[0][0]).toMatchObject({ success: false, errorCode: 'CONNECTION_CLOSED' });
   });
 
+  it('dropped before any text, then answered: the retry gives the whole answer and a successful usage row', async () => {
+    provider.key = key;
+    const k = key as 'ollama' | 'openai';
+    const fetch = droppingModel();
+    const answer = { ollama: `${firstWords.ollama}{"message":{"content":""},"done":true}\n`, openai: `${firstWords.openai}data: [DONE]\n\n` };
+    fetch.mockImplementationOnce(fetch.getMockImplementation()!).mockImplementationOnce(async () => new Response(answer[k]));
+    const text: string[] = [];
+    for await (const chunk of streamChat([{ role: 'user', content: 'hi' }], { providerId: 'prov-1', modelId: 7 })) text.push(chunk.content);
+    expect(text.join('')).toBe('Linen ');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(usage.trackUsage.mock.calls[0][0]).toMatchObject({ success: true });
+    expect(usage.trackUsage.mock.calls[0][0].errorCode).toBeUndefined();
+  });
+
   it('partway: keeps the text so far, is not tried again (that would repeat it), and records CONNECTION_CLOSED', async () => {
     provider.key = key;
     const fetch = droppingModel(firstWords[key as 'ollama' | 'openai']);
