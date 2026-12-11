@@ -184,6 +184,20 @@ describe('the fields the summary reads (summary.contextFields)', () => {
     }
   });
 
+  it('keeps the flat dotted keys under a ticked parent field', async () => {
+    const flat = { query: 'opening hours', results: [{ id: 'p1', index: { id: 'i', name: 'i' }, fields: { name: 'Library', 'specs.sku': 'SKU-9', skuList: 'SKU-1' } }] } as never;
+    const prepared = await prepareSummary(withFields(['specs']) as never, flat);
+    await drain(prepared.stream());
+    expect(model.sent.at(-1)![1].content).toContain('SKU-9');
+    expect(model.sent.at(-1)![1].content).not.toContain('SKU-1');
+  });
+
+  it('still writes a summary from the titles when a result has none of the ticked fields', async () => {
+    const sent = await requestSent(withFields(['notAField']));
+    expect(sent).toContain('[1] Library');
+    expect(sent).not.toContain('Open 9 to 5');
+  });
+
   it('gives a new answer, not the stored one, once the fields change', async () => {
     const exp = withFields();
     const first = await prepareSummary(exp as never, wide());

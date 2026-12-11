@@ -423,12 +423,14 @@ function requestSourceAttributes(source: PromptSource) {
  * Each result with only the named fields, in the order the result has them. No names (unset or
  * empty) keeps every field. A name a result does not have is skipped. A dotted name (specs.sku)
  * matches the result's field of that name, or the object it sits in when the engine returns it
- * nested ({ specs: { sku } }): the whole object is then kept, never nothing.
+ * nested ({ specs: { sku } }): the whole object is then kept, never nothing. A ticked parent
+ * (specs) keeps its flat dotted keys (specs.sku) too.
  */
 export function withContextFields(results: SummaryResultInput[], names?: string[]): SummaryResultInput[] {
   if (!names?.length) return results;
   const keep = new Set(names);
-  const keepsKey = (key: string) => keep.has(key) || names.some((name) => name.startsWith(`${key}.`));
+  // The field itself, the object a ticked dotted field sits in, or a flat key under a ticked parent (specs.sku under specs)
+  const keepsKey = (key: string) => keep.has(key) || names.some((name) => name.startsWith(`${key}.`) || key.startsWith(`${name}.`));
   return results.map((r) => ({ ...r, fields: Object.fromEntries(Object.entries(r.fields).filter(([key]) => keepsKey(key))) }));
 }
 

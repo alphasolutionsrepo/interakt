@@ -12,13 +12,15 @@ vi.mock('./search-experience.repository', () => ({
   getSearchExperienceById: vi.fn(),
   isSlugUnique: vi.fn(async () => true),
   updateSearchExperience: vi.fn(async (_id: string, data: unknown) => data),
+  externalIndexExists: vi.fn(async () => true),
+  createSearchExperienceWithIndexes: vi.fn(async (data: unknown) => ({ id: 'new', indexes: [], externalSources: [], ...(data as object) })),
 }));
 vi.mock('./search-experience.cache', () => ({ invalidateExperience: vi.fn(async () => {}) }));
 vi.mock('@/features/telemetry', () => ({ setExperienceTelemetryOverride: vi.fn() }));
 vi.mock('@/features/global-settings', () => ({ getHybridSearchDefaults: vi.fn(async () => ({})) }));
 
 import * as repository from './search-experience.repository';
-import { updateSearchExperience } from './search-experience.service';
+import { createSearchExperience, updateSearchExperience } from './search-experience.service';
 
 const saved = (contextFields?: string[]) => ({
   id: 'exp', slug: 'site', accessToken: 'tok', searchConfig: {}, toolsConfig: {},
@@ -58,5 +60,17 @@ describe('saving the fields the AI summary reads', () => {
     const many = Array.from({ length: 201 }, (_, i) => `f${i}`);
     await expect(updateSearchExperience('exp', { aiConfig: { summary: { enabled: true, maxResultsForContext: 10, contextFields: many } } } as never, 'admin')).rejects.toThrow();
     expect(repository.updateSearchExperience).not.toHaveBeenCalled();
+  });
+});
+
+describe('creating an experience with the fields the AI summary reads', () => {
+  it('stores the list given at creation', async () => {
+    await createSearchExperience({
+      name: 'Shop', slug: 'shop',
+      externalSources: [{ dataSourceId: '6f9619ff-8b86-4d11-b42d-00c04fc964ff' }],
+      aiConfig: { enabled: true, providerId: null, modelId: null, summary: { enabled: true, maxResultsForContext: 10, contextFields: ['name', 'price'] } },
+    } as never, 'admin');
+    const created = vi.mocked(repository.createSearchExperienceWithIndexes).mock.lastCall?.[0] as unknown as { aiConfig: { summary: Record<string, unknown> } };
+    expect(created.aiConfig.summary.contextFields).toEqual(['name', 'price']);
   });
 });
