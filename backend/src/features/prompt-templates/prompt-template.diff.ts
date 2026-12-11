@@ -3,7 +3,8 @@
 /**
  * A short account of how one prompt text differs from another: how many lines were added and
  * removed, and a few of each. Lines are compared as a set of lines with counts (a line moved
- * to another place is not a change; one repeated more or fewer times is). No server imports.
+ * to another place is not counted as added or removed; one repeated more or fewer times is).
+ * A text whose only change is the order of its lines, or its spacing, says so. No server imports.
  */
 
 export interface PromptTextDiff {
@@ -12,7 +13,15 @@ export interface PromptTextDiff {
   /** Up to `sample` of the added lines, cut short, in the order they appear */
   addedExamples: string[];
   removedExamples: string[];
+  /**
+   * When no line was added or removed but the text still differs, what did change: lines moved
+   * (the order of a prompt matters) or only blank lines and spaces. Null otherwise.
+   */
+  otherChange: string | null;
 }
+
+export const LINES_MOVED = 'No line was added or removed, but some lines are in a different order.';
+export const SPACING_ONLY = 'No line was added or removed; only blank lines or spaces changed.';
 
 const SAMPLE_LINES = 5;
 const MAX_LINE = 160;
@@ -45,5 +54,6 @@ export function diffPromptText(before: string, after: string): PromptTextDiff {
     linesRemoved: removed.length,
     addedExamples: added.slice(0, SAMPLE_LINES).map(cut),
     removedExamples: removed.slice(0, SAMPLE_LINES).map(cut),
+    otherChange: added.length > 0 || removed.length > 0 || before === after ? null : was.join('\n') !== now.join('\n') ? LINES_MOVED : SPACING_ONLY,
   };
 }

@@ -14,7 +14,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { registerReadTool, registerSetupTool, type McpConnection } from './admin-mcp-tools';
 import { PROMPT_READ_TOOLS, PROMPT_SETUP_TOOLS } from './prompt-tools';
 import { READ_TOOLS, SETUP_TOOLS } from './setup-tools';
-import type { ToolContext } from './tool-types';
+import { ToolRefusal, type ToolContext } from './tool-types';
 
 import { aiUsageEvents } from '@/db/analytics-schema';
 import { aiAppActivity } from '@/db/schema/ai-app-activity.schema';
@@ -25,6 +25,7 @@ import type { UserAccess } from '@/features/access/user-access';
 import * as repo from '@/features/prompt-templates/prompt-template.repository';
 import { invalidateTemplateCache } from '@/features/prompt-templates/prompt-template.resolver';
 import { LIVE_CHANGED_MEANWHILE, rollbackSystemDefault, seedSystemDefaults } from '@/features/prompt-templates/prompt-template.service';
+import { LINES_MOVED } from '@/features/prompt-templates/prompt-template.diff';
 import { STEP_GROUPS, STEP_LABELS } from '@/features/prompt-templates/prompt-template.step-labels';
 import { createAnalyticsTestDb, type AnalyticsTestDb } from '@/shared/test/analytics-test-db';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
@@ -325,6 +326,35 @@ describe('make_prompt_version_live', () => {
       read.mockRestore();
     }
     expect((await liveOf()).id).toBe(third);
+  });
+
+  it('refuses in plain words when the version stopped being active between its check and the change', async () => {
+    const live = await liveOf();
+    const id = await saveSecond();
+    const first = await call('make_prompt_version_live', { templateId: id });
+    const read = vi.spyOn(repo, 'getSystemDefault').mockImplementationOnce(async () => {
+      await testDb.db.update(promptTemplates).set({ status: 'archived' }).where(eq(promptTemplates.id, id));
+      return live;
+    });
+    try {
+      const refused = call('make_prompt_version_live', { templateId: id, confirm: first.data.confirm });
+      await expect(refused).rejects.toBeInstanceOf(ToolRefusal);
+      await expect(refused).rejects.toThrow(/Only an active version can be made the default/);
+      expect(read).toHaveBeenCalled();
+    } finally {
+      read.mockRestore();
+    }
+    expect((await liveOf()).id).toBe(live.id);
+  });
+
+  it('says so when the new version only puts the same lines in another order', async () => {
+    const live = await liveOf();
+    const lines = live.content.split('\n');
+    const [a, b] = lines.map((l, i) => [l, i] as const).filter(([l]) => l.trim() !== '' && !l.includes('{{')).slice(0, 2).map(([, i]) => i);
+    [lines[a], lines[b]] = [lines[b], lines[a]];
+    const moved = (await call('save_prompt_version', { step: STEP, content: lines.join('\n') }, editor)).data.id as string;
+    const out = await call('make_prompt_version_live', { templateId: moved });
+    expect(out.data.textChange).toMatchObject({ linesAdded: 0, linesRemoved: 0, otherChange: LINES_MOVED });
   });
 
   it('is refused to anyone but an Admin, naming who can, before and after a confirm value exists, and writes nothing', async () => {

@@ -298,7 +298,8 @@ const makeLiveTool = setupTool({
     try {
       promoted = await rollbackSystemDefault(target.id, access.userId, { onlyIfLiveIs: current?.id ?? null });
     } catch (error) {
-      if (error instanceof ConflictError) throw new ToolRefusal(error.message);
+      // The server's own words, told as a refusal: nothing was changed
+      if (error instanceof ConflictError || error instanceof ValidationError || error instanceof NotFoundError) throw new ToolRefusal(error.message);
       throw error;
     }
     const done = (promoted as { warnings?: string[] }).warnings ?? warnings;
