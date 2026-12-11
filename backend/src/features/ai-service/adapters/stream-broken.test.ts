@@ -88,8 +88,9 @@ describe('a stream this side cancels', () => {
       }
     })());
     expect(text).toBe('Linen ');
-    // The cancel ends it as a cancel (or quietly), never as the provider's doing
-    expect(error === undefined || (error as Error).name === 'AbortError').toBe(true);
+    // The cancel ends it as a cancel, never as the provider's doing
+    expect(error).toMatchObject({ name: 'AbortError' });
+    expect(error).not.toBeInstanceOf(StreamBrokenError);
     server.closeAllConnections();
   });
 });
