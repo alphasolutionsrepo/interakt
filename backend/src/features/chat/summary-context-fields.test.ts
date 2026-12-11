@@ -33,6 +33,12 @@ describe('withContextFields', () => {
     });
   });
 
+  it('leaves out a nested object, or a list of them, with none of the ticked parts', () => {
+    expect(fieldsOf({ name: 'A', specs: { weight: 'W' }, variants: [{ barcode: 'B1' }, { barcode: 'B2' }] }, ['name', 'specs.sku', 'variants.color'])).toEqual({ name: 'A' });
+    // A list where only some items have the part keeps the list
+    expect(fieldsOf({ variants: [{ color: 'Red' }, { barcode: 'B2' }] }, ['variants.color'])).toEqual({ variants: [{ color: 'Red' }, {}] });
+  });
+
   it('keeps a whole object when its parent is ticked, and flat dotted keys under it', () => {
     expect(fieldsOf({ specs: { sku: 'S', weight: 'W' }, 'specs.size': 'M', other: 'x' }, ['specs'])).toEqual({ specs: { sku: 'S', weight: 'W' }, 'specs.size': 'M' });
   });

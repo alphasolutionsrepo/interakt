@@ -442,10 +442,16 @@ function pickPaths(value: unknown, paths: string[]): unknown {
       continue;
     }
     const below = paths.filter((p) => p.startsWith(`${key}.`)).map((p) => p.slice(key.length + 1));
-    if (below.length > 0 && child && typeof child === 'object') kept[key] = pickPaths(child, below);
+    if (below.length === 0 || !child || typeof child !== 'object') continue;
+    const picked = pickPaths(child, below);
+    // An object with none of its parts here, or a list of them, says nothing: leave it out
+    if (!isEmptyPick(picked)) kept[key] = picked;
   }
   return kept;
 }
+
+const isEmptyPick = (value: unknown): boolean =>
+  Array.isArray(value) ? value.every(isEmptyPick) : !!value && typeof value === 'object' && Object.keys(value).length === 0;
 
 /** What the "AI summary request" template is filled in with: the search, and the results the model reads */
 export function summaryRequestVariables(
