@@ -14,10 +14,13 @@ export interface ResultRow {
   usedAsNote: string;
   calls: string;
   timeToFirstWords: string;
+  /** The slow end of the time to first words, shown under it: "slowest 1 in 10: 2.4 s", or empty */
+  slowFirstWords: string;
   totalTime: string;
-  inputTokens: string;
-  outputTokens: string;
+  /** Average tokens read and written, as "3,480 / 66" */
+  tokens: string;
   failed: string;
+  timedOut: string;
   noAnswer: string;
 }
 
@@ -26,6 +29,8 @@ export interface ResultColumns {
   showNoAnswer: boolean;
   /** Time to first words exists where the answer streams (the AI summary); hidden when no version has any */
   showTimeToFirstWords: boolean;
+  /** "Ran out of time" appears once any version has calls stopped by the step's time limit */
+  showTimedOut: boolean;
 }
 
 const seconds = (ms: number | null) => (ms === null ? NONE : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
@@ -42,11 +47,10 @@ function versionLabel(v: VersionResults): string {
   return v.version === null ? 'Built-in text' : `v${v.version}`;
 }
 
-/** "1.2 s (slowest 10%: 2.4 s)": the middle value first, the slow end beside it */
-function firstWords(v: VersionResults): string {
-  if (v.medianTimeToFirstWordsMs === null) return NONE;
-  const slow = v.p90TimeToFirstWordsMs === null ? '' : ` (slowest 1 in 10: ${seconds(v.p90TimeToFirstWordsMs)})`;
-  return `${seconds(v.medianTimeToFirstWordsMs)}${slow}`;
+/** The slow end of the time to first words, shown under the middle value */
+function slowFirstWords(v: VersionResults): string {
+  if (v.medianTimeToFirstWordsMs === null || v.p90TimeToFirstWordsMs === null) return '';
+  return `slowest 1 in 10: ${seconds(v.p90TimeToFirstWordsMs)}`;
 }
 
 export function resultRows(results: PromptResults): { rows: ResultRow[]; columns: ResultColumns } {
@@ -54,6 +58,7 @@ export function resultRows(results: PromptResults): { rows: ResultRow[]; columns
     columns: {
       showNoAnswer: results.versions.some((v) => v.noAnswerRate !== null),
       showTimeToFirstWords: results.versions.some((v) => v.medianTimeToFirstWordsMs !== null),
+      showTimedOut: results.versions.some((v) => (v.timedOutRate ?? 0) > 0),
     },
     rows: results.versions.map((v) => ({
       key: `${v.templateId ?? 'builtin'}:${v.version ?? ''}:${v.usedAs}`,
@@ -61,11 +66,12 @@ export function resultRows(results: PromptResults): { rows: ResultRow[]; columns
       isLive: v.isLive,
       usedAsNote: USED_AS_NOTES[v.usedAs],
       calls: count(v.calls),
-      timeToFirstWords: firstWords(v),
+      timeToFirstWords: seconds(v.medianTimeToFirstWordsMs),
+      slowFirstWords: slowFirstWords(v),
       totalTime: seconds(v.medianDurationMs),
-      inputTokens: count(v.avgInputTokens),
-      outputTokens: count(v.avgOutputTokens),
+      tokens: `${count(v.avgInputTokens)} / ${count(v.avgOutputTokens)}`,
       failed: percent(v.failureRate),
+      timedOut: percent(v.timedOutRate),
       noAnswer: percent(v.noAnswerRate),
     })),
   };

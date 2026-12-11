@@ -515,7 +515,7 @@ export async function chat(
                 errorCode: err.code,
                 errorMessage: storedErrorText(err, error, options?.experienceId),
                 ...usageContext(options),
-                ...(stopped && { metadata: { messageCount: messages.length, usageEstimated: true } }),
+                ...(stopped && { metadata: { messageCount: messages.length, usageEstimated: true, [USAGE_METADATA.timedOut]: true } }),
             };
             void trackUsage(metrics);
             updateRealtimeMetrics(metrics);

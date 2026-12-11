@@ -58,6 +58,8 @@ export interface AIPromptUse {
 export const USAGE_METADATA = {
   /** true when the visitor left before the answer finished */
   cancelled: 'cancelled',
+  /** true when the caller's own time limit stopped the call (query understanding falls back to the visitor's words) */
+  timedOut: 'timedOut',
   /** 'answered' or 'no_answer': how an AI summary ended */
   summaryOutcome: 'summaryOutcome',
 } as const;

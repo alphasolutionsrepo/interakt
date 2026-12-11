@@ -348,6 +348,7 @@ describe('a chat call whose caller stops waiting while it waits to retry a faile
     const error = await stopDuringBackoff();
 
     expect(error).toBeInstanceOf(CancelledRequestError);
+    expect(recorded().metadata).not.toHaveProperty('timedOut');
     expect(blipThenSilentModel).toHaveBeenCalledOnce(); // not retried
     expect(log.error).not.toHaveBeenCalled();
     expect(recorded()).toMatchObject({ operation: 'chat', success: true, inputTokens: PROMPT_ESTIMATE, metadata: { cancelled: true, usageEstimated: true } });
@@ -364,7 +365,8 @@ describe('a chat call whose caller stops waiting while it waits to retry a faile
 
     expect(error).toMatchObject({ message: "Request stopped: the caller's time ran out", retryable: false });
     expect(blipThenSilentModel).toHaveBeenCalledOnce();
-    expect(recorded()).toMatchObject({ operation: 'chat', success: false, inputTokens: PROMPT_ESTIMATE, errorMessage: "Request stopped: the caller's time ran out" });
+    // Marked timed out, so results by prompt version keep it apart from real failures
+    expect(recorded()).toMatchObject({ operation: 'chat', success: false, inputTokens: PROMPT_ESTIMATE, errorMessage: "Request stopped: the caller's time ran out", metadata: { usageEstimated: true, timedOut: true } });
     expect(getCircuitStatus('prov-1')).toMatchObject({ failures: 0 });
   });
 });

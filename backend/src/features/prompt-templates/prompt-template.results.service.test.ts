@@ -154,6 +154,16 @@ describe('results by version', () => {
     expect((await getPromptResults(T.v3, { now: NOW }))!.versions[0].calls).toBe(1);
   });
 
+  it('counts a call stopped by the step\'s own time limit as ran out of time, not as failed', async () => {
+    await planner(3);
+    await planner(3, { success: false });
+    // As the AI service records a caller timeout: failed, estimated usage, marked timed out
+    await planner(3, { success: false, metadata: { messageCount: 2, usageEstimated: true, [USAGE_METADATA.timedOut]: true } });
+    await planner(3, { success: false, metadata: { messageCount: 2, usageEstimated: true, [USAGE_METADATA.timedOut]: true } });
+    const [live] = (await getPromptResults(T.v3, { now: NOW }))!.versions;
+    expect(live).toMatchObject({ calls: 4, failureRate: 0.25, timedOutRate: 0.5 });
+  });
+
   it('gives the AI summary its share of "could not answer" among decided summaries, for either of its two templates', async () => {
     templates.byId = {
       sys: { id: 'sys', step: 'search_summary', version: 2, isSystemDefault: true },

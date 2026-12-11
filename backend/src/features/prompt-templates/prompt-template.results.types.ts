@@ -20,8 +20,10 @@ export interface VersionResults {
   medianDurationMs: number | null;
   avgInputTokens: number | null;
   avgOutputTokens: number | null;
-  /** 0 to 1 */
+  /** 0 to 1: calls that failed (a call stopped by the caller's time limit is not counted here) */
   failureRate: number | null;
+  /** 0 to 1: calls stopped by the caller's own time limit (query understanding and rewrite fall back to the visitor's words) */
+  timedOutRate: number | null;
   /** 0 to 1; AI summary prompts only, else null */
   noAnswerRate: number | null;
 }
