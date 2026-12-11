@@ -433,7 +433,8 @@ export function withContextFields(results: SummaryResultInput[], names?: string[
 
 /** The parts of `value` the paths name; a path that ends at this value keeps it whole */
 function pickPaths(value: unknown, paths: string[]): unknown {
-  if (Array.isArray(value)) return value.map((item) => pickPaths(item, paths));
+  // A path into a list names parts of its objects: a plain value (tags.x on ["a"]) has none, so it goes
+  if (Array.isArray(value)) return value.filter((item) => item && typeof item === 'object').map((item) => pickPaths(item, paths));
   if (!value || typeof value !== 'object') return value;
   const kept: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(value as Record<string, unknown>)) {

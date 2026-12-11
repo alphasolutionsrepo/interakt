@@ -39,6 +39,13 @@ describe('withContextFields', () => {
     expect(fieldsOf({ variants: [{ color: 'Red' }, { barcode: 'B2' }] }, ['variants.color'])).toEqual({ variants: [{ color: 'Red' }, {}] });
   });
 
+  it('leaves out plain values in a list a dotted name points into: they have no parts to keep', () => {
+    expect(fieldsOf({ name: 'A', tags: ['a', 'b'] }, ['name', 'tags.x'])).toEqual({ name: 'A' });
+    expect(fieldsOf({ variants: [{ color: 'Red' }, 'loose'] }, ['variants.color'])).toEqual({ variants: [{ color: 'Red' }] });
+    // A ticked parent still keeps the whole list
+    expect(fieldsOf({ tags: ['a', 'b'] }, ['tags'])).toEqual({ tags: ['a', 'b'] });
+  });
+
   it('keeps a whole object when its parent is ticked, and flat dotted keys under it', () => {
     expect(fieldsOf({ specs: { sku: 'S', weight: 'W' }, 'specs.size': 'M', other: 'x' }, ['specs'])).toEqual({ specs: { sku: 'S', weight: 'W' }, 'specs.size': 'M' });
   });

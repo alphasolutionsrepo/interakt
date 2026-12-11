@@ -49,19 +49,21 @@ export function summaryFieldRows(available: SummaryFieldOption[], contextFields?
 export const startPicking = (available: SummaryFieldOption[]): string[] => available.map((f) => f.fieldName);
 
 /**
- * The list after ticking or unticking one field, in the index's order. The last field the index
- * has cannot be unticked: an empty list means every field, the opposite of what unticking asks for.
- * The last saved field the index no longer has can: that goes back to every field, the only
- * choice left that reads anything.
+ * The list after ticking or unticking one field, in the index's order. The last ticked field the
+ * index has cannot be unticked, even when saved fields it no longer has are still ticked: those
+ * read nothing, so the summary would be left with only the titles. Unticking the last saved field
+ * the index no longer has goes back to every field, the only choice left that reads anything.
  */
 export function toggleSummaryField(available: SummaryFieldOption[], contextFields: string[], fieldName: string): string[] {
   const picked = new Set(contextFields);
+  const has = (name: string) => available.some((f) => f.fieldName === name);
   if (picked.has(fieldName)) {
-    if (picked.size === 1) return available.some((f) => f.fieldName === fieldName) ? contextFields : [];
+    if (has(fieldName) && !contextFields.some((n) => n !== fieldName && has(n))) return contextFields;
     picked.delete(fieldName);
+    if (picked.size === 0) return [];
   } else {
     picked.add(fieldName);
   }
-  const order = [...available.map((f) => f.fieldName), ...contextFields.filter((n) => !available.some((f) => f.fieldName === n))];
+  const order = [...available.map((f) => f.fieldName), ...contextFields.filter((n) => !has(n))];
   return order.filter((n) => picked.has(n));
 }

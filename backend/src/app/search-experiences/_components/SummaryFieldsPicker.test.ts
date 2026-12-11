@@ -46,6 +46,11 @@ describe('the choice', () => {
     expect(toggleSummaryField(fields, ['name', 'oldField'], 'oldField')).toEqual(['name']);
   });
 
+  it('keeps the last field the index has, even with a saved field it no longer has still ticked', () => {
+    expect(toggleSummaryField(fields, ['price', 'oldField'], 'price')).toEqual(['price', 'oldField']);
+    expect(toggleSummaryField(fields, ['price', 'oldField'], 'oldField')).toEqual(['price']);
+  });
+
   it('goes back to every field when the only saved field is one the index no longer has, and it is unticked', () => {
     expect(toggleSummaryField(fields, ['oldField'], 'oldField')).toEqual([]);
   });
