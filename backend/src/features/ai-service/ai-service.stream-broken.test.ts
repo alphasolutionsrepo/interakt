@@ -29,11 +29,18 @@ import { StreamBrokenError } from './adapters';
 import { resetCircuit } from './ai-service.resilience';
 import { streamChat } from './ai-service.service';
 
-/** A provider that answers 200, then its connection breaks the way Node reports it */
-function droppingModel() {
+/** The first text, in each API style */
+const firstWords = {
+  ollama: '{"message":{"content":"Linen "},"done":false}\n',
+  openai: 'data: {"choices":[{"delta":{"content":"Linen "},"finish_reason":null}]}\n\n',
+};
+
+/** A provider that answers 200 (and `opening`, when given), then its connection breaks the way Node reports it */
+function droppingModel(opening?: string) {
   const fetch = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({
     start(controller) {
-      controller.error(Object.assign(new TypeError('terminated'), { cause: new Error('other side closed') }));
+      if (opening) controller.enqueue(new TextEncoder().encode(opening));
+      setTimeout(() => controller.error(Object.assign(new TypeError('terminated'), { cause: new Error('other side closed') })), 5);
     },
   })));
   vi.stubGlobal('fetch', fetch);
@@ -57,6 +64,19 @@ describe.each(['ollama', 'openai'])('a %s provider that closes the connection', 
     // Dropped before any text: tried once more, as any stream that fails before its first chunk
     expect(fetch).toHaveBeenCalledTimes(2);
     expect(usage.trackUsage).toHaveBeenCalledTimes(1);
+    expect(usage.trackUsage.mock.calls[0][0]).toMatchObject({ success: false, errorCode: 'CONNECTION_CLOSED' });
+  });
+
+  it('partway: keeps the text so far, is not tried again (that would repeat it), and records CONNECTION_CLOSED', async () => {
+    provider.key = key;
+    const fetch = droppingModel(firstWords[key as 'ollama' | 'openai']);
+    const text: string[] = [];
+    const read = async () => {
+      for await (const chunk of streamChat([{ role: 'user', content: 'hi' }], { providerId: 'prov-1', modelId: 7 })) text.push(chunk.content);
+    };
+    await expect(read()).rejects.toBeInstanceOf(StreamBrokenError);
+    expect(text.join('')).toBe('Linen ');
+    expect(fetch).toHaveBeenCalledTimes(1);
     expect(usage.trackUsage.mock.calls[0][0]).toMatchObject({ success: false, errorCode: 'CONNECTION_CLOSED' });
   });
 });

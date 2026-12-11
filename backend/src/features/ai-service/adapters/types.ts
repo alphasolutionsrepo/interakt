@@ -296,14 +296,13 @@ const DROPPED_CODES = new Set(['UND_ERR_SOCKET', 'ECONNRESET', 'EPIPE', 'UND_ERR
  * Anything else (a cancel or time limit this side set, whatever its reason) is passed on as it is.
  */
 function connectionDropped(error: unknown): boolean {
-    let current: unknown = error;
-    for (let i = 0; current instanceof Error && i < 4; i++) {
-        if (current.name === 'AbortError' || current.name === 'TimeoutError') return false;
-        if (current instanceof TypeError && current.message === 'terminated') return true;
-        if (DROPPED_CODES.has(String((current as { code?: unknown }).code))) return true;
-        current = (current as { cause?: unknown }).cause;
+    const chain: Error[] = [];
+    for (let current: unknown = error; current instanceof Error && chain.length < 4; current = (current as { cause?: unknown }).cause) {
+        chain.push(current);
     }
-    return false;
+    // A cancel anywhere in the chain is this side's doing, whatever wraps it
+    if (chain.some((e) => e.name === 'AbortError' || e.name === 'TimeoutError')) return false;
+    return chain.some((e) => (e instanceof TypeError && e.message === 'terminated') || DROPPED_CODES.has(String((e as { code?: unknown }).code)));
 }
 
 /**

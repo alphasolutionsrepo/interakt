@@ -104,6 +104,11 @@ describe('a read that fails for another reason', () => {
     }
   });
 
+  it('stays a cancel when a cancel sits under a terminated read', async () => {
+    const wrapped = Object.assign(new TypeError('terminated'), { cause: Object.assign(new Error('aborted'), { name: 'AbortError' }) });
+    await expect(drain(parseSSEStream(failing(wrapped), 'campus-gateway', new StreamSilenceLimit(10_000)))).rejects.toBe(wrapped);
+  });
+
   it('is the provider\'s doing when the socket was reset', async () => {
     const reset = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
     await expect(drain(parseSSEStream(failing(reset), 'campus-gateway', new StreamSilenceLimit(10_000)))).rejects.toBeInstanceOf(StreamBrokenError);
