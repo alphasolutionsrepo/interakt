@@ -2,6 +2,9 @@
 
 /** Shapes of the results-by-version response, shared by the service and the admin client */
 
+/** The AI summary's two prompts: they have a no-answer rate, and a summary reused from an earlier answer makes no model call */
+export const SUMMARY_PROMPT_STEPS: readonly string[] = ['search_summary', 'search_summary_request'];
+
 export interface VersionResults {
   /** The template row of this version; null for the shipped fallback text, used when no template could be read */
   templateId: string | null;

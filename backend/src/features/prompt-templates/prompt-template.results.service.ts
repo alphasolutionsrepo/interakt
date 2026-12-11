@@ -33,12 +33,11 @@ import { LIVE_SOURCES, USAGE_METADATA } from '@/features/analytics/analytics.typ
 
 import * as repo from './prompt-template.repository';
 import { DEFAULT_RESULT_DAYS } from './prompt-template.results.constants';
-import type { PromptResults, VersionResults } from './prompt-template.results.types';
+import { SUMMARY_PROMPT_STEPS, type PromptResults, type VersionResults } from './prompt-template.results.types';
 
 
 
 /** Steps whose calls are the AI summary: the model says NO_ANSWER there, so a no-answer rate exists */
-const SUMMARY_STEPS = ['search_summary', 'search_summary_request'];
 
 /** The metadata keys production writes (USAGE_METADATA), as fixed text in the query */
 const SUMMARY_OUTCOME_KEY = sql.raw(`'${USAGE_METADATA.summaryOutcome}'`);
@@ -132,7 +131,7 @@ export async function getPromptResults(
   // No analytics database on this installation: say so, rather than answer as if nobody had used the prompt
   if (!stats) return { step: template.step, days, includesTests: options.includeTests === true, analyticsAvailable: false, versions: [] };
 
-  const isSummary = SUMMARY_STEPS.includes(template.step);
+  const isSummary = SUMMARY_PROMPT_STEPS.includes(template.step);
   const toResult = (id: string | null, version: number | null, usedAs: Use, isLive: boolean, row?: Row): VersionResults => ({
     templateId: id,
     version,

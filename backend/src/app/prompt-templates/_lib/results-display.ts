@@ -2,6 +2,8 @@
 
 /** How the results by version are shown: plain words and units, one place for the table and its tests. */
 
+import { SUMMARY_PROMPT_STEPS } from '@/features/prompt-templates/prompt-template.results.types';
+
 import type { PromptResults, VersionResults } from './api-client';
 
 const NONE = '–';
@@ -31,6 +33,8 @@ export interface ResultColumns {
   showTimeToFirstWords: boolean;
   /** "Ran out of time" appears once any version has calls stopped by a time limit (query understanding's own, or the whole chat turn's) */
   showTimedOut: boolean;
+  /** The AI summary's prompts: a summary reused from an earlier answer makes no model call, so "Answers" counts only those the model wrote */
+  showReusedNote: boolean;
 }
 
 const seconds = (ms: number | null) => (ms === null ? NONE : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`);
@@ -59,6 +63,7 @@ export function resultRows(results: PromptResults): { rows: ResultRow[]; columns
       showNoAnswer: results.versions.some((v) => v.noAnswerRate !== null),
       showTimeToFirstWords: results.versions.some((v) => v.medianTimeToFirstWordsMs !== null),
       showTimedOut: results.versions.some((v) => (v.timedOutRate ?? 0) > 0),
+      showReusedNote: SUMMARY_PROMPT_STEPS.includes(results.step),
     },
     rows: results.versions.map((v) => ({
       key: `${v.templateId ?? 'builtin'}:${v.version ?? ''}:${v.usedAs}`,
