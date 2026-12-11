@@ -2,8 +2,8 @@
 
 /**
  * The prompt tools of the admin MCP endpoint, so an AI app can help a person review and improve
- * the prompts Interakt's AI steps use, with versions kept and the live one never changed by
- * accident:
+ * the prompts Interakt's AI steps use. They never change which version is live: an Admin does
+ * that on the Prompts page.
  *  - list_prompts (read): every step, grouped as the Prompts page groups them, with its live
  *    version and how many versions it has.
  *  - get_prompt (read): one version's text, its variables (which are required), its editable
@@ -11,43 +11,33 @@
  *  - compare_prompt_versions (read): how each version performed (the Results by version card).
  *  - save_prompt_version (change): a new version from edited text, checked by the server as the
  *    editor's Save is. It never makes the version live.
- *  - make_prompt_version_live (change, Admin only): in two steps like clean_up_demo. The first
- *    call lists what would change; the second, with the confirm value, makes it live.
  *
  * Each tool checks the person's role as the matching admin route does: prompts:view to read,
- * prompts:edit to save, and an Admin (also prompts:edit) to make a version live. The services are
+ * prompts:edit to save. The services are
  * the ones the routes call. The change record gets the step's name and the version number only,
  * never the prompt text.
  */
 
 import 'server-only';
 
-import { CONFIRM_MINUTES, newConfirmValue, saveConfirm, sha, takeConfirm } from './confirm-record';
-import { readCode } from './pairing';
 import { requireAll } from './tool-guards';
 import { blankAsLeftOut, readTool, setupTool, ToolRefusal, type ReadTool, type SetupTool } from './tool-types';
 
-import { PROMPT_DEFAULT_REFUSAL } from '@/features/access/permissions';
-import { liveCheck } from '@/features/prompt-templates/prompt-template.content-check';
 import { REQUIRED_VARIABLES } from '@/features/prompt-templates/prompt-template.defaults';
-import { diffPromptText } from '@/features/prompt-templates/prompt-template.diff';
 import * as repo from '@/features/prompt-templates/prompt-template.repository';
 import { RESULT_PERIOD_DAYS, DEFAULT_RESULT_DAYS } from '@/features/prompt-templates/prompt-template.results.constants';
 import { getPromptResults } from '@/features/prompt-templates/prompt-template.results.service';
 import { SUMMARY_PROMPT_STEPS } from '@/features/prompt-templates/prompt-template.results.types';
-import { createVersion, rollbackSystemDefault } from '@/features/prompt-templates/prompt-template.service';
+import { createVersion } from '@/features/prompt-templates/prompt-template.service';
 import { STEP_GROUPS, STEP_LABELS } from '@/features/prompt-templates/prompt-template.step-labels';
 import type { PromptTemplate, PromptTemplateStep } from '@/features/prompt-templates/prompt-template.types';
 import { MAX_TEMPLATE_LENGTH } from '@/features/prompt-templates/prompt-template.syntax';
 import { PROMPT_TEMPLATE_STEPS } from '@/features/prompt-templates/prompt-template.validation';
-import { ConflictError, NotFoundError, ValidationError } from '@/shared/errors/app-error';
+import { NotFoundError, ValidationError } from '@/shared/errors/app-error';
 import { isUuidShape } from '@/shared/utils/uuid';
 import { z } from '@/shared/validation/zod';
 
-const CONFIRM_RECORD = 'PromptLive';
-
 const NOT_FOUND = 'That prompt version was not found. Use list_prompts to see the steps, and get_prompt for the versions of one.';
-const NOT_VALID = 'That confirmation is no longer valid for this change (it expired, was already used, or the prompt changed). Call make_prompt_version_live without confirm to show the person the change again and ask them to confirm.';
 
 const labelOf = (step: string) => STEP_LABELS[step as PromptTemplateStep]?.label ?? step;
 
@@ -73,13 +63,12 @@ const stepInput = blankAsLeftOut(stepSchema.optional());
 const versionNumber = blankAsLeftOut(z.coerce.number().int().min(1).optional());
 
 /** The version meant by the input, or a refusal in plain words. Without a version number, a step means its live version. */
-async function findVersion(input: { templateId?: string; step?: z.infer<typeof stepSchema>; version?: number }, needsVersion = false): Promise<PromptTemplate> {
+async function findVersion(input: { templateId?: string; step?: z.infer<typeof stepSchema>; version?: number }): Promise<PromptTemplate> {
   let found: PromptTemplate | undefined;
   if (input.templateId !== undefined) {
     found = isUuidShape(input.templateId) ? await repo.getById(input.templateId) : undefined;
   } else if (input.step !== undefined) {
     if (input.version !== undefined) found = (await repo.listByStep(input.step)).find((v) => v.version === input.version);
-    else if (needsVersion) throw new ToolRefusal('Say which version: pass its templateId, or the step and its version number.');
     else {
       found = await repo.getSystemDefault(input.step);
       if (!found) throw new ToolRefusal(`${labelOf(input.step)} has no live version to show. Use list_prompts to see the steps.`);
@@ -204,7 +193,7 @@ const savePromptTool = setupTool({
   title: 'Save prompt version',
   description:
     'Saves new prompt text as a new version of a step, based on a version you name (or the live one). The server checks the text as the Prompts page does and says in plain words what to fix; nothing is saved then. '
-    + 'The new version is saved only: it is not used until an Admin makes it live with make_prompt_version_live. Read the prompt with get_prompt first, and keep its required variables.',
+    + 'The new version is saved only: it is not used until an Admin makes it live on the Prompts page in Interakt; no tool can. Read the prompt with get_prompt first, and keep its required variables.',
   inputSchema: saveSchema,
   async run(input, { access }) {
     requireAll(access, 'prompts:edit');
@@ -220,7 +209,7 @@ const savePromptTool = setupTool({
           stepLabel: label,
           version: saved.version,
           isLive: false,
-          note: `Saved as version ${saved.version} of ${label}. It is not live: Interakt keeps using the live version until an Admin makes this one live with make_prompt_version_live. compare_prompt_versions shows how versions performed.`,
+          note: `Saved as version ${saved.version} of ${label}. It is not live: Interakt keeps using the live version until an Admin makes this one live on the Prompts page in Interakt. compare_prompt_versions shows how versions performed.`,
         },
         summary: `Saved version ${saved.version} of the ${label} prompt`,
         target: { type: 'prompt', id: saved.id, name: label },
@@ -233,92 +222,6 @@ const savePromptTool = setupTool({
   },
 });
 
-// ── make_prompt_version_live ─────────────────────────────────────────────────
-
-const makeLiveSchema = z.object({
-  ...which,
-  confirm: blankAsLeftOut(z.string().max(20).optional()).describe('The confirm value the first call returned, passed back once the person has confirmed. Leave out to see what would change'),
-});
-
-const makeLiveTool = setupTool({
-  name: 'make_prompt_version_live',
-  title: 'Make prompt version live',
-  destructive: true,
-  description:
-    'Makes a saved version the live prompt of its step, for every experience that uses the step; only an Admin can. It works in two steps. '
-    + `First call it with the version (templateId, or step and version): it changes nothing and shows the step, the live version now and the one it would become, any warnings and how many lines differ, with a confirm value valid for ${CONFIRM_MINUTES} minutes. `
-    + 'Show the person that and ask them to confirm; only if they agree, call it again with the same version and that confirm value (the person never types it). If the live version or the text changed in between, nothing is changed. '
-    + 'Compare versions with compare_prompt_versions first. To go back, make the earlier version live the same way.',
-  inputSchema: makeLiveSchema,
-  async run(input, { access, grantId }) {
-    // Taken first, whatever is refused below: a refused try always uses the confirmation up
-    const record = input.confirm === undefined ? null : await takeConfirm(CONFIRM_RECORD, grantId);
-    requireAll(access, 'prompts:edit');
-    if (!access.isAdmin) throw new ToolRefusal(PROMPT_DEFAULT_REFUSAL);
-    const target = await findVersion(input, true);
-    const label = labelOf(target.step);
-    if (target.status !== 'active') throw new ToolRefusal('Only an active version can be made live.');
-    if (target.isSystemDefault) {
-      return { data: { alreadyLive: true, step: target.step, stepLabel: label, version: target.version, note: 'That version is already live. Nothing to change.' }, summary: `Looked at making the ${label} prompt live: already live`, record: false };
-    }
-    const { problems, warnings } = liveCheck(target.step, target.content);
-    if (problems.length > 0) throw new ToolRefusal(`This version cannot be made live: ${problems.join(' ')}`);
-    const current = await repo.getSystemDefault(target.step);
-    const fingerprint = sha(`${target.id}|${current?.id ?? 'none'}|${sha(target.content)}`);
-    const change = {
-      step: target.step,
-      stepLabel: label,
-      liveNow: current ? { id: current.id, version: current.version, label: current.label } : null,
-      willBecomeLive: { id: target.id, version: target.version, label: target.label },
-      warnings,
-      textChange: current ? diffPromptText(current.content, target.content) : null,
-    };
-
-    if (input.confirm === undefined) {
-      const confirm = newConfirmValue();
-      await saveConfirm(CONFIRM_RECORD, grantId, confirm, fingerprint);
-      return {
-        data: {
-          ...change,
-          nothingWasChanged: 'This is a preview: nothing was changed.',
-          confirm,
-          expiresInMinutes: CONFIRM_MINUTES,
-          next: 'Show the person this change (the step, the version now live and the one that would become live, any warnings and what changes in the text) and ask them to confirm. Only if they agree, call make_prompt_version_live again with the same version and this confirm value. Do not ask the person to type anything, and do not call it a code.',
-        },
-        summary: `Looked at making version ${target.version} of the ${label} prompt live`,
-        target: { type: 'prompt', id: target.id, name: label },
-        record: false,
-      };
-    }
-
-    const typed = readCode(input.confirm);
-    if (!typed || !record || record.codeHash !== sha(typed) || record.fingerprint !== fingerprint) throw new ToolRefusal(NOT_VALID);
-    // Only while the live version is still the one the preview showed: another Admin may have made one live since
-    let promoted;
-    try {
-      promoted = await rollbackSystemDefault(target.id, access.userId, { onlyIfLiveIs: current?.id ?? null });
-    } catch (error) {
-      // The server's own words, told as a refusal: nothing was changed
-      if (error instanceof ConflictError || error instanceof ValidationError || error instanceof NotFoundError) throw new ToolRefusal(error.message);
-      throw error;
-    }
-    const done = (promoted as { warnings?: string[] }).warnings ?? warnings;
-    return {
-      data: {
-        madeLive: true,
-        step: target.step,
-        stepLabel: label,
-        previousLive: change.liveNow,
-        nowLive: change.willBecomeLive,
-        warnings: done,
-        note: `Version ${target.version} of ${label} is live. New answers use it within about 30 seconds on every server. To go back, make the earlier version live the same way.`,
-      },
-      summary: `Made version ${target.version} of the ${label} prompt live${current ? ` (was version ${current.version})` : ''}`,
-      target: { type: 'prompt', id: target.id, name: label },
-    };
-  },
-});
-
 export const PROMPT_READ_TOOLS: ReadTool[] = [listPromptsTool, getPromptTool, compareTool];
-export const PROMPT_SETUP_TOOLS: SetupTool[] = [savePromptTool, makeLiveTool];
+export const PROMPT_SETUP_TOOLS: SetupTool[] = [savePromptTool];
 

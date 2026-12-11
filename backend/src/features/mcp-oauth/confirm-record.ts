@@ -1,8 +1,8 @@
 // src/features/mcp-oauth/confirm-record.ts
 
 /**
- * The confirm step of a tool that does something the person must agree to first (clean_up_demo,
- * make_prompt_version_live): the first call only looks and saves a short-lived confirm record,
+ * The confirm step of a tool that does something the person must agree to first (clean_up_demo):
+ * the first call only looks and saves a short-lived confirm record,
  * and the app gets a confirm value; the second call passes the value back and the tool acts only
  * if the record is there, unused, and made for exactly the same plan (its fingerprint).
  *

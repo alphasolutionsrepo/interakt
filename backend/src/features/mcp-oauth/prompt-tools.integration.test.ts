@@ -1,11 +1,10 @@
 // src/features/mcp-oauth/prompt-tools.integration.test.ts
 
 /**
- * list_prompts, get_prompt, compare_prompt_versions, save_prompt_version and
- * make_prompt_version_live on the real services and a real database (PGlite), with the analytics
- * database (a second PGlite) switched on and off. Roles are real permission sets: a viewer reads,
- * an editor saves, only an Admin makes a version live, and the two changing tools need write
- * access, through the real wrapper. No AI model is called.
+ * list_prompts, get_prompt, compare_prompt_versions and save_prompt_version on the real services
+ * and a real database (PGlite), with the analytics database (a second PGlite) switched on and off.
+ * Roles are real permission sets: a viewer reads, an editor saves, saving needs write access
+ * through the real wrapper, and no tool makes a version live. No AI model is called.
  */
 
 import { eq } from 'drizzle-orm';
@@ -14,19 +13,17 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import { registerReadTool, registerSetupTool, type McpConnection } from './admin-mcp-tools';
 import { PROMPT_READ_TOOLS, PROMPT_SETUP_TOOLS } from './prompt-tools';
 import { READ_TOOLS, SETUP_TOOLS } from './setup-tools';
-import { ToolRefusal, type ToolContext } from './tool-types';
+import { type ToolContext } from './tool-types';
 
 import { aiUsageEvents } from '@/db/analytics-schema';
 import { aiAppActivity } from '@/db/schema/ai-app-activity.schema';
-import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { aiExperiencePromptOverrides, promptTemplates } from '@/db/schema/prompt-templates.schema';
 import { user } from '@/db/schema/users.schema';
-import { ADMIN_ROLE_ID, ALL_PERMISSIONS, PROMPT_DEFAULT_REFUSAL, effectivePermissions, type Permission } from '@/features/access/permissions';
+import { ADMIN_ROLE_ID, ALL_PERMISSIONS, effectivePermissions, type Permission } from '@/features/access/permissions';
 import type { UserAccess } from '@/features/access/user-access';
 import * as repo from '@/features/prompt-templates/prompt-template.repository';
 import { invalidateTemplateCache } from '@/features/prompt-templates/prompt-template.resolver';
-import { LIVE_CHANGED_MEANWHILE, rollbackSystemDefault, seedSystemDefaults } from '@/features/prompt-templates/prompt-template.service';
-import { LINES_MOVED } from '@/features/prompt-templates/prompt-template.diff';
+import { rollbackSystemDefault, seedSystemDefaults } from '@/features/prompt-templates/prompt-template.service';
 import { STEP_GROUPS, STEP_LABELS } from '@/features/prompt-templates/prompt-template.step-labels';
 import { createAnalyticsTestDb, type AnalyticsTestDb } from '@/shared/test/analytics-test-db';
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
@@ -210,7 +207,7 @@ describe('save_prompt_version', () => {
     const text = await edited();
     const out = await call('save_prompt_version', { step: STEP, content: text, label: 'Three sentences' }, editor);
     expect(out.data).toMatchObject({ saved: true, step: STEP, version: 2, isLive: false });
-    expect(out.data.note).toContain('make_prompt_version_live');
+    expect(out.data.note).toContain('until an Admin makes this one live on the Prompts page');
     expect(out.data.note).toContain('not live');
     expect(out.summary).toBe(`Saved version 2 of the ${STEP_LABELS[STEP].label} prompt`);
     expect(JSON.stringify(out)).not.toContain('three sentences.');
@@ -245,173 +242,6 @@ describe('save_prompt_version', () => {
   });
 });
 
-describe('make_prompt_version_live', () => {
-  const saveSecond = async (line = 'Keep it to three sentences.') => (await call('save_prompt_version', { step: STEP, content: await edited(line), label: 'Shorter' }, editor)).data.id as string;
-
-  it('first shows the change and a confirm value and changes nothing, writes no change record', async () => {
-    const live = await liveOf();
-    const id = await saveSecond();
-    const out = await call('make_prompt_version_live', { templateId: id });
-    expect(out.data).toMatchObject({
-      step: STEP, stepLabel: STEP_LABELS[STEP].label,
-      liveNow: { id: live.id, version: 1 }, willBecomeLive: { id, version: 2, label: 'Shorter' },
-      warnings: [], textChange: { linesAdded: 1, linesRemoved: 0, addedExamples: ['Keep it to three sentences.'] },
-      expiresInMinutes: 10,
-    });
-    expect(out.data.confirm).toMatch(/^\d{3}-\d{3}$/);
-    expect(out.data.nothingWasChanged).toContain('nothing was changed');
-    expect(out.data.next).toContain('Do not ask the person to type anything');
-    expect(out.record).toBe(false);
-    expect((await liveOf()).id).toBe(live.id);
-    expect((await repo.getById(id))!.promotedBy).toBeNull();
-  });
-
-  it('with the confirm value an Admin makes it live and it records who did', async () => {
-    const live = await liveOf();
-    const id = await saveSecond();
-    const first = await call('make_prompt_version_live', { step: STEP, version: 2 });
-    const done = await call('make_prompt_version_live', { step: STEP, version: 2, confirm: first.data.confirm });
-    expect(done.data).toMatchObject({ madeLive: true, step: STEP, previousLive: { id: live.id, version: 1 }, nowLive: { id, version: 2 }, warnings: [] });
-    expect(done.summary).toBe(`Made version 2 of the ${STEP_LABELS[STEP].label} prompt live (was version 1)`);
-    const now = await liveOf();
-    expect(now).toMatchObject({ id, version: 2, promotedBy: ADMIN_ID });
-    expect(now.promotedAt).toBeInstanceOf(Date);
-    expect((await repo.getById(live.id))!.isSystemDefault).toBe(false);
-    expect((await call('get_prompt', { step: STEP }, viewer)).data.version).toBe(2);
-  });
-
-  it('works once: the same confirm value again, a wrong one, and one made for another version do nothing', async () => {
-    const id = await saveSecond();
-    const third = await saveSecond('A third line.');
-    const first = await call('make_prompt_version_live', { templateId: id });
-    await call('make_prompt_version_live', { templateId: id, confirm: first.data.confirm });
-    // Live again, as it was before: only the used-up confirm value stops a repeat
-    await rollbackSystemDefault((await versionsOf()).find((v) => v.version === 1)!.id, ADMIN_ID);
-    await expect(call('make_prompt_version_live', { templateId: id, confirm: first.data.confirm })).rejects.toThrow(/no longer valid/);
-    expect((await liveOf()).version).toBe(1);
-
-    const again = await call('make_prompt_version_live', { templateId: third });
-    await expect(call('make_prompt_version_live', { templateId: third, confirm: '123-456' })).rejects.toThrow(/no longer valid/);
-    // The wrong try used the confirmation up
-    await expect(call('make_prompt_version_live', { templateId: third, confirm: again.data.confirm })).rejects.toThrow(/no longer valid/);
-    expect((await liveOf()).version).toBe(1);
-
-    const forThird = await call('make_prompt_version_live', { templateId: third });
-    await expect(call('make_prompt_version_live', { templateId: id, confirm: forThird.data.confirm })).rejects.toThrow(/no longer valid/);
-    expect((await liveOf()).version).toBe(1);
-  });
-
-  it('changes nothing with a confirm value past its 10 minutes', async () => {
-    const live = await liveOf();
-    const id = await saveSecond();
-    const first = await call('make_prompt_version_live', { templateId: id });
-    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(oauthRecords.kind, 'PromptLive'));
-    await expect(call('make_prompt_version_live', { templateId: id, confirm: first.data.confirm })).rejects.toThrow(/no longer valid/);
-    expect((await liveOf()).id).toBe(live.id);
-  });
-
-  it('makes the change once when the same confirm value arrives twice at the same moment', async () => {
-    const id = await saveSecond();
-    const first = await call('make_prompt_version_live', { templateId: id });
-    const both = await Promise.allSettled([1, 2].map(() => call('make_prompt_version_live', { templateId: id, confirm: first.data.confirm })));
-    expect(both.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-    expect(String((both.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason)).toMatch(/no longer valid/);
-    expect((await liveOf()).id).toBe(id);
-  });
-
-  it('changes nothing when the live version changed after the first call', async () => {
-    const id = await saveSecond();
-    const third = await saveSecond('A third line.');
-    const first = await call('make_prompt_version_live', { templateId: id });
-    await rollbackSystemDefault(third, ADMIN_ID);
-    await expect(call('make_prompt_version_live', { templateId: id, confirm: first.data.confirm })).rejects.toThrow(/no longer valid/);
-    expect((await liveOf()).id).toBe(third);
-  });
-
-  it('changes nothing when another version is made live between its own check and the change', async () => {
-    const live = await liveOf();
-    const id = await saveSecond();
-    const third = await saveSecond('A third line.');
-    const first = await call('make_prompt_version_live', { templateId: id });
-    // Another Admin makes the third version live just after this call read the live version
-    const read = vi.spyOn(repo, 'getSystemDefault').mockImplementationOnce(async () => {
-      await rollbackSystemDefault(third, ADMIN_ID);
-      return live;
-    });
-    try {
-      await expect(call('make_prompt_version_live', { templateId: id, confirm: first.data.confirm })).rejects.toThrow(LIVE_CHANGED_MEANWHILE);
-      expect(read).toHaveBeenCalled();
-    } finally {
-      read.mockRestore();
-    }
-    expect((await liveOf()).id).toBe(third);
-  });
-
-  it('refuses in plain words when the version stopped being active between its check and the change', async () => {
-    const live = await liveOf();
-    const id = await saveSecond();
-    const first = await call('make_prompt_version_live', { templateId: id });
-    const read = vi.spyOn(repo, 'getSystemDefault').mockImplementationOnce(async () => {
-      await testDb.db.update(promptTemplates).set({ status: 'archived' }).where(eq(promptTemplates.id, id));
-      return live;
-    });
-    try {
-      const refused = call('make_prompt_version_live', { templateId: id, confirm: first.data.confirm });
-      await expect(refused).rejects.toBeInstanceOf(ToolRefusal);
-      await expect(refused).rejects.toThrow(/Only an active version can be made the default/);
-      expect(read).toHaveBeenCalled();
-    } finally {
-      read.mockRestore();
-    }
-    expect((await liveOf()).id).toBe(live.id);
-  });
-
-  it('says so when the new version only puts the same lines in another order', async () => {
-    const live = await liveOf();
-    const lines = live.content.split('\n');
-    const [a, b] = lines.map((l, i) => [l, i] as const).filter(([l]) => l.trim() !== '' && !l.includes('{{')).slice(0, 2).map(([, i]) => i);
-    [lines[a], lines[b]] = [lines[b], lines[a]];
-    const moved = (await call('save_prompt_version', { step: STEP, content: lines.join('\n') }, editor)).data.id as string;
-    const out = await call('make_prompt_version_live', { templateId: moved });
-    expect(out.data.textChange).toMatchObject({ linesAdded: 0, linesRemoved: 0, otherChange: LINES_MOVED });
-  });
-
-  it('is refused to anyone but an Admin, naming who can, before and after a confirm value exists, and writes nothing', async () => {
-    const id = await saveSecond();
-    const first = await call('make_prompt_version_live', { templateId: id });
-    await expect(call('make_prompt_version_live', { templateId: id }, editor)).rejects.toThrow(PROMPT_DEFAULT_REFUSAL);
-    await expect(call('make_prompt_version_live', { templateId: id, confirm: first.data.confirm }, editor)).rejects.toThrow(PROMPT_DEFAULT_REFUSAL);
-    await expect(call('make_prompt_version_live', { templateId: id }, viewer)).rejects.toThrow(/does not hold prompts:edit/);
-    expect((await liveOf()).version).toBe(1);
-    // The editor's try used the Admin's confirmation up (it is the connection's): the Admin is shown the change again
-    await expect(call('make_prompt_version_live', { templateId: id, confirm: first.data.confirm })).rejects.toThrow(/no longer valid/);
-  });
-
-  it('shows the live check\'s warnings, and refuses a version that would break the step', async () => {
-    const live = await liveOf();
-    const withGhost = (await repo.createNextVersion({ step: STEP as never, parentId: live.id, label: 'Old', content: `${live.content}\n{{gone}}`, metadata: live.metadata, status: 'active', createdBy: EDITOR_ID }))!;
-    const first = await call('make_prompt_version_live', { templateId: withGhost.id });
-    expect(first.data.warnings).toEqual([expect.stringContaining('gone')]);
-    const done = await call('make_prompt_version_live', { templateId: withGhost.id, confirm: first.data.confirm });
-    expect(done.data.warnings).toEqual([expect.stringContaining('gone')]);
-
-    const broken = (await repo.createNextVersion({ step: STEP as never, parentId: live.id, label: 'Broken', content: 'No variables at all', metadata: live.metadata, status: 'active', createdBy: EDITOR_ID }))!;
-    await expect(call('make_prompt_version_live', { templateId: broken.id })).rejects.toThrow(/cannot be made live: The prompt must use/);
-  });
-
-  it('says so when the version is already live, and refuses one that is not active or not named', async () => {
-    const live = await liveOf();
-    const same = await call('make_prompt_version_live', { templateId: live.id });
-    expect(same.data).toMatchObject({ alreadyLive: true });
-    expect(same.data.confirm).toBeUndefined();
-    const id = await saveSecond();
-    await repo.updateStatus(id, 'archived');
-    await expect(call('make_prompt_version_live', { templateId: id })).rejects.toThrow('Only an active version can be made live.');
-    await expect(call('make_prompt_version_live', { step: STEP })).rejects.toThrow(/Say which version/);
-    await expect(call('make_prompt_version_live', {})).rejects.toThrow(/Say which prompt/);
-  });
-});
-
 describe('the changing tools need write access, through the real wrapper', () => {
   type Answer = { isError?: boolean; content: Array<{ text: string }> };
   const handlers = new Map<string, (a: Record<string, unknown>) => Promise<unknown>>();
@@ -429,27 +259,23 @@ describe('the changing tools need write access, through the real wrapper', () =>
 
   it('are listed with the other tools, and registered with hints that match what they do', async () => {
     expect(PROMPT_READ_TOOLS.map((t) => t.name)).toEqual(['list_prompts', 'get_prompt', 'compare_prompt_versions']);
-    expect(PROMPT_SETUP_TOOLS.map((t) => t.name)).toEqual(['save_prompt_version', 'make_prompt_version_live']);
+    expect(PROMPT_SETUP_TOOLS.map((t) => t.name)).toEqual(['save_prompt_version']);
+    // An Admin makes a version live on the Prompts page: no tool of the server can
+    expect([...READ_TOOLS, ...SETUP_TOOLS].map((t) => t.name).filter((n) => /live|default|rollback/i.test(n))).toEqual([]);
     for (const t of PROMPT_READ_TOOLS) { expect(READ_TOOLS).toContain(t); await through(t.name, {}); expect(configs.get(t.name)!.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false }); }
     for (const t of PROMPT_SETUP_TOOLS) { expect(SETUP_TOOLS).toContain(t); await through(t.name, {}); expect(configs.get(t.name)!.annotations).toMatchObject({ readOnlyHint: false }); expect(configs.get(t.name)!.description).toContain('needs write access'); }
-    await through('make_prompt_version_live', {});
-    expect(configs.get('make_prompt_version_live')!.annotations).toMatchObject({ destructiveHint: true });
     await through('save_prompt_version', {});
     expect(configs.get('save_prompt_version')!.annotations).toMatchObject({ destructiveHint: false });
   });
 
-  it('refuse a connection without write access, with the code instructions, change nothing and write the refusal to Activity', async () => {
-    const id = (await call('save_prompt_version', { step: STEP, content: await edited() }, editor)).data.id as string;
+  it('refuses a save on a connection without write access, with the code instructions, changes nothing and writes the refusal to Activity', async () => {
     pairing.paired = false;
     const before = await stored();
     const save = await through('save_prompt_version', { step: STEP, content: await edited('Other.') }, editor);
-    const live = await through('make_prompt_version_live', { templateId: id });
-    for (const answer of [save, live]) {
-      expect(answer.isError).toBe(true);
-      expect(answer.content[0]!.text).toBe('Enter the code. Nothing was changed.');
-    }
+    expect(save.isError).toBe(true);
+    expect(save.content[0]!.text).toBe('Enter the code. Nothing was changed.');
     expect(await stored()).toBe(before);
-    expect((await testDb.db.select().from(aiAppActivity)).map((r) => [r.tool, r.outcome]).sort()).toEqual([['make_prompt_version_live', 'refused'], ['save_prompt_version', 'refused']]);
+    expect((await testDb.db.select().from(aiAppActivity)).map((r) => [r.tool, r.outcome])).toEqual([['save_prompt_version', 'refused']]);
   });
 
   it('every changing tool of the server is refused on a connection without write access, and the read tools are not', async () => {
@@ -464,22 +290,10 @@ describe('the changing tools need write access, through the real wrapper', () =>
     expect((await through('list_prompts', {}, viewer)).isError).toBeUndefined();
   });
 
-  it('says once that nothing was changed when a confirm value is no longer valid', async () => {
-    const saved = JSON.parse((await through('save_prompt_version', { step: STEP, content: await edited('Another line.') }, editor)).content[0]!.text);
-    const answer = await through('make_prompt_version_live', { templateId: saved.id, confirm: '000-000' });
-    expect(answer.isError).toBe(true);
-    expect(answer.content[0]!.text).toMatch(/^That confirmation is no longer valid for this change .* Nothing was changed\.$/);
-    expect(answer.content[0]!.text.match(/Nothing was changed/g)).toHaveLength(1);
-  });
-
-  it('records a save and a make-live with the step and version only, never the text, and the confirm step as a look', async () => {
-    const saved = JSON.parse((await through('save_prompt_version', { step: STEP, content: await edited('A secret line.'), label: 'Secret label' }, editor)).content[0]!.text);
-    const first = JSON.parse((await through('make_prompt_version_live', { templateId: saved.id })).content[0]!.text);
-    expect((await testDb.db.select().from(aiAppActivity)).filter((r) => r.tool === 'make_prompt_version_live')).toEqual([]);
-    await through('make_prompt_version_live', { templateId: saved.id, confirm: first.confirm });
+  it('records a save with the step and version only, never the text', async () => {
+    await through('save_prompt_version', { step: STEP, content: await edited('A secret line.'), label: 'Secret label' }, editor);
     const rows = await testDb.db.select().from(aiAppActivity).where(eq(aiAppActivity.outcome, 'done'));
-    expect(rows.map((r) => [r.tool, r.summary]).sort()).toEqual([
-      ['make_prompt_version_live', `Made version 2 of the ${STEP_LABELS[STEP].label} prompt live (was version 1)`],
+    expect(rows.map((r) => [r.tool, r.summary])).toEqual([
       ['save_prompt_version', `Saved version 2 of the ${STEP_LABELS[STEP].label} prompt`],
     ]);
     expect(JSON.stringify(rows)).not.toContain('secret');

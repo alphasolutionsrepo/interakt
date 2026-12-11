@@ -645,7 +645,7 @@ describe('every registered admin tool checks the role and the area before it doe
     expect(all.filter(([, t]) => t.areas?.includes('search')).map(([, t]) => t.name).sort()).toEqual(['create_search_experience']);
     expect(all.filter(([, t]) => t.areas?.includes('chat')).map(([, t]) => t.name)).toEqual(['create_chat_experience']);
     expect(all.find(([, t]) => t.name === 'try_experience')![1].areas).toEqual(['playground']);
-    expect(all.filter(([, t]) => !t.areas?.length).map(([, t]) => t.name)).toEqual(['connect_external_index', 'share_experience', 'save_prompt_version', 'make_prompt_version_live', 'clean_up_demo', 'list_prompts', 'get_prompt', 'compare_prompt_versions', 'demo_recipes']);
+    expect(all.filter(([, t]) => !t.areas?.length).map(([, t]) => t.name)).toEqual(['connect_external_index', 'share_experience', 'save_prompt_version', 'clean_up_demo', 'list_prompts', 'get_prompt', 'compare_prompt_versions', 'demo_recipes']);
   });
 });
 

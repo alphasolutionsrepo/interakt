@@ -30,9 +30,6 @@ async function saveOrConflict<T>(save: () => Promise<T>): Promise<T> {
   }
 }
 
-/** Said when the live version changed between looking at a change and making it */
-export const LIVE_CHANGED_MEANWHILE = 'Another version of this prompt was made live after you looked. Look at the prompt again before making a version live.';
-
 /** New text must pass every check before it is saved. */
 function assertContentOk(step: string, content: string) {
   const problems = contentProblems(step, content);
@@ -148,18 +145,15 @@ export async function createVersion(input: {
 /**
  * Make a version the system default for its step (a rollback, or moving forward to a newer
  * one). Records who did it, so the seeder knows a person chose it and leaves it alone.
- * Only an active version can be made the default. `onlyIfLiveIs` (null: the step has none)
- * refuses with a ConflictError, changing nothing, when someone made another version live after
- * the caller looked.
+ * Only an active version can be made the default.
  */
-export async function rollbackSystemDefault(targetVersionId: string, promotedBy?: string, options: { onlyIfLiveIs?: string | null } = {}) {
+export async function rollbackSystemDefault(targetVersionId: string, promotedBy?: string) {
   const target = await repo.getById(targetVersionId);
   if (!target) throw new NotFoundError('Target template not found');
   if (target.status !== 'active') throw new ValidationError('Only an active version can be made the default.');
   const warnings = assertLiveOk(target.step, target.content, { versionId: target.id });
 
-  const promoted = await saveOrConflict(() => repo.setSystemDefault(target.id, target.step, promotedBy, { onlyIfDefaultIs: options.onlyIfLiveIs }));
-  if (!promoted) throw new ConflictError(LIVE_CHANGED_MEANWHILE);
+  const promoted = await saveOrConflict(() => repo.setSystemDefault(target.id, target.step, promotedBy));
   invalidateTemplateCacheForStep(target.step as PromptTemplateStep);
 
   logger.info('System default changed', {
