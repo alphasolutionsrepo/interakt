@@ -121,7 +121,8 @@ export async function prepareSummary(
   // reuse key hashes, so a new live version of either gives fresh answers, never a stored old one.
   const request = renderLoadedTemplate('search_summary_request', undefined, requestTemplate, summaryRequestVariables(
     validated.query,
-    resultsForPrompt,
+    // Only the fields the experience lets the summary read (the titles and language come from the whole result)
+    withContextFields(resultsForPrompt, summaryConfig.contextFields),
     validated.totalResults,
     validated.instruction,
     summaryConfig.contextCharsPerResult,
@@ -416,6 +417,16 @@ function requestSourceAttributes(source: PromptSource) {
     [ATTR.PROMPT_REQUEST_TEMPLATE_VERSION]: source.version ?? 0,
     [ATTR.PROMPT_REQUEST_SOURCE]: source.source,
   };
+}
+
+/**
+ * Each result with only the named fields, in the order the result has them. No names (unset or
+ * empty) keeps every field. A name a result does not have is skipped.
+ */
+export function withContextFields(results: SummaryResultInput[], names?: string[]): SummaryResultInput[] {
+  if (!names?.length) return results;
+  const keep = new Set(names);
+  return results.map((r) => ({ ...r, fields: Object.fromEntries(Object.entries(r.fields).filter(([key]) => keep.has(key))) }));
 }
 
 /** What the "AI summary request" template is filled in with: the search, and the results the model reads */

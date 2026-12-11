@@ -63,6 +63,7 @@ If on, you can layer AI summaries on top of the search results:
 - **AI provider / model** — defaults to system default. Override if this experience needs a specific one.
 - **Enable summary** — generate a 1–3 paragraph summary of the top results.
 - **Max results for summary** — how many top results the AI sees when generating. Default 10.
+- **Fields the summary reads** — all fields of each result (the default), or only the fields you tick. Leave out fields that don't help an answer, such as long lists of product codes, ids, dates and image links: the summary has less to read, so its first words come sooner and it uses fewer tokens. The title is always read. In the API: `aiConfig.summary.contextFields` (a list of field names; an empty list reads every field).
 - **Summary length** — Short / Medium / Long.
 - **Summary tone** — Professional / Casual / Technical / Friendly.
 - **Custom instructions** — free-text additional instructions for the AI ("emphasise price differences", "always include a disclaimer about availability"). The "Generate with AI" button drafts these for you from your index schema.

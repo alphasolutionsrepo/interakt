@@ -137,6 +137,55 @@ describe('an Admin making a new "AI summary" version live', () => {
   });
 });
 
+describe('the fields the summary reads (summary.contextFields)', () => {
+  const withFields = (contextFields?: string[]) => {
+    const exp = experience() as unknown as { aiConfig: { summary: Record<string, unknown> } };
+    if (contextFields) exp.aiConfig.summary.contextFields = contextFields;
+    return exp;
+  };
+  const wide = () => ({ query: 'opening hours', results: [{ id: 'p1', index: { id: 'i', name: 'i' }, fields: { name: 'Library', body: 'Open 9 to 5', skuList: 'SKU-1, SKU-2, SKU-3', updatedAt: '2025-03-19' } }] }) as never;
+  const requestSent = async (exp: unknown) => {
+    const prepared = await prepareSummary(exp as never, wide());
+    await drain(prepared.stream());
+    return model.sent.at(-1)![1].content;
+  };
+
+  it('reads only the named fields, and still has each result\'s title on its [n] line', async () => {
+    const sent = await requestSent(withFields(['body']));
+    expect(sent).toContain('[1] Library\nBody: Open 9 to 5');
+    expect(sent).not.toContain('SKU-1');
+    expect(sent).not.toContain('2025-03-19');
+  });
+
+  it('reads every field when none are named, or the list is empty (as before the setting)', async () => {
+    for (const exp of [withFields(), withFields([])]) {
+      const sent = await requestSent(exp);
+      expect(sent).toContain('Body: Open 9 to 5');
+      expect(sent).toContain('SKU-1, SKU-2, SKU-3');
+      expect(sent).toContain('2025-03-19');
+    }
+  });
+
+  it('skips a named field a result does not have', async () => {
+    const sent = await requestSent(withFields(['body', 'notAField']));
+    expect(sent).toContain('Body: Open 9 to 5');
+    expect(sent).not.toContain('SKU-1');
+  });
+
+  it('gives a new answer, not the stored one, once the fields change', async () => {
+    const exp = withFields();
+    const first = await prepareSummary(exp as never, wide());
+    await drain(first.stream());
+    const again = await prepareSummary(exp as never, wide());
+    expect(again.needsNewCall).toBe(false);
+    await drain(again.stream());
+    exp.aiConfig.summary.contextFields = ['body'];
+    const changed = await prepareSummary(exp as never, wide());
+    expect(changed.needsNewCall).toBe(true);
+    await drain(changed.stream());
+  });
+});
+
 describe('an Admin making a new "AI summary request" version live', () => {
   it('changes the request of the next summary and does not reuse the old answer', async () => {
     const exp = experience();
