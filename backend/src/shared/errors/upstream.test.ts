@@ -1,7 +1,7 @@
 import { errors as esErrors } from '@elastic/elasticsearch';
 import { describe, expect, it } from 'vitest';
 
-import { AdapterError } from '@/features/ai-service/adapters/types';
+import { AdapterError, StreamBrokenError } from '@/features/ai-service/adapters/types';
 import { SearchError } from '@/features/search/search.types';
 
 import { classifyUpstream, explainWriteFailure, leadingReason, scrub } from './upstream';
@@ -89,6 +89,24 @@ describe('classifyUpstream', () => {
         const cause = Object.assign(new Error('401'), { name: 'AdapterError', providerKey: 'azure-openai', statusCode: 401 });
         const err = Object.assign(new Error('Authentication failed'), { name: 'AIServiceError', code: 'AUTHENTICATION_FAILED', cause });
         expect(classifyUpstream(err)).toMatchObject({ code: 'UPSTREAM_AUTH', message: 'Azure OpenAI rejected the credentials.' });
+    });
+
+    it('explains a stream the provider closed, from our own adapter error, also when wrapped', () => {
+        const broken = new StreamBrokenError('openai', new TypeError('terminated'));
+        for (const err of [broken, new Error('Summary failed', { cause: broken })]) {
+            const found = classifyUpstream(err);
+            expect(found).toMatchObject({ code: 'UPSTREAM_CONNECTION_CLOSED', status: 502, message: 'OpenAI closed the connection before answering.' });
+            expect(found?.hint).toMatch(/quota or request limit/);
+        }
+    });
+
+    it("doesn't take a provider's own wording or code as a closed connection", () => {
+        const said = new AdapterError('The provider closed the connection before the answer finished', 'openai', 500, true,
+            Object.assign(new Error('terminated'), { code: 'CONNECTION_CLOSED' }));
+        expect(classifyUpstream(said)?.code).not.toBe('UPSTREAM_CONNECTION_CLOSED');
+        // A plain or database error with that code isn't one: no provider is named
+        expect(classifyUpstream(Object.assign(new Error('terminated'), { code: 'CONNECTION_CLOSED' }))).toBeUndefined();
+        expect(classifyUpstream(Object.assign(new Error('Connection terminated'), { name: 'DatabaseError', code: 'CONNECTION_CLOSED' }))).toBeUndefined();
     });
 
     it('falls back to a general provider error', () => {
