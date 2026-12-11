@@ -83,6 +83,8 @@ describe('results table', () => {
     const timed = html(results([version({ isLive: true, version: 2, calls: 10, failureRate: 0, timedOutRate: 0.3 })]));
     expect(timed).toContain('Ran out of time');
     expect(timed).toContain('not counted as failed');
+    // Either time limit: query understanding's own, or the whole chat turn's
+    expect(timed).toContain('query understanding&#x27;s own or the whole chat turn&#x27;s');
     expect(timed).toContain('30%');
     const none = html(results(summaryVersions));
     expect(none).not.toContain('Ran out of time');

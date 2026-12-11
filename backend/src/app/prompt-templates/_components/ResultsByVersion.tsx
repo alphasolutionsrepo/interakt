@@ -75,7 +75,7 @@ export function ResultsTable({ results }: { results: PromptResults }) {
           ? 'Counts answers to visitors, plus admin test chats and the playground.'
           : 'Counts answers to visitors. Admin test chats and the playground are left out; switch on "Include admin tests" to add them.'}
         {' '}A prompt set on an experience is counted in its own row. Times are the middle value; answers a visitor left unfinished are not counted.
-        {columns.showTimedOut && ' "Ran out of time" counts calls stopped by the step\'s own time limit; they are not counted as failed.'}
+        {columns.showTimedOut && ' "Ran out of time" counts calls stopped by a time limit, query understanding\'s own or the whole chat turn\'s; they are not counted as failed.'}
       </p>
     </div>
   );

@@ -29,7 +29,7 @@ export interface ResultColumns {
   showNoAnswer: boolean;
   /** Time to first words exists where the answer streams (the AI summary); hidden when no version has any */
   showTimeToFirstWords: boolean;
-  /** "Ran out of time" appears once any version has calls stopped by the step's time limit */
+  /** "Ran out of time" appears once any version has calls stopped by a time limit (query understanding's own, or the whole chat turn's) */
   showTimedOut: boolean;
 }
 

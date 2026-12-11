@@ -8,9 +8,10 @@
  * What a row counts:
  *  - calls: model calls that used the version. A call the visitor left (cancelled) is not counted:
  *    it has no finished answer to judge.
- *  - failureRate: calls that failed, of all calls. A call stopped by the caller's own time limit
- *    is not a failure: it is counted in timedOutRate (query understanding then searches with the
- *    visitor's own words), so a slow version is not mistaken for a broken one.
+ *  - failureRate: calls that failed, of all calls. A call stopped by the caller's time limit
+ *    (query understanding's own, or the whole chat turn's, which may have been spent on other
+ *    steps) is not a failure: it is counted in timedOutRate, so a slow turn or version is not
+ *    mistaken for a broken prompt.
  *  - times and tokens: finished (successful) calls only.
  *  - timeToFirstWords: only calls that stream (the AI summary); null for the rest, which return
  *    the whole answer at once.
