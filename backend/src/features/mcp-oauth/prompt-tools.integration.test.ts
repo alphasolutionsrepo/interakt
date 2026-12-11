@@ -18,6 +18,7 @@ import { ToolRefusal, type ToolContext } from './tool-types';
 
 import { aiUsageEvents } from '@/db/analytics-schema';
 import { aiAppActivity } from '@/db/schema/ai-app-activity.schema';
+import { oauthRecords } from '@/db/schema/oauth-records.schema';
 import { aiExperiencePromptOverrides, promptTemplates } from '@/db/schema/prompt-templates.schema';
 import { user } from '@/db/schema/users.schema';
 import { ADMIN_ROLE_ID, ALL_PERMISSIONS, PROMPT_DEFAULT_REFUSAL, effectivePermissions, type Permission } from '@/features/access/permissions';
@@ -298,6 +299,24 @@ describe('make_prompt_version_live', () => {
     const forThird = await call('make_prompt_version_live', { templateId: third });
     await expect(call('make_prompt_version_live', { templateId: id, confirm: forThird.data.confirm })).rejects.toThrow(/no longer valid/);
     expect((await liveOf()).version).toBe(1);
+  });
+
+  it('changes nothing with a confirm value past its 10 minutes', async () => {
+    const live = await liveOf();
+    const id = await saveSecond();
+    const first = await call('make_prompt_version_live', { templateId: id });
+    await testDb.db.update(oauthRecords).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(oauthRecords.kind, 'PromptLive'));
+    await expect(call('make_prompt_version_live', { templateId: id, confirm: first.data.confirm })).rejects.toThrow(/no longer valid/);
+    expect((await liveOf()).id).toBe(live.id);
+  });
+
+  it('makes the change once when the same confirm value arrives twice at the same moment', async () => {
+    const id = await saveSecond();
+    const first = await call('make_prompt_version_live', { templateId: id });
+    const both = await Promise.allSettled([1, 2].map(() => call('make_prompt_version_live', { templateId: id, confirm: first.data.confirm })));
+    expect(both.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    expect(String((both.find((r) => r.status === 'rejected') as PromiseRejectedResult).reason)).toMatch(/no longer valid/);
+    expect((await liveOf()).id).toBe(id);
   });
 
   it('changes nothing when the live version changed after the first call', async () => {

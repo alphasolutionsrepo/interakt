@@ -148,11 +148,9 @@ export async function createVersion(input: {
 /**
  * Make a version the system default for its step (a rollback, or moving forward to a newer
  * one). Records who did it, so the seeder knows a person chose it and leaves it alone.
- * Only an active version can be made the default.
- */
-/**
- * Make a version the step's live version. `onlyIfLiveIs` (null: the step has none) refuses with a
- * ConflictError, changing nothing, when someone made another version live after the caller looked.
+ * Only an active version can be made the default. `onlyIfLiveIs` (null: the step has none)
+ * refuses with a ConflictError, changing nothing, when someone made another version live after
+ * the caller looked.
  */
 export async function rollbackSystemDefault(targetVersionId: string, promotedBy?: string, options: { onlyIfLiveIs?: string | null } = {}) {
   const target = await repo.getById(targetVersionId);
