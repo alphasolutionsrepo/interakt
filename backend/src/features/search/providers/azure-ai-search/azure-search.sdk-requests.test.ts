@@ -8,17 +8,17 @@
  * is swapped for a recorder that answers with a canned reply. Nothing leaves the process.
  */
 
-import { Readable, Writable } from 'node:stream';
 import https from 'node:https';
+import { Readable, Writable } from 'node:stream';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('server-only', () => ({}));
 
+import { closeClients } from './azure-client';
+import { DEFAULT_API_VERSION, EMBEDDING_FIELD_NAME } from './azure-constants';
 import { AzureEngineProvider } from './azure-engine.provider';
 import { AzureSearchProvider } from './azure-search.provider';
-import { closeClients } from './azure-client';
-import { DEFAULT_API_VERSION } from './azure-constants';
 
 const HOST = 'invented-service.search.windows.net';
 const KEY = 'invented-admin-key-0001';
@@ -384,6 +384,282 @@ describe('index management through the real SDK', () => {
     expect(sent[1].path).toBe('/indexes');
     expect(sent[1].body.fields[0]).toMatchObject({ name: 'title', synonymMaps: ['products-synonyms'] });
     sent.forEach(expectAddressedToConfiguredService);
+  });
+});
+
+describe('index lifecycle through the real SDK', () => {
+  const indexDefinition = {
+    name: 'products',
+    fields: [
+      { name: 'id', type: 'Edm.String', key: true, searchable: false, filterable: true, sortable: false, facetable: false },
+      { name: 'title', type: 'Edm.String', searchable: true, filterable: false, sortable: true, facetable: false },
+      { name: EMBEDDING_FIELD_NAME, type: 'Collection(Edm.Single)', searchable: true, dimensions: 384, vectorSearchProfile: 'vec-profile' },
+    ],
+  };
+
+  it('reads an index definition with GET /indexes(name) and maps its fields and the embedding dimensions', async () => {
+    replies.push({ body: indexDefinition });
+
+    const result = await new AzureEngineProvider().getIndexMapping('products');
+
+    expect(sent).toHaveLength(1);
+    const [request] = sent;
+    expect(request.method).toBe('GET');
+    expect(request.path).toBe("/indexes('products')");
+    expectAddressedToConfiguredService(request);
+    expect(request.body).toBeUndefined();
+    expect(result.success).toBe(true);
+    expect(result.embeddingDimensions).toBe(384);
+    const mappedFields = (result.mapping as any).fields as any[];
+    expect(mappedFields.map((f) => [f.name, f.type, f.searchable, f.filterable, f.sortable])).toEqual([
+      ['id', 'Edm.String', false, true, false],
+      ['title', 'Edm.String', true, false, true],
+      [EMBEDDING_FIELD_NAME, 'Collection(Edm.Single)', true, undefined, undefined],
+    ]);
+    expect(mappedFields[2].vectorSearchDimensions).toBe(384);
+  });
+
+  it('indexExists is a GET of the index: true on 200, false on 404', async () => {
+    replies.push({ body: indexDefinition }, { status: 404, body: { error: { message: 'No index with the name' } } });
+    const engine = new AzureEngineProvider();
+
+    expect(await engine.indexExists('products')).toBe(true);
+    expect(await engine.indexExists('missing')).toBe(false);
+
+    expect(sent.map((r) => [r.method, r.path])).toEqual([
+      ['GET', "/indexes('products')"],
+      ['GET', "/indexes('missing')"],
+    ]);
+    sent.forEach(expectAddressedToConfiguredService);
+  });
+
+  it('deletes an index with DELETE /indexes(name); a 404 counts as already gone', async () => {
+    replies.push({ status: 204 }, { status: 404, body: { error: { message: 'No index with the name' } } });
+    const engine = new AzureEngineProvider();
+
+    expect(await engine.deleteIndex('products')).toEqual({ success: true });
+    expect(await engine.deleteIndex('missing')).toEqual({ success: true });
+
+    expect(sent.map((r) => [r.method, r.path])).toEqual([
+      ['DELETE', "/indexes('products')"],
+      ['DELETE', "/indexes('missing')"],
+    ]);
+    sent.forEach(expectAddressedToConfiguredService);
+    expect(sent[0].body).toBeUndefined();
+  });
+
+  it('reports a failed index delete with Azure\'s message instead of success', async () => {
+    replies.push({ status: 403, body: { error: { message: 'Forbidden for this key' } } });
+
+    const result = await new AzureEngineProvider().deleteIndex('products');
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Forbidden for this key');
+  });
+
+  it('lists indexes with GET /indexes (the health check) and reports the service healthy', async () => {
+    replies.push({ body: { value: [indexDefinition] } });
+
+    const health = await new AzureEngineProvider().checkHealth();
+
+    expect(sent).toHaveLength(1);
+    const [request] = sent;
+    expect(request.method).toBe('GET');
+    expect(request.path).toBe('/indexes');
+    expectAddressedToConfiguredService(request);
+    expect(health).toMatchObject({ connected: true, clusterName: 'azure-ai-search' });
+  });
+
+  it('reports the service not connected, with the message, when the index list is refused', async () => {
+    replies.push({ status: 401, body: { error: { message: 'Access denied due to invalid key' } } });
+
+    const health = await new AzureEngineProvider().checkHealth();
+
+    expectAddressedToConfiguredService(sent[0]);
+    expect(health.connected).toBe(false);
+    expect(health.error).toContain('401');
+  });
+
+  it('reads index statistics with GET /indexes(name)/search.stats and maps count and storage size', async () => {
+    replies.push({ body: { documentCount: 1234, storageSize: 987654, vectorIndexSize: 111 } });
+
+    const stats = await new AzureEngineProvider().getIndexStats('products');
+
+    const [request] = sent;
+    expect(request.method).toBe('GET');
+    expect(request.path).toBe("/indexes('products')/search.stats");
+    expectAddressedToConfiguredService(request);
+    expect(stats).toEqual({ documentCount: 1234, sizeInBytes: 987654, health: 'green' });
+  });
+
+  it('returns no statistics (null) when Azure refuses the request', async () => {
+    replies.push({ status: 404, body: { error: { message: 'No index with the name' } } });
+
+    expect(await new AzureEngineProvider().getIndexStats('missing')).toBeNull();
+    expect(sent[0].path).toBe("/indexes('missing')/search.stats");
+  });
+});
+
+describe('counting, scanning and deleting by filter through the real SDK', () => {
+  const docs = (...ids: string[]) => ({ value: ids.map((id) => ({ '@search.score': 1, id })) });
+  const deleted = (...keys: string[]) => ({ body: { value: keys.map((key) => ({ key, status: true, errorMessage: null, statusCode: 200 })) } });
+  const searchPath = "/indexes('products')/docs/search.post.search";
+
+  it('a list page sends search "*" with top, skip and count, and maps the total and documents', async () => {
+    replies.push({ body: { '@odata.count': 57, value: [{ '@search.score': 1, id: 'p-6', title: 'Wool socks' }] } });
+
+    const result = await new AzureEngineProvider().listDocuments('products', { limit: 10, offset: 5, fields: ['title'] });
+
+    const [request] = sent;
+    expect(request.method).toBe('POST');
+    expect(request.path).toBe(searchPath);
+    expectAddressedToConfiguredService(request);
+    expect(request.body).toEqual({ search: '*', top: 10, skip: 5, count: true, select: 'id,title' });
+    expect(result.success).toBe(true);
+    expect(result.total).toBe(57);
+    expect(result.documents).toHaveLength(1);
+  });
+
+  it('delete by filter first sends a count request: the filter, top 0 and count true', async () => {
+    replies.push({ body: { '@odata.count': 3, value: [] } });
+
+    const result = await new AzureEngineProvider().deleteByFilter('products', "brand eq 'Acme'", { dryRun: true });
+
+    expect(sent).toHaveLength(1);
+    const [request] = sent;
+    expect(request.method).toBe('POST');
+    expect(request.path).toBe(searchPath);
+    expectAddressedToConfiguredService(request);
+    expect(request.body).toEqual({ search: '*', filter: "brand eq 'Acme'", top: 0, count: true, select: '*' });
+    expect(result).toEqual({ success: true, matched: 3, deleted: 0, sample: [] });
+  });
+
+  it('a dry run with a sample size reads that many documents with the selected fields, and deletes nothing', async () => {
+    replies.push({ body: { '@odata.count': 3, value: [] } }, { body: docs('p-1', 'p-2') });
+
+    const result = await new AzureEngineProvider().deleteByFilter('products', "brand eq 'Acme'", {
+      dryRun: true,
+      sampleSize: 2,
+      sampleFields: ['title'],
+    });
+
+    expect(sent).toHaveLength(2);
+    expect(sent[1].path).toBe(searchPath);
+    expect(sent[1].body).toEqual({ search: '*', filter: "brand eq 'Acme'", top: 2, select: 'id,title' });
+    expect(sent.every((r) => r.method === 'POST' && !r.path.includes('search.index'))).toBe(true);
+    expect(result).toMatchObject({ success: true, matched: 3, deleted: 0 });
+    expect(result.sample).toHaveLength(2);
+  });
+
+  it('reads the matching keys, then deletes them in one index batch carrying only the keys', async () => {
+    replies.push({ body: { '@odata.count': 2, value: [] } }, { body: docs('p-1', 'p-2') }, deleted('p-1', 'p-2'));
+
+    const result = await new AzureEngineProvider().deleteByFilter('products', "brand eq 'Acme'");
+
+    expect(sent.map((r) => r.path)).toEqual([searchPath, searchPath, "/indexes('products')/docs/search.index"]);
+    sent.forEach((r) => {
+      expect(r.method).toBe('POST');
+      expectAddressedToConfiguredService(r);
+    });
+    // The key scan: same filter, only the key field, first page of 1000
+    expect(sent[1].body).toEqual({ search: '*', filter: "brand eq 'Acme'", select: 'id', top: 1000, skip: 0 });
+    expect(sent[2].body).toEqual({
+      value: [
+        { '@search.action': 'delete', id: 'p-1' },
+        { '@search.action': 'delete', id: 'p-2' },
+      ],
+    });
+    expect(result).toEqual({ success: true, matched: 2, deleted: 2 });
+  });
+
+  it('keeps paging the key scan by 1000 while pages come back full, then deletes in batches of 1000', async () => {
+    const page1 = Array.from({ length: 1000 }, (_, i) => `a-${i}`);
+    const page2 = ['b-0', 'b-1'];
+    replies.push(
+      { body: { '@odata.count': 1002, value: [] } },
+      { body: docs(...page1) },
+      { body: docs(...page2) },
+      deleted(...page1),
+      deleted(...page2)
+    );
+
+    const result = await new AzureEngineProvider().deleteByFilter('products', "brand eq 'Acme'");
+
+    expect(sent).toHaveLength(5);
+    expect(sent[1].body).toMatchObject({ select: 'id', top: 1000, skip: 0 });
+    expect(sent[2].body).toMatchObject({ select: 'id', top: 1000, skip: 1000 });
+    expect(sent[3].path).toBe("/indexes('products')/docs/search.index");
+    expect(sent[3].body.value).toHaveLength(1000);
+    expect(sent[3].body.value[0]).toEqual({ '@search.action': 'delete', id: 'a-0' });
+    expect(sent[4].body.value).toEqual([
+      { '@search.action': 'delete', id: 'b-0' },
+      { '@search.action': 'delete', id: 'b-1' },
+    ]);
+    sent.forEach(expectAddressedToConfiguredService);
+    expect(result).toEqual({ success: true, matched: 1002, deleted: 1002 });
+  });
+
+  it('sends no delete batch when nothing matches', async () => {
+    replies.push({ body: { '@odata.count': 0, value: [] } }, { body: { value: [] } });
+
+    const result = await new AzureEngineProvider().deleteByFilter('products', "brand eq 'Nobody'");
+
+    expect(sent.map((r) => r.path)).toEqual([searchPath, searchPath]);
+    expect(result).toEqual({ success: true, matched: 0, deleted: 0 });
+  });
+
+  it('counts a failed delete in the batch as not deleted, and a 404 as deleted', async () => {
+    replies.push(
+      { body: { '@odata.count': 3, value: [] } },
+      { body: docs('p-1', 'p-2', 'p-3') },
+      {
+        status: 207,
+        body: {
+          value: [
+            { key: 'p-1', status: true, errorMessage: null, statusCode: 200 },
+            { key: 'p-2', status: false, errorMessage: 'Not found', statusCode: 404 },
+            { key: 'p-3', status: false, errorMessage: 'Index is busy', statusCode: 503 },
+          ],
+        },
+      }
+    );
+
+    const result = await new AzureEngineProvider().deleteByFilter('products', "brand eq 'Acme'");
+
+    expect(result).toEqual({ success: true, matched: 3, deleted: 2 });
+  });
+
+  it('returns the failure, with Azure\'s message, when the count request is refused', async () => {
+    replies.push({ status: 400, body: { error: { code: 'InvalidRequestParameter', message: 'Invalid filter expression' } } });
+
+    const result = await new AzureEngineProvider().deleteByFilter('products', 'brand eq');
+
+    expect(sent).toHaveLength(1);
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Invalid filter expression');
+  });
+
+  it('fetch-all pages with top = batch size and a growing skip, and stops after a short page', async () => {
+    replies.push(
+      { body: { '@odata.count': 3, value: [{ '@search.score': 1, id: 'p-1', title: 'A' }, { '@search.score': 1, id: 'p-2', title: 'B' }] } },
+      { body: { '@odata.count': 3, value: [{ '@search.score': 1, id: 'p-3', title: 'C' }] } }
+    );
+
+    const result = await new AzureEngineProvider().fetchAllDocuments('products', { batchSize: 2 });
+
+    expect(sent).toHaveLength(2);
+    expect(sent[0].path).toBe(searchPath);
+    expect(sent[0].body).toEqual({ search: '*', top: 2, skip: 0, count: true, select: '*' });
+    expect(sent[1].body).toEqual({ search: '*', top: 2, skip: 2, count: true, select: '*' });
+    sent.forEach(expectAddressedToConfiguredService);
+    expect(result).toEqual({
+      success: true,
+      documents: [
+        { _id: 'p-1', _source: { title: 'A' } },
+        { _id: 'p-2', _source: { title: 'B' } },
+        { _id: 'p-3', _source: { title: 'C' } },
+      ],
+    });
   });
 });
 
