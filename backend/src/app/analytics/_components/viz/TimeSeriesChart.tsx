@@ -53,10 +53,15 @@ interface TimeSeriesChartProps {
 
 const AXIS_TICK = { fontSize: 11, fill: 'var(--muted-foreground)' };
 
-/** The x value under the pointer, from a Recharts chart mouse event */
-function bucketAt(state: unknown): number | null {
+/** The x value under the pointer, from a Recharts chart mouse event (Recharts 3 types it as a number or a string) */
+export function bucketAt(state: unknown): number | null {
   const label = (state as { activeLabel?: unknown } | null)?.activeLabel;
-  return typeof label === 'number' ? label : null;
+  if (typeof label === 'number') return Number.isFinite(label) ? label : null;
+  if (typeof label === 'string' && label.trim() !== '') {
+    const value = Number(label);
+    return Number.isFinite(value) ? value : null;
+  }
+  return null;
 }
 
 // ============================================================================

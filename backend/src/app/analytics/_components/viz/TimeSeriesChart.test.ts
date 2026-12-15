@@ -2,7 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
-import { SeriesTooltip } from './TimeSeriesChart';
+import { bucketAt, SeriesTooltip } from './TimeSeriesChart';
 import { formatBucket } from './time-buckets';
 
 const t = Date.UTC(2026, 9, 13, 12);
@@ -43,5 +43,23 @@ describe('SeriesTooltip', () => {
   it('renders nothing when inactive or without a label', () => {
     expect(render({ active: false, payload, label: t })).toBe('');
     expect(render({ active: true, payload, label: undefined })).toBe('');
+  });
+});
+
+describe('bucketAt (click and drag to pick buckets)', () => {
+  it('reads the bucket under the pointer from a numeric label', () => {
+    expect(bucketAt({ activeLabel: 1765411200000 })).toBe(1765411200000);
+  });
+
+  it('reads a label Recharts 3 passes as a string', () => {
+    expect(bucketAt({ activeLabel: '1765411200000' })).toBe(1765411200000);
+  });
+
+  it('ignores a pointer outside the data or a label that is not a time', () => {
+    expect(bucketAt(null)).toBeNull();
+    expect(bucketAt({})).toBeNull();
+    expect(bucketAt({ activeLabel: '' })).toBeNull();
+    expect(bucketAt({ activeLabel: 'Monday' })).toBeNull();
+    expect(bucketAt({ activeLabel: Number.NaN })).toBeNull();
   });
 });
