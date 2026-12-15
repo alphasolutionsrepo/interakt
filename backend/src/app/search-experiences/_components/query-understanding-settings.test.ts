@@ -17,6 +17,8 @@ import { AiTab } from './SearchExperienceEdit';
 import { uiAccess } from '@/shared/test/ui-access-stub';
 
 vi.mock('@/shared/access/useAccess', async () => (await import('@/shared/test/ui-access-stub')).useAccessModule);
+// The AI tab's "Fields the summary reads" loads the index's fields: none here
+vi.mock('../_lib/hooks/useAvailableDisplayFields', () => ({ useAvailableDisplayFields: () => ({ availableFields: [], isLoading: false, error: null }) }));
 vi.mock('next/navigation', () => ({ useRouter: () => ({ push: () => {} }), usePathname: () => '/' }));
 vi.mock('@/shared/ui/custom/ProviderModelSelect', () => ({ ProviderModelSelect: () => 'PROVIDER' }));
 vi.mock('./CreateWizard/CustomInstructionsGenerator', () => ({ CustomInstructionsGenerator: () => null }));
