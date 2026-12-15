@@ -32,7 +32,7 @@ vi.mock('@/features/chat/prompt-builder', () => ({ summarySystemVariables: () =>
 
 import { createSummaryStream } from './summary-stream';
 
-import { StreamStalledError } from '@/features/ai-service/adapters/types';
+import { StreamBrokenError, StreamStalledError } from '@/features/ai-service/adapters/types';
 
 import { markAdminCaller, publicRoute } from '@/shared/api/public-route';
 import { PUBLIC_FAILURE_MESSAGE } from '@/shared/api/response';
@@ -131,5 +131,37 @@ describe('a summary whose model goes quiet partway', () => {
     model.failure = undefined;
 
     expect(event.message).toBe("Ollama didn't respond in time.");
+  });
+});
+
+describe('a summary whose provider closes the connection (a gateway whose key is out of quota)', () => {
+  const broken = () => new StreamBrokenError('ollama', Object.assign(new TypeError('terminated'), { cause: new Error('other side closed') }));
+
+  it('sends a visitor the plain message with the code, naming nothing', async () => {
+    model.failure = broken;
+    const event = await errorEvent(false);
+    model.failure = undefined;
+
+    // A provider failure keeps its code (as UPSTREAM_QUOTA does for a 429), with the plain message
+    expect(event).toMatchObject({ type: 'error', code: 'UPSTREAM_CONNECTION_CLOSED', message: PUBLIC_FAILURE_MESSAGE });
+    expect(JSON.stringify(event)).not.toMatch(/ollama|quota/i);
+  });
+
+  it('tells an admin the provider closed the connection, and that a used-up quota or limit is a possible cause', async () => {
+    model.failure = broken;
+    const event = await errorEvent(true);
+    model.failure = undefined;
+
+    expect(event.message).toBe('Ollama closed the connection before answering.');
+    expect(JSON.stringify(event)).toContain("token quota or request limit may be used up");
+  });
+
+  it('does not take a provider\'s own words for a closed connection', async () => {
+    // A provider answer whose text happens to say it, with a status: an ordinary provider error
+    model.failure = () => Object.assign(new Error('The provider closed the connection before the answer finished'), { name: 'AdapterError', providerKey: 'ollama', statusCode: 500 });
+    const event = await errorEvent(true);
+    model.failure = undefined;
+
+    expect(event.code).not.toBe('UPSTREAM_CONNECTION_CLOSED');
   });
 });
