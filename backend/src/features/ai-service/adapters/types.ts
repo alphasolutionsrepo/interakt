@@ -275,6 +275,37 @@ export class StreamStalledError extends AdapterError {
 }
 
 /**
+ * The provider closed the connection before the stream finished (the read failed with a dropped
+ * connection; nobody here cancelled it). The connection may simply have broken, or an AI gateway
+ * may have dropped it because the key's token quota or request limit is used up: some check it
+ * only after answering 200, so all they can do then is close the connection.
+ */
+export class StreamBrokenError extends AdapterError {
+    /** Stored on the usage row, so these failures can be counted apart from the rest */
+    readonly code = 'CONNECTION_CLOSED';
+    constructor(providerKey: string, cause?: Error) {
+        super('The provider closed the connection before the answer finished', providerKey, undefined, true, cause);
+    }
+}
+
+/** The codes Node gives a connection the other side closed or reset */
+const DROPPED_CODES = new Set(['UND_ERR_SOCKET', 'ECONNRESET', 'EPIPE', 'UND_ERR_CLOSED']);
+
+/**
+ * A read that failed because the connection dropped: undici's "terminated", or a reset socket.
+ * Anything else (a cancel or time limit this side set, whatever its reason) is passed on as it is.
+ */
+function connectionDropped(error: unknown): boolean {
+    const chain: Error[] = [];
+    for (let current: unknown = error; current instanceof Error && chain.length < 4; current = (current as { cause?: unknown }).cause) {
+        chain.push(current);
+    }
+    // A cancel anywhere in the chain is this side's doing, whatever wraps it
+    if (chain.some((e) => e.name === 'AbortError' || e.name === 'TimeoutError')) return false;
+    return chain.some((e) => (e instanceof TypeError && e.message === 'terminated') || DROPPED_CODES.has(String((e as { code?: unknown }).code)));
+}
+
+/**
  * Read a provider's streaming response body as text.
  *
  * A caller that stops early (a summary the visitor cancelled) closes the body,
@@ -323,7 +354,11 @@ function readWithin(
         const timer = setTimeout(() => reject(new StreamStalledError(providerKey, ms)), ms);
         reader.read().then(
             (result) => { clearTimeout(timer); resolve(result); },
-            (error: unknown) => { clearTimeout(timer); reject(error); },
+            (error: unknown) => {
+                clearTimeout(timer);
+                // Ours to explain only when the provider broke it off: a cancel stays a cancel
+                reject(connectionDropped(error) ? new StreamBrokenError(providerKey, error as Error) : error);
+            },
         );
     });
 }

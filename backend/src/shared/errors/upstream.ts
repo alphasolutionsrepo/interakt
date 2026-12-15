@@ -24,6 +24,7 @@ export type UpstreamCode =
     | 'UPSTREAM_DIMENSION_MISMATCH'
     | 'UPSTREAM_READ_ONLY'
     | 'UPSTREAM_TIMEOUT'
+    | 'UPSTREAM_CONNECTION_CLOSED'
     | 'UPSTREAM_UNAVAILABLE'
     | 'UPSTREAM_ERROR';
 
@@ -97,6 +98,11 @@ const COPY: Record<UpstreamCode, { status: number; message: string; hint?: strin
         message: "{provider} didn't respond in time.",
         hint: 'Try again. For large jobs, try fewer documents at a time.',
     },
+    UPSTREAM_CONNECTION_CLOSED: {
+        status: 502,
+        message: '{provider} closed the connection before answering.',
+        hint: "The connection may simply have broken: try again. If it keeps happening, the key's token quota or request limit may be used up (some AI gateways close the connection then): check the key's usage limits with whoever runs {provider}.",
+    },
     UPSTREAM_UNAVAILABLE: {
         status: 503,
         message: "{provider} couldn't be reached.",
@@ -126,7 +132,8 @@ export function classifyUpstream(err: unknown): AppError | undefined {
     // Read from the provider's own error, not our wrappers: their codes and details
     // (an index name, PROVIDER_ERROR) would pick the wrong explanation
     const detail = toErrorDetail(provider.error);
-    const serviceCode = aiServiceCode(err) ?? transportCode(err);
+    // A stream the provider broke off is known by our adapter's own code, never by text a provider sent
+    const serviceCode = aiServiceCode(err) ?? transportCode(err) ?? (connectionClosed(provider.error) ? 'UPSTREAM_CONNECTION_CLOSED' : undefined);
     const found = serviceCode ?? codeFor(detail.statusCode, detailText(detail));
     // Advice about the index definition is for writes, never for a search: external sources
     // are only searched, a search's failure comes wrapped in a SearchError (Azure's own text
@@ -315,6 +322,12 @@ const TRANSPORT_ERROR_CODES: Record<string, UpstreamCode> = {
     NoLivingConnectionsError: 'UPSTREAM_UNAVAILABLE',
     TimeoutError: 'UPSTREAM_TIMEOUT',
 };
+
+/** Our adapters' StreamBrokenError: the provider closed the connection partway through a stream */
+function connectionClosed(error: Error): boolean {
+    const e = error as Error & { code?: unknown; providerKey?: unknown };
+    return e.name === 'AdapterError' && typeof e.providerKey === 'string' && e.code === 'CONNECTION_CLOSED';
+}
 
 function transportCode(err: unknown): UpstreamCode | undefined {
     let current: unknown = err;
