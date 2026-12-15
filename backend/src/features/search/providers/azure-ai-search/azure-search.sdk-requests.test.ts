@@ -204,26 +204,8 @@ describe('search through the real SDK', () => {
 
     expect(sent[0].body.queryType).toBe('semantic');
     expect(sent[0].body.vectorQueries).toEqual([
-      { kind: 'vector', vector: [0.5, 0.25, 0.125], fields: 'contentVector', k: 10 },
-    ]);
-  });
-
-  it('asks for enough neighbours to cover every result up to the page (page 1: one page)', async () => {
-    replies.push({ body: searchReply });
-
-    await new AzureSearchProvider().search(searchRequest('hybrid', { page: 1 }, [0.5, 0.25, 0.125]));
-
-    expect(sent[0].body.vectorQueries).toEqual([
       { kind: 'vector', vector: [0.5, 0.25, 0.125], fields: 'contentVector', k: 5 },
     ]);
-  });
-
-  it('caps the neighbours a deep page asks for at the most one search may ask for', async () => {
-    replies.push({ body: searchReply });
-
-    await new AzureSearchProvider().search(searchRequest('hybrid', { page: 500, pageSize: 20 }, [0.5, 0.25, 0.125]));
-
-    expect(sent[0].body.vectorQueries[0].k).toBe(1000);
   });
 
   it('sends the query vector in a semantic (vector-leaning) search too', async () => {
@@ -232,7 +214,7 @@ describe('search through the real SDK', () => {
     await new AzureSearchProvider().search(searchRequest('semantic', {}, [0.5, 0.25, 0.125]));
 
     expect(sent[0].body.vectorQueries).toEqual([
-      { kind: 'vector', vector: [0.5, 0.25, 0.125], fields: 'contentVector', k: 10 },
+      { kind: 'vector', vector: [0.5, 0.25, 0.125], fields: 'contentVector', k: 5 },
     ]);
   });
 

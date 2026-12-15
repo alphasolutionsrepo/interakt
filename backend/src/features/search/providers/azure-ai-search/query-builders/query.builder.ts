@@ -24,9 +24,6 @@ import { isAzureSearchableFieldType } from '../azure-constants';
 import { buildAzureFilter } from './filter.builder';
 import { withHiddenSearchedFields } from '../../../hidden-searched-fields';
 
-/** The most vector neighbours one search asks for: Azure's own limit for a page window (skip + top) */
-const MAX_VECTOR_NEIGHBOURS = 1000;
-
 /**
  * Azure search options shape (subset of SearchOptions from @azure/search-documents).
  */
@@ -160,8 +157,7 @@ export function buildAzureSearchOptions(providerRequest: ProviderSearchRequest):
                     kind: 'vector',
                     vector: queryEmbedding,
                     fields: [context.embedding.fieldName],
-                    // Enough neighbours to cover every result up to this page, so later pages keep the vector side
-                    kNearestNeighborsCount: Math.min(page * pageSize, MAX_VECTOR_NEIGHBOURS),
+                    kNearestNeighborsCount: pageSize,
                 },
             ],
         };
