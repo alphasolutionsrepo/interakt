@@ -20,6 +20,10 @@
 # The backend also skips postgres majors: the middleware runs on the edge runtime and reaches the
 # database client through the sign-in handlers; postgres 4 has no build that loads there, so
 # every request fails. Move once the middleware no longer imports the client.
+#
+# The backend also skips @opentelemetry/resources majors: it must match the trace SDK's major
+# (2), or two copies sit in the tree. The trace SDK's next major is a new package
+# (@opentelemetry/sdk-trace); move them together.
 version: 2
 
 updates:
@@ -33,6 +37,8 @@ updates:
       - dependency-name: undici
         update-types: ["version-update:semver-major"]
       - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@opentelemetry/resources"
         update-types: ["version-update:semver-major"]
     schedule:
       interval: monthly
