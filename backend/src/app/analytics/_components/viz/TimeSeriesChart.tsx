@@ -13,7 +13,7 @@ import {
   Tooltip,
   XAxis,
   YAxis,
-  type TooltipProps,
+  type TooltipContentProps,
 } from 'recharts';
 
 import { formatBucket, formatTick, pickTicks, type BucketRange, type Granularity } from './time-buckets';
@@ -236,7 +236,7 @@ export function TimeSeriesChart({
 // TOOLTIP
 // ============================================================================
 
-function SeriesTooltip({
+export function SeriesTooltip({
   active,
   payload,
   label,
@@ -244,7 +244,7 @@ function SeriesTooltip({
   hidden,
   granularity,
   formatValue,
-}: TooltipProps<number, string> & {
+}: Partial<Pick<TooltipContentProps<number, string>, 'active' | 'payload' | 'label'>> & {
   series: TimeSeries[];
   hidden: ReadonlySet<string>;
   granularity: Granularity;
