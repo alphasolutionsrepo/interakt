@@ -831,7 +831,7 @@ export class AzureEngineProvider implements SearchEngineProvider {
             filterable: true,
             sortable: false,
             facetable: false,
-            retrievable: true,
+            hidden: false,
         });
 
         // Map each field

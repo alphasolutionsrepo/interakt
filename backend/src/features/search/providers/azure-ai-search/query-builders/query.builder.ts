@@ -6,7 +6,7 @@
  * Builds Azure search request options from the provider-agnostic search request format.
  * Azure AI Search uses a single search() call that can combine:
  * - Full-text search (searchText)
- * - Vector search (vectorQueries)
+ * - Vector search (vectorSearchOptions.queries)
  * - Semantic ranking (queryType: 'semantic')
  * - Filters ($filter in OData format)
  * - Facets (facets array)
@@ -45,13 +45,17 @@ export interface AzureSearchOptions {
     semanticSearchOptions?: {
         configurationName?: string;
     };
-    vectorQueries?: AzureVectorQuery[];
+    /** SDK shape: the SDK reads vector queries only from here, never from a top-level field */
+    vectorSearchOptions?: {
+        queries: AzureVectorQuery[];
+    };
 }
 
 export interface AzureVectorQuery {
     kind: 'vector';
     vector: number[];
-    fields: string;
+    /** SDK v12 takes the vector field names as an array and joins them for the request */
+    fields: string[];
     kNearestNeighborsCount: number;
 }
 
@@ -147,14 +151,16 @@ export function buildAzureSearchOptions(providerRequest: ProviderSearchRequest):
 
     // Vector search (for semantic and hybrid) — Azure native hybrid via single request
     if (queryEmbedding && context.embedding) {
-        options.vectorQueries = [
-            {
-                kind: 'vector',
-                vector: queryEmbedding,
-                fields: context.embedding.fieldName,
-                kNearestNeighborsCount: pageSize,
-            },
-        ];
+        options.vectorSearchOptions = {
+            queries: [
+                {
+                    kind: 'vector',
+                    vector: queryEmbedding,
+                    fields: [context.embedding.fieldName],
+                    kNearestNeighborsCount: pageSize,
+                },
+            ],
+        };
     }
 
     return options;
