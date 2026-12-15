@@ -411,6 +411,8 @@ export type AIErrorCode =
     | 'CONTENT_FILTERED'
     | 'INVALID_REQUEST'
     | 'TIMEOUT'
+    /** The provider closed the connection partway through a stream (StreamBrokenError) */
+    | 'CONNECTION_CLOSED'
     | 'NETWORK_ERROR'
     | 'UNKNOWN_ERROR';
 
