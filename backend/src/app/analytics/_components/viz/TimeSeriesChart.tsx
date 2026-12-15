@@ -255,12 +255,13 @@ export function SeriesTooltip({
   granularity: Granularity;
   formatValue: (value: number) => string;
 }) {
-  if (!active || !payload?.length || typeof label !== 'number') return null;
+  const bucket = bucketAt({ activeLabel: label });
+  if (!active || !payload?.length || bucket === null) return null;
   const row = payload[0].payload as Record<string, number>;
 
   return (
     <div className="min-w-[140px] rounded-lg border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md">
-      <p className="mb-1.5 text-muted-foreground">{formatBucket(label, granularity)}</p>
+      <p className="mb-1.5 text-muted-foreground">{formatBucket(bucket, granularity)}</p>
       <ul className="space-y-1">
         {series
           .filter((s) => !hidden.has(s.key))

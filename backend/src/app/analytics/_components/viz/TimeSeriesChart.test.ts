@@ -34,6 +34,12 @@ describe('SeriesTooltip', () => {
     expect(html).toContain('Clicks');
   });
 
+  it('shows the bucket label when Recharts passes it as a string', () => {
+    const html = render({ active: true, payload, label: String(t) as never });
+    expect(html).toContain(formatBucket(t, 'day'));
+    expect(html).toContain('42 units');
+  });
+
   it('leaves out hidden series', () => {
     const html = render({ active: true, payload, label: t, hidden: new Set(['clicks']) });
     expect(html).toContain('Searches');
