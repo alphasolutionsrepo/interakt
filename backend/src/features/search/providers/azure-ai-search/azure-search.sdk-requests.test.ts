@@ -218,6 +218,14 @@ describe('search through the real SDK', () => {
     ]);
   });
 
+  it('caps the neighbours a deep page asks for at the most one search may ask for', async () => {
+    replies.push({ body: searchReply });
+
+    await new AzureSearchProvider().search(searchRequest('hybrid', { page: 500, pageSize: 20 }, [0.5, 0.25, 0.125]));
+
+    expect(sent[0].body.vectorQueries[0].k).toBe(1000);
+  });
+
   it('sends the query vector in a semantic (vector-leaning) search too', async () => {
     replies.push({ body: searchReply });
 
