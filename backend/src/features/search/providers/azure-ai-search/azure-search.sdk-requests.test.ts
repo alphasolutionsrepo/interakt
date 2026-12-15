@@ -208,6 +208,16 @@ describe('search through the real SDK', () => {
     ]);
   });
 
+  it('sends no vector query when the index has no embedding field, even with a query vector', async () => {
+    replies.push({ body: searchReply });
+    const { embedding: _embedding, ...withoutEmbedding } = context;
+
+    await new AzureSearchProvider().search({ ...searchRequest('hybrid', {}, [0.5, 0.25, 0.125]), context: withoutEmbedding } as never);
+
+    expect(sent[0].body.vectorQueries).toBeUndefined();
+    expect(sent[0].body.search).toBe('linen shirt');
+  });
+
   it('sends the query vector in a semantic (vector-leaning) search too', async () => {
     replies.push({ body: searchReply });
 
