@@ -157,7 +157,8 @@ export function buildAzureSearchOptions(providerRequest: ProviderSearchRequest):
                     kind: 'vector',
                     vector: queryEmbedding,
                     fields: [context.embedding.fieldName],
-                    kNearestNeighborsCount: pageSize,
+                    // Enough neighbours to cover every result up to this page, so later pages keep the vector side
+                    kNearestNeighborsCount: page * pageSize,
                 },
             ],
         };
