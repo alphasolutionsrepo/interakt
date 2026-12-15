@@ -12,6 +12,10 @@
 #   TypeScript 7 breaks `npm run lint`.
 # - @types/node: the types follow the Node.js major we run (24, see .nvmrc), so they don't
 #   describe APIs our runtime lacks. Move them together with .nvmrc and `engines`.
+#
+# The backend also skips undici majors: we pass an undici dispatcher to Node's built-in fetch,
+# which runs the undici major bundled with Node (7 in Node 24), and it rejects a dispatcher from
+# a newer major. Move undici together with the Node.js major that bundles it.
 version: 2
 
 updates:
@@ -21,6 +25,8 @@ updates:
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
       - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: undici
         update-types: ["version-update:semver-major"]
     schedule:
       interval: monthly
