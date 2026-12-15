@@ -18,12 +18,13 @@
 # a newer major. Move undici together with the Node.js major that bundles it.
 #
 # The backend also skips postgres majors: the middleware runs on the edge runtime and reaches the
-# database client through the sign-in handlers; postgres 4 has no build that loads there, so
-# every request fails. Move once the middleware no longer imports the client.
+# database client through the sign-in handlers. postgres 4 ships a Node build and a Cloudflare
+# Workers (workerd) build; the edge runtime loads the Node build, and every request fails. Move
+# once the middleware no longer imports the client.
 #
-# The backend also skips @opentelemetry/resources majors: it must match the trace SDK's major
-# (2), or two copies sit in the tree. The trace SDK's next major is a new package
-# (@opentelemetry/sdk-trace); move them together.
+# The backend also skips @opentelemetry/resources majors: it must match the major of the trace
+# SDK packages (@opentelemetry/sdk-trace, sdk-trace-base and sdk-trace-node, 2.x), or two copies
+# sit in the tree. Move them together.
 version: 2
 
 updates:
