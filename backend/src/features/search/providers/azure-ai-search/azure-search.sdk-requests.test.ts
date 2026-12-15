@@ -387,6 +387,102 @@ describe('index management through the real SDK', () => {
   });
 });
 
+describe('index creation with vector search and semantic ranking through the real SDK', () => {
+  const build = (providerSettings: Record<string, unknown> = {}, similarity = 'cosine') =>
+    new AzureEngineProvider().buildIndexSettings({
+      fields: [
+        { fieldName: 'title', fieldType: 'text', isSearchable: true, providerFieldSettings: {} },
+        { fieldName: 'description', fieldType: 'text', isSearchable: true, providerFieldSettings: {} },
+        { fieldName: 'tags', fieldType: 'keyword', isSearchable: true, providerFieldSettings: {} },
+      ],
+      providerSettings,
+      embeddingConfig: { fieldName: EMBEDDING_FIELD_NAME, dimensions: 384, similarity },
+    } as any);
+
+  /** Our real build step, then our real createIndex, then what the SDK puts on the wire */
+  async function createdBody(providerSettings: Record<string, unknown> = {}, similarity = 'cosine') {
+    replies.push({ status: 201, body: { name: 'products', fields: [] } });
+    const result = await new AzureEngineProvider().createIndex('products', build(providerSettings, similarity) as any);
+    expect(result).toEqual({ success: true });
+    expect(sent).toHaveLength(1);
+    const [request] = sent;
+    expect(request.method).toBe('POST');
+    expect(request.path).toBe('/indexes');
+    expectAddressedToConfiguredService(request);
+    return request.body;
+  }
+
+  it('sends the embedding field as a searchable vector field with its dimensions and profile name', async () => {
+    const body = await createdBody();
+
+    const vectorField = body.fields.find((f: any) => f.name === EMBEDDING_FIELD_NAME);
+    expect(vectorField).toEqual({
+      name: EMBEDDING_FIELD_NAME,
+      type: 'Collection(Edm.Single)',
+      searchable: true,
+      filterable: false,
+      sortable: false,
+      facetable: false,
+      dimensions: 384,
+      vectorSearchProfile: 'default-vector-profile',
+    });
+  });
+
+  it('sends the HNSW algorithm with our defaults and the metric for the embedding similarity, and the profile that points at it', async () => {
+    const body = await createdBody();
+
+    expect(body.vectorSearch).toEqual({
+      algorithms: [
+        { name: 'default-hnsw', kind: 'hnsw', hnswParameters: { m: 4, efConstruction: 400, efSearch: 500, metric: 'cosine' } },
+      ],
+      profiles: [{ name: 'default-vector-profile', algorithm: 'default-hnsw' }],
+    });
+    // No vectorizer and no compression are set by our code, and none is sent
+    expect(body.vectorSearch.vectorizers).toBeUndefined();
+    expect(body.vectorSearch.compressions).toBeUndefined();
+  });
+
+  it('sends the HNSW values chosen in the provider settings, and dotProduct for dot_product similarity', async () => {
+    const body = await createdBody({ hnswM: 8, hnswEfConstruction: 200, hnswEfSearch: 300 }, 'dot_product');
+
+    expect(body.vectorSearch.algorithms).toEqual([
+      { name: 'default-hnsw', kind: 'hnsw', hnswParameters: { m: 8, efConstruction: 200, efSearch: 300, metric: 'dotProduct' } },
+    ]);
+  });
+
+  it('sends exhaustive KNN, and a profile pointing at it, when that algorithm is chosen', async () => {
+    const body = await createdBody({ vectorSearchAlgorithm: 'exhaustiveKnn' }, 'euclidean');
+
+    expect(body.vectorSearch).toEqual({
+      algorithms: [{ name: 'default-eknn', kind: 'exhaustiveKnn', exhaustiveKnnParameters: { metric: 'euclidean' } }],
+      profiles: [{ name: 'default-vector-profile', algorithm: 'default-eknn' }],
+    });
+  });
+
+  it('sends the semantic configuration with the title, content and keyword fields we choose', async () => {
+    const body = await createdBody();
+
+    expect(body.semantic).toEqual({
+      configurations: [
+        {
+          name: 'default-semantic-config',
+          prioritizedFields: {
+            titleField: { fieldName: 'title' },
+            prioritizedContentFields: [{ fieldName: 'description' }],
+            prioritizedKeywordsFields: [{ fieldName: 'tags' }],
+          },
+        },
+      ],
+    });
+  });
+
+  it('sends the semantic configuration name from the provider settings', async () => {
+    const body = await createdBody({ semanticConfigName: 'shop-semantic' });
+
+    expect(body.semantic.configurations.map((c: any) => c.name)).toEqual(['shop-semantic']);
+  });
+});
+
 describe('index lifecycle through the real SDK', () => {
   const indexDefinition = {
     name: 'products',
