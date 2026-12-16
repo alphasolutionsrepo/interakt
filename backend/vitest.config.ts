@@ -5,7 +5,7 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
-    include: ['src/**/*.test.ts'],
+    include: ['src/**/*.test.{ts,tsx}'],
     // Builds the migrated PGlite databases once per run; see pglite-snapshots.ts
     setupFiles: ['src/shared/test/reset-summary-state.ts'],
     globalSetup: ['src/shared/test/pglite-global-setup.ts'],
