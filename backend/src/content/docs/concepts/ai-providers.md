@@ -61,6 +61,7 @@ Click **Add Provider**, then:
 - **Display name** — any name, for example "Campus AI". The **provider key** is made from it; you can change the key before saving.
 - **Connection type** — OpenAI-compatible or Ollama.
 - **Base URL** — for OpenAI-compatible, the address up to and including `/v1` (`https://api.openai.com/v1`, or your gateway's, such as `https://ai.example.edu/v1`). For Ollama, its address without `/v1` (`http://localhost:11434`).
+- **Offers OpenAI moderation** (OpenAI-compatible only) — the [guardrails](guardrails) may check content safety on the provider's moderations endpoint, with no model to register. It switches itself on for `api.openai.com`; switch it on by hand for a gateway in front of OpenAI, and leave it off for services that have no such endpoint (Azure OpenAI, Groq, vLLM).
 - **Authentication** — **API key** sends it as `Authorization: Bearer <key>`; **None** for a service that needs no key. The key is kept encrypted in the [Secrets Vault](secrets): enter it on the provider (Interakt saves it as the vault secret `ai_provider_<provider key>`), or choose a secret already in the vault (needs a role that can manage secrets, and so does editing a provider that uses a chosen secret; a provider with its own entered key needs no such role). Once saved, the key is never shown again. When you edit the provider, leave the key empty to keep it; a base URL on another server needs the key entered, or its secret chosen, again.
 
 ### Models
@@ -77,7 +78,9 @@ Interakt runs a **Test Connection** check immediately — pings the provider wit
 Click the **Manage Models** option on any provider row. The dialog shows:
 
 - The list of models registered for this provider.
-- Each model with its name, purpose (text-generation / embedding / chat), and key configuration (context window, dimensions for embeddings).
+- Each model with its name, purpose (chat / embedding / guard), and key configuration (context window, dimensions for embeddings).
+- For a chat model, an **Available to guardrails** switch: the [guardrails](guardrails) may then use it as a judge for their model checks, beside answering visitors. A small, fast model is the right pick.
+- A model of the type **Guard** is for the guardrails and nothing else: a dedicated guard model such as Llama Guard, Granite Guardian or ShieldGemma. Discover Models gives those families the Guard type by itself.
 - An **Add model** button to add more.
 - **Remove model** per row.
 - A **Discover Models** button that reads the models the provider offers again.

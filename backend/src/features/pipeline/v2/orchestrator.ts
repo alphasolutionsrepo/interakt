@@ -12,22 +12,31 @@
  * See: docs/platform-evolution/DETERMINISTIC-PIPELINE-V2.md § Pipeline Flow
  */
 
+import type { Span } from '@opentelemetry/api';
+
+import { classifyLlmFailure, providerFilterEvent } from '../fallback-messages';
+import type { PipelineStreamEvent, TokenUsage } from '../pipeline.types';
+import { chatUntilAbandoned, stopIfAbandoned, TurnAbandonedError } from '../turn-abandoned';
+
+import { assembleContext, createProductionSessionLoader } from './context-assembly';
+import type { ContextAssemblyDeps } from './context-assembly';
+import { executeLoop } from './execution-loop';
+import { planTurn } from './turn-planner';
+
+import { GOVERNED_POLICY, describePolicy, type ExecutionPolicy } from '@/features/ai-experience/execution-policy';
+import { isContentFilterRefusal } from '@/features/ai-service/adapters/types';
 import { describeUnloggedError } from '@/shared/api/response';
 import { AppError } from '@/shared/errors/app-error';
 import { createLogger } from '@/shared/logger/logger';
-import type { Span } from '@opentelemetry/api';
 import { withSpan , ATTR } from '@/features/telemetry';
 import type { AIFeature } from '@/features/analytics/analytics.types';
 import { withExperienceContext } from '@/features/search/search.service';
-import { assembleContext, createProductionSessionLoader } from './context-assembly';
-import { planTurn } from './turn-planner';
-import { executeLoop } from './execution-loop';
+
 import { synthesizeResponse } from './response-synthesis';
 import { persistTurn } from './persistence';
 import { assessRound, mergeRounds } from './planning-assessment';
 import { singleRecordCount } from './result-count';
 import type { RoundAssessment } from './planning-assessment';
-import { GOVERNED_POLICY, describePolicy, type ExecutionPolicy } from '@/features/ai-experience/execution-policy';
 import type {
   ContextAssemblyInput,
   TurnContext,
@@ -37,15 +46,13 @@ import type {
   SynthesisResult,
   PlanningRoundSummary,
 } from './v2.types';
-import type { PipelineStreamEvent, TokenUsage } from '../pipeline.types';
-import { chatUntilAbandoned, stopIfAbandoned, TurnAbandonedError } from '../turn-abandoned';
-import type { ContextAssemblyDeps } from './context-assembly';
 import type { TurnPlannerDeps, ChatFn } from './turn-planner';
 import type { ExecutionLoopDeps } from './execution-loop';
 import type { SynthesisDeps } from './response-synthesis';
 import type { PersistenceDeps } from './persistence';
+
 import type { ChatResult } from '@/features/ai-service/ai-service.types';
-import { classifyLlmFailure } from '../fallback-messages';
+
 
 const logger = createLogger('v2:orchestrator');
 
@@ -380,6 +387,12 @@ export async function runV2Pipeline(
     // A setup or provider problem (unreadable key, billing, rate limit) is named; anything else gets the plain answer
     const failure = planResult.cause instanceof Error ? classifyLlmFailure(planResult.cause, { stage: 'planning' }) : null;
     const errorText = failure ?? "I'm having trouble understanding your request right now. Could you try again?";
+    // The provider's own content filter refused the visitor's message: a guardrail block on
+    // the input side, recorded as one, not a planning failure
+    if (isContentFilterRefusal(planResult.cause)) {
+      parentSpan.setAttribute(ATTR.V2_GUARDRAIL_BLOCK_REASON, 'provider_filter');
+      onEvent(providerFilterEvent('input', planResult.cause));
+    }
     parentSpan.setAttribute('alpha.v2.outcome', 'plan_failed');
     onEvent({ type: 'content', text: errorText });
     onEvent({ type: 'done', sessionId: turnContext.sessionId, usage });

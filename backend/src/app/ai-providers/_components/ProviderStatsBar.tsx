@@ -3,6 +3,7 @@
 'use client';
 
 import { Server, Cloud, Cpu, Zap } from 'lucide-react';
+
 import type { AIProviderWithModelsResponse } from '@/features/ai-providers';
 
 interface ProviderStatsBarProps {

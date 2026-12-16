@@ -35,6 +35,7 @@ import {
 } from './pipeline/StepDiagrams';
 
 import { Badge } from '@/components/ui/badge';
+import { resolveCheckMode } from '@/features/guardrails/model-check/check-mode';
 import { CollapsibleCard } from '@/shared/ui/custom/CollapsibleCard';
 
 // ============================================================================
@@ -50,7 +51,11 @@ function buildSteps(props: PipelineStepsCardProps): PipelineStep[] {
   // Extract domain filter state for the subflow diagram
   const inputRules = (inputGuardrail?.rules as Array<Record<string, unknown>>) ?? [];
   const topicGateRule = inputRules.find(r => r.type === 'topic_gate');
-  const domainFilterOn = (topicGateRule?.config as Record<string, unknown> | undefined)?.domainFilterEnabled === true;
+  const inputCheckMode = resolveCheckMode(inputGuardrail);
+  const domainFilterOn = inputCheckMode !== 'model'
+    && (topicGateRule?.config as Record<string, unknown> | undefined)?.domainFilterEnabled === true;
+  const modelCheckOn = inputCheckMode !== 'deterministic'
+    && inputRules.some((r) => r.type === 'model_check' && r.enabled !== false);
 
   return [
     // S1: Input Guardrail
@@ -74,7 +79,7 @@ function buildSteps(props: PipelineStepsCardProps): PipelineStep[] {
       ],
       // Rules are edited on the experience edit page; this view shows the resulting flow.
       ...(inputGuardrail?.enabled && {
-        customContent: <GuardrailSubflowDiagram domainFilterEnabled={domainFilterOn} />,
+        customContent: <GuardrailSubflowDiagram domainFilterEnabled={domainFilterOn} modelCheckEnabled={modelCheckOn} checkMode={inputCheckMode} />,
       }),
     },
 

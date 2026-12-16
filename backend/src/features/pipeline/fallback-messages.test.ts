@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { classifyLlmFailure } from './fallback-messages';
+import { classifyLlmFailure, PROVIDER_FILTER_MESSAGE, providerFilterEvent } from './fallback-messages';
+
+import { AdapterError } from '@/features/ai-service/adapters/types';
 
 /**
  * These messages are what a real user sees when the model call fails, so the failure they name
@@ -9,6 +11,14 @@ import { classifyLlmFailure } from './fallback-messages';
  * the person who could fix it never hears about it.
  */
 describe('classifyLlmFailure', () => {
+  it("names the provider's content filter as a block, by the adapter flag or the message", () => {
+    const flagged = new AdapterError('refused', 'azure', 400, false, undefined, undefined, true);
+    expect(classifyLlmFailure(flagged)).toBe(PROVIDER_FILTER_MESSAGE);
+    expect(classifyLlmFailure(new Error("The response was filtered due to the prompt triggering Azure OpenAI's content management policy"))).toBe(PROVIDER_FILTER_MESSAGE);
+    expect(classifyLlmFailure(new Error('HTTP 500'))).toBeNull();
+    expect(providerFilterEvent('input', flagged)).toMatchObject({ type: 'guardrail_check', stage: 'input', model: 'azure', outcome: 'flagged', action: 'block' });
+  });
+
   it('names a provider key that can\'t be read as one an administrator must check, naming nothing else', () => {
     const err = Object.assign(
       new Error('The API key for "Campus gateway" (Secrets Vault secret "campus_key") can\'t be decrypted with this server\'s encryption key. Restore the previous SECRETS_ENCRYPTION_KEY, or enter the key again on the AI Providers page.'),

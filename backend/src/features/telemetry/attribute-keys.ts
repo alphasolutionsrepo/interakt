@@ -133,6 +133,34 @@ export const ATTR = {
   V2_GUARDRAIL_CLOSEST_GENERAL_TERM: 'alpha.v2.guardrail.closest_general_term',
   V2_GUARDRAIL_SHORT_CIRCUITED: 'alpha.v2.guardrail.short_circuited',
   V2_GUARDRAIL_BLOCKLIST_MATCHED: 'alpha.v2.guardrail.blocklist_matched',
+  // Which kind of rules the side ran: deterministic, model or both
+  V2_GUARDRAIL_MODE: 'alpha.v2.guardrail.mode',
+  // What blocked the message: blocklist (a deterministic rule) or model_check
+  V2_GUARDRAIL_BLOCK_REASON: 'alpha.v2.guardrail.block_reason',
+  // Output rules, on the output_guardrail span
+  V2_GUARDRAIL_OUTPUT_OUTCOME: 'alpha.v2.guardrail.output_outcome',
+  V2_GUARDRAIL_OUTPUT_FIRED_RULES: 'alpha.v2.guardrail.output_fired_rules',
+  V2_GUARDRAIL_OUTPUT_MODEL_OUTCOME: 'alpha.v2.guardrail.output_model_outcome',
+  // The input side's model checks as a whole, on the input_guardrail span
+  V2_GUARDRAIL_INPUT_MODEL_OUTCOME: 'alpha.v2.guardrail.input_model_outcome',
+  /** How many of the side's model checks failed (timed out, errored); the outcome says what fail-open/closed made of it */
+  V2_GUARDRAIL_INPUT_MODEL_FAILED: 'alpha.v2.guardrail.input_model_failed',
+  V2_GUARDRAIL_OUTPUT_MODEL_FAILED: 'alpha.v2.guardrail.output_model_failed',
+  // One model check (a model_check rule), on its pipeline.v2.guardrail.model_check span
+  V2_GUARDRAIL_MODEL_CHECK_STAGE: 'alpha.v2.guardrail.model_check.stage',
+  V2_GUARDRAIL_MODEL_CHECK_RULE: 'alpha.v2.guardrail.model_check.rule',
+  V2_GUARDRAIL_MODEL_CHECK_ADAPTER: 'alpha.v2.guardrail.model_check.adapter',
+  V2_GUARDRAIL_MODEL_CHECK_PROMPT_FORMAT: 'alpha.v2.guardrail.model_check.prompt_format',
+  V2_GUARDRAIL_MODEL_CHECK_MODEL: 'alpha.v2.guardrail.model_check.model',
+  V2_GUARDRAIL_MODEL_CHECK_CATEGORIES: 'alpha.v2.guardrail.model_check.categories',
+  V2_GUARDRAIL_MODEL_CHECK_OUTCOME: 'alpha.v2.guardrail.model_check.outcome', // passed | flagged | error
+  V2_GUARDRAIL_MODEL_CHECK_ACTION: 'alpha.v2.guardrail.model_check.action', // none | warn | block
+  V2_GUARDRAIL_MODEL_CHECK_FLAGGED: 'alpha.v2.guardrail.model_check.flagged',
+  V2_GUARDRAIL_MODEL_CHECK_SCORES: 'alpha.v2.guardrail.model_check.scores',
+  V2_GUARDRAIL_MODEL_CHECK_DURATION_MS: 'alpha.v2.guardrail.model_check.duration_ms',
+  V2_GUARDRAIL_MODEL_CHECK_CHUNKS: 'alpha.v2.guardrail.model_check.chunks',
+  V2_GUARDRAIL_MODEL_CHECK_ON_ERROR: 'alpha.v2.guardrail.model_check.on_error',
+  V2_GUARDRAIL_MODEL_CHECK_ERROR: 'alpha.v2.guardrail.model_check.error',
 
   // === Content policy ===
   // Whether the trace may keep content (true only at 'full'); set when a span starts

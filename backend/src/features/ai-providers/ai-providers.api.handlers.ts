@@ -6,11 +6,7 @@
  */
 
 import { NextRequest } from 'next/server';
-import { assertMayWriteSecretConfig } from '@/features/access/secret-references';
-import { AdapterError } from '@/features/ai-service/adapters/types';
-import { apiResponse } from '@/shared/api/response';
-import { createLogger } from '@/shared/logger/logger';
-import { getCurrentUserId } from '@/shared/utils/auth-utils';
+
 import * as service from './ai-providers.service';
 import {
   createAIProviderSchema,
@@ -25,6 +21,12 @@ import {
   providerIdSchema,
   modelIdSchema,
 } from './ai-providers.validation';
+
+import { assertMayWriteSecretConfig } from '@/features/access/secret-references';
+import { AdapterError } from '@/features/ai-service/adapters/types';
+import { apiResponse } from '@/shared/api/response';
+import { createLogger } from '@/shared/logger/logger';
+import { getCurrentUserId } from '@/shared/utils/auth-utils';
 
 const logger = createLogger('ai-providers-handlers');
 

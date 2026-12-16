@@ -16,8 +16,11 @@ import { useEffect, useState } from 'react';
 
 
 import { GeneralTermsSection } from './GuardrailDiagram';
+import { ModelCheckRulesEditor } from './ModelCheckRulesEditor';
 import { DEFAULT_GUARDRAIL_SIDE } from './pipeline-payloads';
 import type { GuardrailRule } from './pipeline.types';
+
+import { resolveCheckMode } from '@/features/guardrails/model-check/check-mode';
 
 /**
  * Inline editor for guardrail rules (topic_gate + blocklist).
@@ -28,16 +31,22 @@ import type { GuardrailRule } from './pipeline.types';
  */
 export function GuardrailRulesEditor({
   side,
+  experienceId,
   guardrailConfig,
   onUpdate,
 }: {
   side: 'inputGuardrail' | 'outputGuardrail';
+  /** For the model check test box; without it the box is not shown */
+  experienceId?: string;
   guardrailConfig: Record<string, unknown> | null | undefined;
   onUpdate?: (payload: Record<string, unknown>) => Promise<void>;
 }) {
   const base = (guardrailConfig ?? {}) as Record<string, unknown>;
   const sideObj = (base[side] ?? { enabled: false, rules: [], onBlock: { message: 'Request blocked.' } }) as Record<string, unknown>;
   const rules = ((sideObj.rules ?? []) as GuardrailRule[]);
+  // Which cards show: the deterministic ones, the model checks, or both. Hidden cards keep
+  // their rules in every save, so switching the mode back loses nothing.
+  const checkMode = resolveCheckMode(sideObj);
   const [saving, setSaving] = useState(false);
 
   // Find existing rules
@@ -238,6 +247,7 @@ export function GuardrailRulesEditor({
         </div>
       )}
 
+      {checkMode !== 'model' && (<>
       {/* Topic Gate */}
       <div className="border border-border/50 rounded-lg p-4 space-y-3">
         <div className="flex items-center gap-2">
@@ -457,6 +467,16 @@ export function GuardrailRulesEditor({
           )}
         </div>
       </div>
+      </>)}
+
+      {checkMode !== 'deterministic' && (
+        <ModelCheckRulesEditor
+          side={side}
+          experienceId={experienceId}
+          guardrailConfig={guardrailConfig}
+          onUpdate={onUpdate}
+        />
+      )}
     </div>
   );
 }

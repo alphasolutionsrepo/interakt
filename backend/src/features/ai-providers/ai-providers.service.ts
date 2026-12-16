@@ -37,12 +37,12 @@ import type {
 } from './ai-providers.types';
 import { defaultConnectionType, type AIConnectionType } from './ai-providers.validation';
 import { applyKeyChange, hasSavedKey, keyChangeFrom, ProviderKeyError, withProviderKey } from './provider-key';
-import { deleteSecretIfUnused } from '@/features/secrets/secrets.service';
 import { canShortenVectorsByDefault } from './shortenable-embeddings';
 
 import { ollamaHeaders } from '@/features/ai-service/adapters/ollama-headers';
-import { clearStoredSummaries } from '@/features/chat/summary-reuse';
 import { AdapterError, errorFromResponse, noAnswerError } from '@/features/ai-service/adapters/types';
+import { clearStoredSummaries } from '@/features/chat/summary-reuse';
+import { deleteSecretIfUnused } from '@/features/secrets/secrets.service';
 import { CacheManager } from '@/shared/cache/cache-manager';
 import { fetchOnSameServer } from '@/shared/http/same-server-fetch';
 import { createLogger } from '@/shared/logger/logger';
@@ -1149,7 +1149,14 @@ function ollamaModelType(model: OllamaModelInfo): AIModelType | 'skip' {
   const capabilities = model.capabilities;
   if (!Array.isArray(capabilities) || capabilities.length === 0) return inferModelType(model);
   if (capabilities.includes('embedding')) return 'embedding';
-  return capabilities.includes('completion') ? 'chat' : 'skip';
+  if (!capabilities.includes('completion')) return 'skip';
+  return isGuardModelName(model.name) ? 'guard' : 'chat';
+}
+
+/** The guard model families: they answer safety questions, not visitors */
+export function isGuardModelName(name: string): boolean {
+  const key = name.toLowerCase();
+  return key.includes('llama-guard') || key.includes('llama_guard') || key.includes('guardian') || key.includes('shieldgemma') || key.includes('shield-gemma') || key.includes('prompt-guard');
 }
 
 /** What Ollama's /api/show tells about a model */
@@ -1203,7 +1210,7 @@ function listedModelType(model: Record<string, unknown>): AIModelType | 'skip' |
   if (capabilities && typeof capabilities === 'object' && !Array.isArray(capabilities)) {
     const said = capabilities as Record<string, unknown>;
     if (said.embeddings === true) return 'embedding';
-    if (said.chat_completion === true) return 'chat';
+    if (said.chat_completion === true) return isGuardModelName(String(model.id ?? '')) ? 'guard' : 'chat';
     if (said.chat_completion === false) return 'skip';
   }
   const architecture = model.architecture as { output_modalities?: unknown } | undefined;
@@ -1397,6 +1404,8 @@ function inferModelType(model: OllamaModelInfo): AIModelType {
   ) {
     return 'embedding';
   }
+
+  if (isGuardModelName(name)) return 'guard';
 
   // Default to chat for most models
   return 'chat';

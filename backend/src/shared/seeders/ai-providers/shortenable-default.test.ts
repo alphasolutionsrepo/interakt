@@ -29,8 +29,9 @@ vi.mock('@/db/schema/ai-providers.schema', () => ({
 vi.mock('@/features/ai-providers/ai-providers.service', () => ({ discoverModels: vi.fn() }));
 vi.mock('../seed-registry.service', () => ({}));
 
-import { canShortenVectorsByDefault } from '@/features/ai-providers/shortenable-embeddings';
 import { createProviderFromSeed, AI_PROVIDER_SEEDS } from './index';
+
+import { canShortenVectorsByDefault } from '@/features/ai-providers/shortenable-embeddings';
 
 describe('seeded provider models', () => {
   it('are marked as able to shorten only when they are embedding models of a known family', async () => {

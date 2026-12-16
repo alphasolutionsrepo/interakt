@@ -12,6 +12,7 @@ import { NextRequest } from 'next/server';
 import * as aiService from './ai-service.service';
 import type { ChatMessage } from './ai-service.types';
 
+import { isGuardModel, offersModeration } from '@/features/ai-providers/ai-providers.types';
 import { withAnalyticsSource } from '@/features/analytics/analytics-source-context';
 import { apiResponse, describeError } from '@/shared/api/response';
 import { AppError } from '@/shared/errors/app-error';
@@ -355,6 +356,8 @@ export async function handleGetProviders(request: NextRequest) {
         name: p.displayName,
         type: p.providerType,
         isEnabled: p.isEnabled,
+        // Checks the provider offers without a model: OpenAI's moderations endpoint
+        guardServices: offersModeration(p) ? ['openai_moderation'] : [],
         models: p.models?.filter(m => m.isAvailable).map(m => ({
           id: m.id,
           key: m.modelKey,
@@ -362,6 +365,8 @@ export async function handleGetProviders(request: NextRequest) {
           type: m.modelType,
           contextWindow: m.capabilities?.contextWindow,
           supportsStreaming: m.capabilities?.supportsStreaming,
+          // The guardrails may check with it: a guard model, or a chat model marked for them
+          guard: isGuardModel(m),
         })) || [],
       })),
       defaults: {

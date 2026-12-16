@@ -1,5 +1,30 @@
 // src/features/pipeline/fallback-messages.ts
 
+import type { PipelineStreamEvent } from './pipeline.types';
+
+import { isContentFilterRefusal } from '@/features/ai-service/adapters/types';
+
+/** What the visitor sees when the provider's own content filter stopped the turn */
+export const PROVIDER_FILTER_MESSAGE = "This message was blocked by the AI provider's content filter.";
+
+/**
+ * The provider's content filter as a guardrail check event, so the playground shows it
+ * beside the model checks: which side it stopped, and that it was the provider's filter.
+ */
+export function providerFilterEvent(stage: 'input' | 'output', error: unknown): PipelineStreamEvent {
+  const providerKey = (error as { providerKey?: unknown } | null)?.providerKey;
+  return {
+    type: 'guardrail_check',
+    stage,
+    rule: 'Provider content filter',
+    model: typeof providerKey === 'string' ? providerKey : 'provider',
+    outcome: 'flagged',
+    action: 'block',
+    flagged: ['content_safety'],
+    durationMs: 0,
+  };
+}
+
 /**
  * Map a provider exception to a user-visible fallback message.
  *
@@ -12,6 +37,9 @@ export function classifyLlmFailure(error: Error, options: { stage?: 'planning' }
   // At planning no tool has run yet, so the limit messages can't blame a tool's result
   const planning = options.stage === 'planning';
   const msg = error.message ?? '';
+  // The provider's own content filter (Azure OpenAI's, for one) refused the prompt or
+  // withheld the reply. That is a block, with a block's message, not a failure to apologize for
+  if (isContentFilterRefusal(error)) return PROVIDER_FILTER_MESSAGE;
   // Our setup, not the provider: its API key secret is gone or can't be decrypted
   if ((error as Error & { code?: unknown }).code === 'PROVIDER_KEY_UNAVAILABLE') {
     return "Sorry — this experience cannot reach its AI provider: the provider's API key can't be read. An administrator needs to check it on the AI Providers page.";

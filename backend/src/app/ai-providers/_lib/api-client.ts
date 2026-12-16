@@ -1,16 +1,5 @@
 // app/ai-providers/_lib/api-client.ts
 
-import { ApiError, handleApiResponse } from '@/shared/api/api-error';
-
-/**
- * AI Providers API Client
- * 
- * Thin wrapper around fetch() with:
- * - Type safety from src/features/ai-providers
- * - Consistent error handling
- * - No business logic (just HTTP calls)
- */
-
 import type {
     AIProviderResponse,
     AIProviderWithModelsResponse,
@@ -26,6 +15,17 @@ import type {
     UpdateAIModelInput,
     UpdateSystemDefaultsInput,
 } from '@/features/ai-providers';
+import { ApiError, handleApiResponse } from '@/shared/api/api-error';
+
+/**
+ * AI Providers API Client
+ * 
+ * Thin wrapper around fetch() with:
+ * - Type safety from src/features/ai-providers
+ * - Consistent error handling
+ * - No business logic (just HTTP calls)
+ */
+
 
 // ============================================================================
 // Error Handling
@@ -186,7 +186,7 @@ export const aiModelsApi = {
     list: async (params?: {
         providerId?: string;
         providerKey?: string;
-        modelType?: 'text' | 'embedding' | 'chat' | 'vision';
+        modelType?: 'text' | 'embedding' | 'chat' | 'vision' | 'guard';
         isAvailable?: boolean;
         includeProvider?: boolean;
     }): Promise<AIProviderModelResponse[] | AIModelWithProviderResponse[]> => {

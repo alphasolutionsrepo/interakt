@@ -6,6 +6,9 @@
  */
 
 import { eq, asc, and, count, SQL, sql, inArray } from 'drizzle-orm';
+
+import type { AIModelType, AIProviderType } from './ai-providers.types';
+
 import { db } from '@/db/index';
 import { aiProviders, aiProviderModels, systemDefaults } from '@/db/schema/ai-providers.schema';
 import type {
@@ -20,7 +23,6 @@ import type {
     AIProviderWithModels,
     SystemDefaultsWithDetails,
 } from '@/db/schema/ai-providers.schema';
-import type { AIModelType, AIProviderType } from './ai-providers.types';
 import type { DbExecutor } from '@/shared/db/executor';
 import { createLogger } from '@/shared/logger/logger';
 

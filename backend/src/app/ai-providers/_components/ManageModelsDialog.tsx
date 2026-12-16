@@ -15,6 +15,7 @@ import {
     Search,
     Sparkles,
     AlertCircle,
+    ShieldCheck,
 } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
@@ -69,6 +70,7 @@ const MODEL_TYPE_ICONS: Record<string, React.ReactNode> = {
     text: <FileText className="h-3.5 w-3.5" />,
     embedding: <Database className="h-3.5 w-3.5" />,
     vision: <Eye className="h-3.5 w-3.5" />,
+    guard: <ShieldCheck className="h-3.5 w-3.5" />,
 };
 
 const MODEL_TYPE_COLORS: Record<string, string> = {
@@ -76,6 +78,7 @@ const MODEL_TYPE_COLORS: Record<string, string> = {
     text: 'bg-purple-50 dark:bg-purple-950/40 text-purple-700 dark:text-purple-300 border-purple-200 dark:border-purple-800',
     embedding: 'bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800',
     vision: 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800',
+    guard: 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800',
 };
 
 // ============================================================================

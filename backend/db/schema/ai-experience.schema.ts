@@ -90,6 +90,11 @@ export interface GuardrailConfig {
 
 export interface GuardrailStepConfig {
   enabled: boolean;
+  /**
+   * Which rules run: the deterministic ones (blocklist, regex, length, topic gate), the
+   * model checks, or both. Absent means both, what every side did before model checks.
+   */
+  checkMode?: 'deterministic' | 'model' | 'both';
   rules: GuardrailRule[];
   onBlock: {
     message: string;
@@ -115,7 +120,9 @@ export type GuardrailRuleType =
   | 'content_policy'
   | 'max_length'
   | 'language_filter'
-  | 'llm_judge';
+  | 'llm_judge'
+  /** A guard model or moderation endpoint decides; see features/guardrails/model-check */
+  | 'model_check';
 
 /** The Memory: Session lifecycle and memory settings */
 export interface SessionConfig {
