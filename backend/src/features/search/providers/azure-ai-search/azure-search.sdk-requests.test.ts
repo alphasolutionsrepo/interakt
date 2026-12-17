@@ -195,6 +195,47 @@ describe('search through the real SDK', () => {
     expect(sent[0].body).toMatchObject({ queryType: 'semantic', semanticConfiguration: 'default-semantic-config' });
   });
 
+  // The SDK reads vector queries only from `vectorSearchOptions.queries` (and joins `fields` into
+  // the comma string the API takes); a top-level `vectorQueries` is silently dropped.
+  it('sends the query vector in a hybrid search', async () => {
+    replies.push({ body: searchReply });
+
+    await new AzureSearchProvider().search(searchRequest('hybrid', {}, [0.5, 0.25, 0.125]));
+
+    expect(sent[0].body.queryType).toBe('semantic');
+    expect(sent[0].body.vectorQueries).toEqual([
+      { kind: 'vector', vector: [0.5, 0.25, 0.125], fields: 'contentVector', k: 5 },
+    ]);
+  });
+
+  it('sends no vector query when the index has no embedding field, even with a query vector', async () => {
+    replies.push({ body: searchReply });
+    const { embedding: _embedding, ...withoutEmbedding } = context;
+
+    await new AzureSearchProvider().search({ ...searchRequest('hybrid', {}, [0.5, 0.25, 0.125]), context: withoutEmbedding } as never);
+
+    expect(sent[0].body.vectorQueries).toBeUndefined();
+    expect(sent[0].body.search).toBe('linen shirt');
+  });
+
+  it('sends the query vector in a semantic (vector-leaning) search too', async () => {
+    replies.push({ body: searchReply });
+
+    await new AzureSearchProvider().search(searchRequest('semantic', {}, [0.5, 0.25, 0.125]));
+
+    expect(sent[0].body.vectorQueries).toEqual([
+      { kind: 'vector', vector: [0.5, 0.25, 0.125], fields: 'contentVector', k: 5 },
+    ]);
+  });
+
+  it('sends no vector part when there is no query embedding', async () => {
+    replies.push({ body: searchReply });
+
+    await new AzureSearchProvider().search(searchRequest('hybrid'));
+
+    expect(sent[0].body.vectorQueries).toBeUndefined();
+  });
+
   it('sends the API version and key on a search that fails, and returns the failure to the caller', async () => {
     replies.push({ status: 400, body: { error: { code: 'InvalidRequestParameter', message: 'Invalid expression' } } });
 
@@ -368,6 +409,28 @@ describe('index management through the real SDK', () => {
     });
   });
 
+  it('sends the vector field as not retrievable, so embeddings stay out of results', async () => {
+    const engine = new AzureEngineProvider();
+    const built = engine.buildIndexSettings({
+      fields: [{ fieldName: 'title', fieldType: 'text', isSearchable: true, providerFieldSettings: {} }],
+      providerSettings: {},
+      embeddingConfig: { fieldName: 'contentVector', dimensions: 3, similarity: 'cosine' },
+    } as any);
+    replies.push({ status: 201, body: { name: 'products', fields: [] } });
+
+    expect(await engine.createIndex('products', built as any)).toEqual({ success: true });
+
+    const fields = sent[0].body.fields;
+    expect(fields.find((f: any) => f.name === 'contentVector')).toMatchObject({
+      type: 'Collection(Edm.Single)',
+      retrievable: false,
+      dimensions: 3,
+    });
+    // every other field stays retrievable
+    expect(fields.find((f: any) => f.name === 'title').retrievable).toBe(true);
+    expect(fields.find((f: any) => f.name === 'id').retrievable).toBe(true);
+  });
+
   it('creates the synonym map first (PUT) and attaches it to searchable text fields as synonymMaps', async () => {
     replies.push({ body: { name: 'products-synonyms', format: 'solr', synonyms: 'tee, t-shirt' } }, { status: 201, body: { name: 'products', fields: [] } });
 
@@ -423,6 +486,7 @@ describe('index creation with vector search and semantic ranking through the rea
       filterable: false,
       sortable: false,
       facetable: false,
+      retrievable: false,
       dimensions: 384,
       vectorSearchProfile: 'default-vector-profile',
     });

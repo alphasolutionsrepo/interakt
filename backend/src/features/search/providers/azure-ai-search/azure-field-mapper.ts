@@ -66,7 +66,7 @@ export class AzureFieldMapper implements FieldMapper {
             filterable: wantsFilterable && supportsFiltering,
             facetable: isFacetable && supportsFiltering,
             sortable: false,
-            retrievable: true, // Ensure all mapped fields are retrievable for $select
+            hidden: false, // Ensure all mapped fields are retrievable for $select
         };
 
         // Azure uses built-in analyzers rather than custom analyzer names. A field's own
@@ -120,7 +120,7 @@ export class AzureFieldMapper implements FieldMapper {
             filterable: false,
             sortable: false,
             facetable: false,
-            retrievable: false, // Vectors are large — don't return in search results
+            hidden: true, // Vectors are large — don't return in search results (SDK name for retrievable: false)
             // SDK uses vectorSearchProfileName (REST API: vectorSearchConfiguration)
             vectorSearchProfileName: 'default-vector-profile',
             // SDK uses vectorSearchDimensions (REST API: dimensions)
