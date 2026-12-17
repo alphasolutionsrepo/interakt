@@ -4,6 +4,7 @@ import { defineConfig } from 'drizzle-kit';
 // Load environment variables from .env.local
 config({
   path: ".env",
+  quiet: true,
 });
 
 export default defineConfig({
