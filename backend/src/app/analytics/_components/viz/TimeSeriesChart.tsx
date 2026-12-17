@@ -13,7 +13,7 @@ import {
   Tooltip,
   XAxis,
   YAxis,
-  type TooltipProps,
+  type TooltipContentProps,
 } from 'recharts';
 
 import { formatBucket, formatTick, pickTicks, type BucketRange, type Granularity } from './time-buckets';
@@ -53,10 +53,15 @@ interface TimeSeriesChartProps {
 
 const AXIS_TICK = { fontSize: 11, fill: 'var(--muted-foreground)' };
 
-/** The x value under the pointer, from a Recharts chart mouse event */
-function bucketAt(state: unknown): number | null {
+/** The x value under the pointer, from a Recharts chart mouse event (Recharts 3 types it as a number or a string) */
+export function bucketAt(state: unknown): number | null {
   const label = (state as { activeLabel?: unknown } | null)?.activeLabel;
-  return typeof label === 'number' ? label : null;
+  if (typeof label === 'number') return Number.isFinite(label) ? label : null;
+  if (typeof label === 'string' && label.trim() !== '') {
+    const value = Number(label);
+    return Number.isFinite(value) ? value : null;
+  }
+  return null;
 }
 
 // ============================================================================
@@ -236,7 +241,7 @@ export function TimeSeriesChart({
 // TOOLTIP
 // ============================================================================
 
-function SeriesTooltip({
+export function SeriesTooltip({
   active,
   payload,
   label,
@@ -244,18 +249,19 @@ function SeriesTooltip({
   hidden,
   granularity,
   formatValue,
-}: TooltipProps<number, string> & {
+}: Partial<Pick<TooltipContentProps<number, string>, 'active' | 'payload' | 'label'>> & {
   series: TimeSeries[];
   hidden: ReadonlySet<string>;
   granularity: Granularity;
   formatValue: (value: number) => string;
 }) {
-  if (!active || !payload?.length || typeof label !== 'number') return null;
+  const bucket = bucketAt({ activeLabel: label });
+  if (!active || !payload?.length || bucket === null) return null;
   const row = payload[0].payload as Record<string, number>;
 
   return (
     <div className="min-w-[140px] rounded-lg border bg-popover px-3 py-2 text-xs text-popover-foreground shadow-md">
-      <p className="mb-1.5 text-muted-foreground">{formatBucket(label, granularity)}</p>
+      <p className="mb-1.5 text-muted-foreground">{formatBucket(bucket, granularity)}</p>
       <ul className="space-y-1">
         {series
           .filter((s) => !hidden.has(s.key))
