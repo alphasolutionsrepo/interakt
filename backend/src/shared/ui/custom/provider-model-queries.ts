@@ -11,7 +11,9 @@ export interface ProviderChoice {
   id: string;
   key: string;
   name: string;
-  models: Array<{ id: number; key: string; name: string; type: string }>;
+  /** Guard checks the provider offers by itself, with no model to pick (openai_moderation) */
+  guardServices?: string[];
+  models: Array<{ id: number; key: string; name: string; type: string; guard?: boolean }>;
 }
 
 export interface ResolvedChatDefault {

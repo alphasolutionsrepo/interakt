@@ -72,9 +72,9 @@ export const AI_PROVIDER_SEEDS: SeedAIProvider[] = [
             {
                 modelKey: 'qwen2.5:7b',
                 displayName: 'Qwen 2.5 7B',
-                description: 'Best small model for tool-calling + structured output (~4.7GB). Recommended for the demo.',
+                description: 'Best small model for tool-calling + structured output (~4.7GB). Recommended for the demo. Also a judge for the guardrails.',
                 modelType: 'chat',
-                capabilities: { contextWindow: 32768, supportsStreaming: true, supportsFunctionCalling: true },
+                capabilities: { contextWindow: 32768, supportsStreaming: true, supportsFunctionCalling: true, guard: true },
                 sortOrder: 0,
             },
             {
@@ -169,6 +169,39 @@ export const AI_PROVIDER_SEEDS: SeedAIProvider[] = [
                 capabilities: {},
                 sortOrder: 12,
             },
+            // Guard models: for the guardrails' model checks, never for answering visitors
+            {
+                modelKey: 'llama-guard3:8b',
+                displayName: 'Llama Guard 3 8B',
+                description: 'Meta safety classifier for the guardrails: content safety on messages and replies, personal data (~4.9GB).',
+                modelType: 'guard',
+                capabilities: { contextWindow: 8192, supportsStreaming: false },
+                sortOrder: 20,
+            },
+            {
+                modelKey: 'llama-guard3:1b',
+                displayName: 'Llama Guard 3 1B',
+                description: 'Small, fast Llama Guard for the guardrails: content safety (~1.6GB).',
+                modelType: 'guard',
+                capabilities: { contextWindow: 8192, supportsStreaming: false },
+                sortOrder: 21,
+            },
+            {
+                modelKey: 'granite3-guardian:8b',
+                displayName: 'Granite Guardian 3 8B',
+                description: 'IBM guard model for the guardrails: prompt injection and jailbreaks, harmful content (~4.9GB).',
+                modelType: 'guard',
+                capabilities: { contextWindow: 8192, supportsStreaming: false },
+                sortOrder: 22,
+            },
+            {
+                modelKey: 'shieldgemma:9b',
+                displayName: 'ShieldGemma 9B',
+                description: 'Google guard model for the guardrails: content safety policies (~5.8GB).',
+                modelType: 'guard',
+                capabilities: { contextWindow: 8192, supportsStreaming: false },
+                sortOrder: 23,
+            },
         ],
     },
 
@@ -188,6 +221,8 @@ export const AI_PROVIDER_SEEDS: SeedAIProvider[] = [
         settings: {
             timeout: 60000, // 1 minute
             maxRetries: 3,
+            // The guardrails may moderate on OpenAI's moderations endpoint (no model to register)
+            offersModeration: true,
         },
         models: [
             // Chat/Text Models
@@ -207,9 +242,10 @@ export const AI_PROVIDER_SEEDS: SeedAIProvider[] = [
             {
                 modelKey: 'gpt-4o-mini',
                 displayName: 'GPT-4o Mini',
-                description: 'Smaller, faster, cheaper GPT-4 variant',
+                description: 'Smaller, faster, cheaper GPT-4 variant. Also a judge for the guardrails.',
                 modelType: 'chat',
                 capabilities: {
+                    guard: true,
                     contextWindow: 128000,
                     supportsStreaming: true,
                     supportsJsonMode: true,

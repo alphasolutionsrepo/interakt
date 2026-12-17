@@ -1,0 +1,1 @@
+ALTER TYPE "public"."ai_model_type" ADD VALUE 'guard';

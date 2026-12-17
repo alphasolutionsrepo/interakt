@@ -46,6 +46,7 @@
     "db:migrate-analytics": "node scripts/db-migrate-analytics.js apply",
     "db:migrate-all": "npm run db:generate && npm run db:migrate && npm run db:generate-analytics && npm run db:migrate-analytics",
     "openapi:generate": "tsx src/features/public-api/generate-openapi.ts",
+    "guardrails:eval": "tsx --require ./scripts/server-only-shim.cjs scripts/guardrail-eval.ts",
     "infra:up": "docker compose -f docker/docker-compose.dev.yml up -d --wait",
     "infra:down": "docker compose -f docker/docker-compose.dev.yml down",
     "infra:reset": "docker compose -f docker/docker-compose.dev.yml down -v",

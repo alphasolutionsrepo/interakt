@@ -10,6 +10,7 @@
 
 import * as repository from './ai-providers.repository';
 import { applyKeyChange } from './provider-key';
+
 import { encryptionKeyIsSet } from '@/features/secrets/secrets.encryption';
 import { PG_UNIQUE_VIOLATION, pgCode } from '@/shared/db/pg-error';
 import { createLogger } from '@/shared/logger/logger';

@@ -198,6 +198,7 @@ const GUARDRAIL_STAGE_LABELS: Record<string, string> = {
   'pipeline.v2.guardrail.blocklist_check': 'Blocklist check',
   'pipeline.v2.guardrail.greeting_detection': 'Greeting detection',
   'pipeline.v2.guardrail.domain_filter': 'Domain filter',
+  'pipeline.v2.guardrail.model_check': 'Model check',
   'pipeline.v2.guardrail.lightweight_synthesis': 'Lightweight synthesis',
 };
 
@@ -211,7 +212,7 @@ const CLASSIFICATION_COLORS: Record<string, { bg: string; text: string; dot: str
 
 function buildV2Narrative(sorted: SpanDetail[]): TimelineStep[] {
   // Collect V2 phase spans and child spans
-  const guardrailSpans = ['pipeline.v2.input_guardrail', 'pipeline.v2.guardrail.blocklist_check', 'pipeline.v2.guardrail.greeting_detection', 'pipeline.v2.guardrail.domain_filter', 'pipeline.v2.guardrail.lightweight_synthesis'];
+  const guardrailSpans = ['pipeline.v2.input_guardrail', 'pipeline.v2.guardrail.blocklist_check', 'pipeline.v2.guardrail.greeting_detection', 'pipeline.v2.guardrail.domain_filter', 'pipeline.v2.guardrail.model_check', 'pipeline.v2.guardrail.lightweight_synthesis'];
   const actionStepSpans = sorted.filter((s) => s.operationName.startsWith('pipeline.v2.action.'));
   const phaseSpans = sorted.filter((s) => s.operationName.startsWith('pipeline.v2.') && s.operationName !== 'pipeline.v2.turn' && !guardrailSpans.includes(s.operationName) && !s.operationName.startsWith('pipeline.v2.action.'));
   const aiSpans = sorted.filter((s) => s.operationName === 'ai.chat' || s.operationName === 'ai.stream_chat');

@@ -1,5 +1,6 @@
 // src/features/ai-experience/ai-experience.validation.ts
 
+import { modelCheckConfigSchema } from '@/features/guardrails/model-check/model-check.validation';
 import { z } from '@/shared/validation/zod';
 
 // ============================================================================
@@ -37,7 +38,10 @@ export const GUARDRAIL_RULE_TYPES = [
   'max_length',
   'language_filter',
   'llm_judge',
+  'model_check',
 ] as const;
+
+export const GUARDRAIL_CHECK_MODES = ['deterministic', 'model', 'both'] as const;
 
 // ============================================================================
 // PERSONA CONFIG SCHEMA
@@ -66,31 +70,40 @@ export const personaConfigSchema = z.object({
 // GUARDRAIL CONFIG SCHEMA
 // ============================================================================
 
-const guardrailRuleSchema = z.object({
-  id: z.string().min(1).max(100),
-  name: z.string().min(1).max(255),
-  type: z.enum(GUARDRAIL_RULE_TYPES),
-  config: z.record(z.string(), z.unknown()),
-  action: z.enum(GUARDRAIL_ACTIONS),
+const guardrailRuleSchema = z
+  .object({
+    id: z.string().min(1).max(100),
+    name: z.string().min(1).max(255),
+    type: z.enum(GUARDRAIL_RULE_TYPES),
+    config: z.record(z.string(), z.unknown()),
+    action: z.enum(GUARDRAIL_ACTIONS),
+    enabled: z.boolean(),
+    priority: z.number().int().min(0).max(1000),
+  })
+  // A model check's config is checked on save: a rule that names a category its adapter
+  // cannot check, or half a model, would otherwise run as a failed check on every turn.
+  .superRefine((rule, ctx) => {
+    if (rule.type !== 'model_check') return;
+    const parsed = modelCheckConfigSchema.safeParse(rule.config);
+    if (parsed.success) return;
+    for (const issue of parsed.error.issues) {
+      ctx.addIssue({ ...issue, path: ['config', ...issue.path] });
+    }
+  });
+
+const guardrailSideSchema = z.object({
   enabled: z.boolean(),
-  priority: z.number().int().min(0).max(1000),
+  /** Which rules run on this side; absent means both */
+  checkMode: z.enum(GUARDRAIL_CHECK_MODES).optional(),
+  rules: z.array(guardrailRuleSchema),
+  onBlock: z.object({
+    message: z.string().min(1).max(500),
+  }),
 });
 
 export const guardrailConfigSchema = z.object({
-  inputGuardrail: z.object({
-    enabled: z.boolean(),
-    rules: z.array(guardrailRuleSchema),
-    onBlock: z.object({
-      message: z.string().min(1).max(500),
-    }),
-  }),
-  outputGuardrail: z.object({
-    enabled: z.boolean(),
-    rules: z.array(guardrailRuleSchema),
-    onBlock: z.object({
-      message: z.string().min(1).max(500),
-    }),
-  }),
+  inputGuardrail: guardrailSideSchema,
+  outputGuardrail: guardrailSideSchema,
   /**
    * Compliance lock — configured rules run whether or not a side is switched on.
    *

@@ -24,7 +24,7 @@ import { z } from '@/shared/validation/zod';
  * - chat: Conversational models
  * - vision: Image understanding models (future)
  */
-export const AI_MODEL_TYPES = ['text', 'embedding', 'chat', 'vision'] as const;
+export const AI_MODEL_TYPES = ['text', 'embedding', 'chat', 'vision', 'guard'] as const;
 
 /**
  * AI Authentication Types
@@ -91,6 +91,9 @@ export const providerSettingsSchema = z.object({
   // Common
   timeout: z.number().positive().optional(),
   maxRetries: z.number().int().min(0).max(10).optional(),
+
+  // The guardrails may moderate on this provider's moderations endpoint
+  offersModeration: z.boolean().optional(),
 }).passthrough(); // Allow additional properties
 
 // ============================================================================
@@ -114,6 +117,8 @@ export const modelCapabilitiesSchema = z.object({
   noTemperature: z.boolean().optional(),
   // Thinking models: sent as reasoning_effort (OpenAI-compatible) or think (Ollama)
   reasoningEffort: z.enum(REASONING_EFFORTS).optional(),
+  // A chat model the guardrails may also use as a judge
+  guard: z.boolean().optional(),
 }).passthrough();
 
 // ============================================================================

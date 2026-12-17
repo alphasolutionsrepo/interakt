@@ -11,6 +11,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 
+import { sql } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -20,15 +21,13 @@ vi.mock('@/features/auth/auth.api.handlers', async () => (await import('@/shared
 vi.mock('@/features/access/access.service', async () => (await import('@/shared/test/access-stub')).accessService);
 vi.mock('@/features/ai-service/ai-service.analytics', () => ({ trackUsage: vi.fn(), updateRealtimeMetrics: vi.fn() }));
 
-import * as discoverRoute from '@/app/api/ai-providers/[id]/discover-models/route';
 import * as modelRoute from '@/app/api/ai-provider-models/[id]/route';
+import * as discoverRoute from '@/app/api/ai-providers/[id]/discover-models/route';
 import * as providerRoute from '@/app/api/ai-providers/[id]/route';
 import * as testConnectionRoute from '@/app/api/ai-providers/[id]/test-connection/route';
 import * as providersRoute from '@/app/api/ai-providers/route';
 import { generateText, streamChat } from '@/features/ai-service/ai-service.service';
 import { checkAIProvidersHealth } from '@/features/health/health.service';
-import { sql } from 'drizzle-orm';
-
 import { createAppTestDb, type AppTestDb } from '@/shared/test/app-test-db';
 
 // ── Stand-ins ────────────────────────────────────────────────────────────────

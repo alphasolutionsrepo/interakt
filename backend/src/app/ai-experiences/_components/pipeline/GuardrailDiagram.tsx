@@ -3,7 +3,7 @@
 /** Visualisation of the input-guardrail sub-flow and its general-terms list. */
 
 import {
-  ArrowDown, ArrowRight, ChevronDown, ChevronRight, MessageSquare, ShieldCheck, Tag,
+  ArrowDown, ArrowRight, BrainCircuit, ChevronDown, ChevronRight, MessageSquare, ShieldCheck, Tag,
 } from 'lucide-react';
 import { useState } from 'react';
 
@@ -13,7 +13,17 @@ import { Badge } from '@/components/ui/badge';
  * Visual mini-flowchart showing the message classification routing.
  * Switches appearance based on whether domain filter is ON or OFF.
  */
-export function GuardrailSubflowDiagram({ domainFilterEnabled }: { domainFilterEnabled: boolean }) {
+export function GuardrailSubflowDiagram({
+  domainFilterEnabled,
+  modelCheckEnabled = false,
+  checkMode = 'both',
+}: {
+  domainFilterEnabled: boolean;
+  /** A model_check rule runs on this side */
+  modelCheckEnabled?: boolean;
+  /** Which rules the side runs; in model mode the blocklist stays off */
+  checkMode?: 'deterministic' | 'model' | 'both';
+}) {
   const nodeBase = 'flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium';
   const arrowDown = 'flex justify-center py-1 text-muted-foreground/50';
   const outcome = 'ml-3 flex items-center gap-1.5 text-[11px]';
@@ -29,6 +39,7 @@ export function GuardrailSubflowDiagram({ domainFilterEnabled }: { domainFilterE
         <div className={`${nodeBase} border-red-500/30 bg-red-500/5 text-red-700 dark:text-red-300`}>
           <ShieldCheck className="size-3.5" />
           Blocklist Check
+          {checkMode === 'model' && <span className="text-[10px] ml-1 opacity-60">OFF</span>}
         </div>
         <ArrowRight className="size-3 text-muted-foreground/40" />
         <span className={`${outcome} text-red-600 dark:text-red-400`}>
@@ -54,7 +65,25 @@ export function GuardrailSubflowDiagram({ domainFilterEnabled }: { domainFilterE
 
       <div className={arrowDown}><ArrowDown className="size-3" /></div>
 
-      {/* Stage 3: Domain Filter (conditional) */}
+      {/* Stage 3: Model check (when a model_check rule runs), beside the domain filter */}
+      {modelCheckEnabled && (
+        <>
+          <div className="flex items-center gap-3">
+            <div className={`${nodeBase} border-emerald-500/30 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300`}>
+              <BrainCircuit className="size-3.5" />
+              Model Check
+            </div>
+            <ArrowRight className="size-3 text-muted-foreground/40" />
+            <span className={`${outcome} text-red-600 dark:text-red-400`}>
+              <span className="inline-block size-1.5 rounded-full bg-red-500" />
+              flagged → Static Reject
+            </span>
+          </div>
+          <div className={arrowDown}><ArrowDown className="size-3" /></div>
+        </>
+      )}
+
+      {/* Stage 4: Domain Filter (conditional) */}
       {domainFilterEnabled ? (
         <>
           <div className="flex items-start gap-3">

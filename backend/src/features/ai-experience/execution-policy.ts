@@ -32,6 +32,8 @@
  * actions and a complete audit trail — not identical output.
  */
 
+import { activeRules } from '@/features/guardrails/model-check/check-mode';
+
 // ============================================================================
 // POLICY
 // ============================================================================
@@ -216,9 +218,11 @@ export function describePolicy(policy: ExecutionPolicy): ExecutionPolicyPreset |
  */
 export function guardrailDecision(
   enforced: boolean | undefined,
-  stage: { enabled?: boolean; rules?: unknown[] } | null | undefined,
+  stage: { enabled?: boolean; checkMode?: unknown; rules?: unknown[] } | null | undefined,
 ): { run: boolean; forcedByPolicy: boolean } {
-  const ruleCount = stage?.rules?.length ?? 0;
+  // Only the rules the side's check mode lets run count: a model-only side whose rules
+  // are all deterministic has nothing to enforce either
+  const ruleCount = activeRules(stage as { checkMode?: unknown; rules?: Array<{ type: string; enabled?: boolean }> } | null | undefined).length;
   if (stage?.enabled === true) return { run: true, forcedByPolicy: false };
   if (enforced === true && ruleCount > 0) {
     return { run: true, forcedByPolicy: true };

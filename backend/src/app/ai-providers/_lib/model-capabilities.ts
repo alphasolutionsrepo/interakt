@@ -17,7 +17,7 @@ export const REASONING_LABELS: Record<ReasoningChoice, string> = {
 };
 
 /** The capabilities the model form edits; any other saved ones are kept as they are. */
-const FORM_CAPABILITIES = ['usesCompletionTokens', 'noTemperature', 'reasoningEffort'];
+const FORM_CAPABILITIES = ['usesCompletionTokens', 'noTemperature', 'reasoningEffort', 'guard'];
 
 /**
  * Capabilities from the model form's flat fields, on top of the model's saved ones.
@@ -30,6 +30,7 @@ export function capabilitiesFromForm(
         usesCompletionTokens?: boolean;
         noTemperature?: boolean;
         reasoningEffort?: ReasoningChoice;
+        guard?: boolean;
     },
     saved: Record<string, unknown> = {},
 ): Record<string, unknown> {
@@ -38,6 +39,7 @@ export function capabilitiesFromForm(
     );
     if (data.usesCompletionTokens) capabilities.usesCompletionTokens = true;
     if (data.noTemperature) capabilities.noTemperature = true;
+    if (data.guard) capabilities.guard = true;
     if (data.reasoningEffort && data.reasoningEffort !== 'default') {
         capabilities.reasoningEffort = data.reasoningEffort;
     }

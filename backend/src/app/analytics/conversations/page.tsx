@@ -42,6 +42,12 @@ interface Guardrails {
   blockedCount: number;
   blockedRate: number;
   blocklistMatched: number;
+  /** Blocked by a model check rather than a deterministic rule */
+  modelCheckBlocked?: number;
+  /** Turns the AI provider's own content filter stopped */
+  providerFiltered?: number;
+  /** Turns whose input side ran a model check */
+  modelChecked?: number;
 }
 
 interface Intents {
@@ -189,7 +195,7 @@ function GuardrailsCard({ result, loading }: { result?: { status: string; data: 
   return (
     <ChartCard
       title="Guardrail"
-      description={g ? `${formatPercent(g.blockedRate)} of questions blocked · ${formatCompact(g.blocklistMatched)} matched the blocklist` : 'How incoming questions were classified'}
+      description={g ? guardrailSummary(g) : 'How incoming questions were classified'}
       icon={ShieldCheck}
       loading={loading}
       empty={!g || items.length === 0 ? 'No guardrail checks in this period' : undefined}
@@ -197,6 +203,15 @@ function GuardrailsCard({ result, loading }: { result?: { status: string; data: 
       <ShareBar items={items} unit="questions" />
     </ChartCard>
   );
+}
+
+/** "12% of questions blocked · 3 matched the blocklist · 9 stopped by a model check" */
+function guardrailSummary(g: Guardrails): string {
+  const parts = [`${formatPercent(g.blockedRate)} of questions blocked`, `${formatCompact(g.blocklistMatched)} matched the blocklist`];
+  if (g.modelCheckBlocked) parts.push(`${formatCompact(g.modelCheckBlocked)} stopped by a model check`);
+  else if (g.modelChecked) parts.push(`${formatCompact(g.modelChecked)} checked by a model`);
+  if (g.providerFiltered) parts.push(`${formatCompact(g.providerFiltered)} stopped by the provider's filter`);
+  return parts.join(' · ');
 }
 
 /** "off_topic" → "Off topic" */

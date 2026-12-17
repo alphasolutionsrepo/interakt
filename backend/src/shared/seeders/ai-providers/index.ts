@@ -7,26 +7,29 @@
  * Follows the same pattern as data-templates seeder
  */
 
-import { createLogger } from '@/shared/logger/logger';
-import { db } from '@/db/index';
-import { aiProviders, aiProviderModels, systemDefaults } from '@/db/schema/ai-providers.schema';
-import { deleteSecretIfUnused } from '@/features/secrets/secrets.service';
 import { eq } from 'drizzle-orm';
-import { discoverModels } from '@/features/ai-providers/ai-providers.service';
+
 import * as registryService from '../seed-registry.service';
-import { canShortenVectorsByDefault } from '@/features/ai-providers/shortenable-embeddings';
-import { SEED_TYPES } from '@/db/schema/seed-registry.schema';
+import type {
+    SeedOperationResult,
+    SeedItemResult,
+    SeedOptions,
+} from '../seeder.types';
+
 import {
     AI_PROVIDER_SEEDS,
     SYSTEM_DEFAULTS_SEED,
     getSeedProviderByKey,
     type SeedAIProvider,
 } from './ai-providers.seeds';
-import type {
-    SeedOperationResult,
-    SeedItemResult,
-    SeedOptions,
-} from '../seeder.types';
+
+import { db } from '@/db/index';
+import { aiProviders, aiProviderModels, systemDefaults } from '@/db/schema/ai-providers.schema';
+import { SEED_TYPES } from '@/db/schema/seed-registry.schema';
+import { discoverModels } from '@/features/ai-providers/ai-providers.service';
+import { canShortenVectorsByDefault } from '@/features/ai-providers/shortenable-embeddings';
+import { deleteSecretIfUnused } from '@/features/secrets/secrets.service';
+import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('ai-providers-seeder');
 

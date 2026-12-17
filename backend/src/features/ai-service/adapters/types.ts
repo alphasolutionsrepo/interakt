@@ -106,6 +106,8 @@ export class AdapterError extends Error {
         public readonly cause?: Error,
         /** How long the provider asked callers to wait before trying again (its Retry-After) */
         public readonly retryAfterMs?: number,
+        /** The provider's own content filter refused the prompt or withheld the completion */
+        public readonly contentFiltered: boolean = false,
     ) {
         super(message);
         this.name = 'AdapterError';
@@ -151,13 +153,49 @@ export async function errorFromResponse(
     messageOf: (body: unknown) => string | undefined,
 ): Promise<AdapterError> {
     let message = `HTTP ${response.status}`;
+    let filtered = false;
     try {
-        message = messageOf(await response.json()) || message;
+        const body: unknown = await response.json();
+        message = messageOf(body) || message;
+        filtered = isContentFilterBody(body);
     } catch {
         // Not JSON: the status says it
     }
-    const retryable = response.status === 429 || response.status >= 500;
-    return new AdapterError(message, providerKey, response.status, retryable, undefined, retryAfterMs(response));
+    const retryable = !filtered && (response.status === 429 || response.status >= 500);
+    return new AdapterError(message, providerKey, response.status, retryable, undefined, retryAfterMs(response), filtered);
+}
+
+/**
+ * Whether an error body is the provider's content filter refusing the prompt. Azure OpenAI
+ * answers 400 with error.code "content_filter" (inner code ResponsibleAIPolicyViolation);
+ * other OpenAI-compatible hosts say so in the message.
+ */
+function isContentFilterBody(body: unknown): boolean {
+    const error = (body as { error?: { code?: unknown; message?: unknown; innererror?: { code?: unknown } } } | null)?.error;
+    if (!error || typeof error !== 'object') return false;
+    if (error.code === 'content_filter' || error.innererror?.code === 'ResponsibleAIPolicyViolation') return true;
+    return typeof error.message === 'string' && CONTENT_FILTER_MESSAGE.test(error.message);
+}
+
+const CONTENT_FILTER_MESSAGE = /content_filter|content management policy|ResponsibleAIPolicyViolation|content filter/i;
+
+/**
+ * Whether a failed model call was the provider's own content filter at work: the prompt
+ * refused, or the completion withheld (finish reason content_filter). The pipeline turns
+ * it into a guardrail block rather than a provider failure.
+ */
+export function isContentFilterRefusal(error: unknown): boolean {
+    if (error instanceof AdapterError) return error.contentFiltered;
+    const e = error as { code?: unknown; message?: unknown; cause?: unknown } | null;
+    if (!e || typeof e !== 'object') return false;
+    if (e.code === 'CONTENT_FILTERED') return true;
+    if (e.cause && isContentFilterRefusal(e.cause)) return true;
+    return typeof e.message === 'string' && CONTENT_FILTER_MESSAGE.test(e.message);
+}
+
+/** The completion the provider's filter withheld, as the same refusal a filtered prompt gets */
+export function contentFilteredCompletion(providerKey: string): AdapterError {
+    return new AdapterError('The provider\'s content filter withheld the reply (finish reason content_filter)', providerKey, undefined, false, undefined, undefined, true);
 }
 
 /** A request that got no answer, as an AdapterError: cancelled or timed out, or the network failed. */

@@ -2,9 +2,10 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { capabilitiesFromForm, REASONING_CHOICES, REASONING_LABELS, reasoningChoiceOf } from './model-capabilities';
+
 import { REASONING_EFFORTS } from '@/features/ai-providers/ai-providers.validation';
 
-import { capabilitiesFromForm, REASONING_CHOICES, REASONING_LABELS, reasoningChoiceOf } from './model-capabilities';
 
 describe('model form reasoning', () => {
   it("sends nothing for 'Model default', which clears a saved level (capabilities are replaced on update)", () => {

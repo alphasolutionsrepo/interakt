@@ -366,6 +366,7 @@ export function AIExperienceEdit({ id, basePath = '/ai-experiences', listPath }:
           savesImmediately
         >
           <GuardrailsSection
+            experienceId={experience.id}
             guardrailConfig={experience.guardrailConfig as Record<string, unknown> | null}
             onUpdate={async (payload) => { await updateExperience(payload); }}
           />

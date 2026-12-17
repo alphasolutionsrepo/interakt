@@ -14,8 +14,9 @@
 
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { reportActionError } from '@/shared/activity/report';
+
 import { aiProvidersApi, aiModelsApi, systemDefaultsApi } from '../api-client';
+
 import type {
     AIProviderWithModelsResponse,
     AIModelWithProviderResponse,
@@ -23,6 +24,7 @@ import type {
     CreateAIProviderInput,
     UpdateSystemDefaultsInput,
 } from '@/features/ai-providers';
+import { reportActionError } from '@/shared/activity/report';
 
 // ============================================================================
 // Query Keys
@@ -228,7 +230,7 @@ export function useModelsForPurpose(purpose: 'text_generation' | 'embedding' | '
  */
 export function useAIModels(params?: {
     providerId?: string;
-    modelType?: 'text' | 'embedding' | 'chat' | 'vision';
+    modelType?: 'text' | 'embedding' | 'chat' | 'vision' | 'guard';
     isAvailable?: boolean;
 }) {
     return useQuery({

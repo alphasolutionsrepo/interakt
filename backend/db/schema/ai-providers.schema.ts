@@ -24,6 +24,7 @@ import {
   unique,
   real,
 } from 'drizzle-orm/pg-core';
+
 import {
   aiModelTypeEnum,
   aiAuthTypeEnum,
@@ -49,6 +50,13 @@ export interface AIProviderSettings {
   // Common
   timeout?: number; // Request timeout in ms
   maxRetries?: number;
+
+  /**
+   * The provider serves OpenAI's moderations endpoint, so the guardrails may moderate with
+   * it. Unset: decided by the base URL (api.openai.com does, every other host does not).
+   * Set it for OpenAI reached through a gateway.
+   */
+  offersModeration?: boolean;
 
   // Future extensibility
   [key: string]: unknown;
@@ -84,6 +92,12 @@ export interface AIModelCapabilities {
    * OpenAI-compatible: `reasoning_effort`. Ollama: `think` (false for 'none').
    */
   reasoningEffort?: 'none' | 'minimal' | 'low' | 'medium' | 'high';
+
+  /**
+   * A chat model the guardrails may also use as a judge. A model of type guard needs no
+   * flag: it is for the guardrails and nothing else.
+   */
+  guard?: boolean;
 
   // Future extensibility
   [key: string]: unknown;

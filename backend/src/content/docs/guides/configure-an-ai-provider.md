@@ -30,12 +30,14 @@ For a second OpenAI account, click **Add Provider** and give it its own name (fo
 ### Models
 By default, the OpenAI provider registers:
 - `gpt-4o` — chat, most capable, more expensive.
-- `gpt-4o-mini` — chat, fast and cheap.
+- `gpt-4o-mini` — chat, fast and cheap. Also **Available to guardrails**, so a [model check](configure-guardrails) can use it as a judge.
 - `gpt-4-turbo` — previous-gen chat.
 - `text-embedding-3-small` — embedding, 1536 dimensions.
 - `text-embedding-3-large` — embedding, 3072 dimensions.
 
 Add others via **Manage Models** on the provider row.
+
+The provider also has **Offers OpenAI moderation** on: the guardrails can check content safety on OpenAI's moderations endpoint without registering a model. Nothing to set up.
 
 An embedding model that can return shorter vectors on request (such as `qwen3-embedding` or `text-embedding-3-small`) has **Can shorten vectors** switched on. Interakt then asks it for the vector size the index expects, so it fits an index set up for fewer dimensions. New models of these families start with it on; for any other embedding model, switch it on only if the model supports it.
 
@@ -62,7 +64,7 @@ An embedding model that can return shorter vectors on request (such as `qwen3-em
 1. Click **Add Provider**, name it, and set **Connection type** to **Ollama**.
 2. Set **base URL** — `http://localhost:11434` by default. Change only if Ollama is on a different machine.
    If your Ollama sits behind a proxy that checks keys, set **Authentication** to **API Key** and enter the key: Interakt sends it as a bearer token.
-3. Click **Discover Models** — Interakt asks Ollama for the pulled models, and takes each one's type, context size and (for embedding models) dimensions from Ollama.
+3. Click **Discover Models** — Interakt asks Ollama for the pulled models, and takes each one's type, context size and (for embedding models) dimensions from Ollama. A pulled guard model (`llama-guard3`, `granite3-guardian`, `shieldgemma`) gets the type **Guard**, for the [guardrails](configure-guardrails) only.
 4. Tick the ones you want to expose in the admin UI's dropdowns.
 5. Click **Save**.
 
@@ -99,6 +101,7 @@ Many organisations run their own AI gateway or router in front of their models. 
 - Discover Models keeps the context window a service reports and, on a provider set as Local (self-hosted), reads each new embedding model's dimensions with one short embedding request. It says when an embedding model's dimensions need setting on the model.
 - A model you switched off stays off when Discover Models runs again, and it names those models. One it hid because the service stopped listing it comes back on when listed again.
 - On a provider set as Cloud, new models are added switched off: switch on the ones you want in **Manage Models**.
+- A gateway that fronts OpenAI can serve its moderations endpoint too: switch **Offers OpenAI moderation** on in the provider's settings so the guardrails may use it. Leave it off for any other service.
 
 ## Setting system defaults
 

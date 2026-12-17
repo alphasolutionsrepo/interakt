@@ -1,10 +1,14 @@
 // src/features/guardrails/output-guardrail.ts
 
 /**
- * Output safety rules: blocklist, max length and regex filters applied to
- * AI-written text. Called before the text is streamed or saved.
+ * Output safety rules, applied to AI-written text before it is streamed or saved: the
+ * deterministic ones (blocklist, max length, regex) first, then the model checks on what
+ * they let through. The side's check mode can limit it to one kind.
  */
 
+import { resolveCheckMode, type GuardrailCheckMode } from './model-check/check-mode';
+import { hasModelCheckRules, runModelChecks } from './model-check/model-check.service';
+import type { ModelCheckStageResult } from './model-check/model-check.types';
 import { blocklistTerms, ruleMatches } from './rule-match';
 
 import type { GuardrailConfig, GuardrailRule } from '@/db/schema';
@@ -17,9 +21,19 @@ export type OutputGuardrailOutcome = 'not_run' | 'passed' | 'blocked' | 'redacte
 export interface OutputGuardrailResult {
   text: string;
   outcome: OutputGuardrailOutcome;
-  /** Names (or ids) of the rules that blocked or redacted */
+  /** Names (or ids) of the rules that blocked, redacted or warned */
   firedRules: string[];
   forcedByPolicy: boolean;
+  /** Which rules the side ran */
+  checkMode: GuardrailCheckMode;
+  /** The model checks, when any ran */
+  modelCheck?: ModelCheckStageResult;
+}
+
+export interface OutputGuardrailOptions {
+  experienceId?: string;
+  /** Aborted when the visitor leaves: a model check in flight stops */
+  signal?: AbortSignal;
 }
 
 /** Whether the output stage runs for this config (switched on, or locked with rules). */
@@ -31,39 +45,72 @@ export function outputGuardrailDecision(config: GuardrailConfig | null | undefin
  * Apply the experience's output rules to AI-written text. Returns the text the
  * visitor may see: the block message, the redacted text, or the text unchanged.
  */
-export function applyOutputGuardrail(
+export async function applyOutputGuardrail(
+  config: GuardrailConfig | null | undefined,
+  text: string,
+  options: OutputGuardrailOptions = {},
+): Promise<OutputGuardrailResult> {
+  const first = applyDeterministicOutputRules(config, text);
+  if (first.outcome === 'not_run' || first.outcome === 'blocked') return first;
+
+  const side = config!.outputGuardrail;
+  const rules = side.rules ?? [];
+  if (first.checkMode === 'deterministic' || !hasModelCheckRules(rules)) return first;
+
+  const modelCheck = await runModelChecks('output', first.text, rules, options);
+  const firedRules = [...first.firedRules, ...modelCheck.firedRules];
+  if (modelCheck.outcome === 'blocked') {
+    return {
+      ...first,
+      text: modelCheck.blockMessage ?? side.onBlock?.message ?? DEFAULT_OUTPUT_BLOCK_MESSAGE,
+      outcome: 'blocked',
+      firedRules,
+      modelCheck,
+    };
+  }
+  return { ...first, firedRules, modelCheck };
+}
+
+/**
+ * The deterministic output rules alone (blocklist, max length, regex), with no model call.
+ * Skipped when the side's mode is model-only.
+ */
+export function applyDeterministicOutputRules(
   config: GuardrailConfig | null | undefined,
   text: string,
 ): OutputGuardrailResult {
   const decision = outputGuardrailDecision(config);
+  const checkMode = resolveCheckMode(config?.outputGuardrail);
   if (!decision.run || !text) {
-    return { text, outcome: 'not_run', firedRules: [], forcedByPolicy: decision.forcedByPolicy };
+    return { text, outcome: 'not_run', firedRules: [], forcedByPolicy: decision.forcedByPolicy, checkMode };
   }
+  const base = { forcedByPolicy: decision.forcedByPolicy, checkMode };
+  if (checkMode === 'model') return { ...base, text, outcome: 'passed', firedRules: [] };
 
   const evaluated = evaluateOutputGuardrailRules(config!.outputGuardrail.rules ?? [], text);
-  const base = { firedRules: evaluated.firedRules, forcedByPolicy: decision.forcedByPolicy };
   if (evaluated.blocked) {
     return {
       ...base,
+      firedRules: evaluated.firedRules,
       text: config!.outputGuardrail.onBlock?.message ?? DEFAULT_OUTPUT_BLOCK_MESSAGE,
       outcome: 'blocked',
     };
   }
   if (evaluated.redactedText !== undefined) {
-    return { ...base, text: evaluated.redactedText, outcome: 'redacted' };
+    return { ...base, firedRules: evaluated.firedRules, text: evaluated.redactedText, outcome: 'redacted' };
   }
-  return { ...base, text, outcome: 'passed' };
+  return { ...base, firedRules: evaluated.firedRules, text, outcome: 'passed' };
 }
 
 /**
- * Evaluate output guardrail rules. Returns block/redact result.
+ * Evaluate the deterministic output guardrail rules. Returns block/redact result.
  */
 export function evaluateOutputGuardrailRules(
   rules: GuardrailRule[],
   text: string,
 ): { blocked: boolean; redactedText?: string; firedRules: string[] } {
   const enabledRules = rules
-    .filter(r => r.enabled)
+    .filter(r => r.enabled && r.type !== 'model_check')
     .sort((a, b) => a.priority - b.priority);
 
   let currentText = text;

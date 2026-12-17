@@ -6,18 +6,27 @@
  * Runs the classification pipeline in order:
  * 1. Blocklist / regex / max_length  → blocked (static reject, no AI)
  * 2. Greeting regex detector         → greeting (lightweight synthesis)
- * 3. Domain filter (if enabled)      → domain | general | off_topic
+ * 3. Model checks and domain filter  → blocked | domain | general | off_topic
+ *    (the two run at the same time: both are a network call, and neither needs the other)
  * 4. Default                         → domain (full pipeline)
  *
- * Each stage short-circuits: once classified, later stages are skipped.
+ * Each stage short-circuits: once classified, later stages are skipped. A greeting never
+ * reaches a model check: the detector only matches a message that is nothing but a greeting.
+ *
+ * The side's check mode decides which rules run: deterministic (1 and the domain filter),
+ * model (the model checks), or both.
  */
 
-import { createLogger } from '@/shared/logger/logger';
 import { detectGreeting } from './greeting-detector';
+import type { ClassificationResult } from './message-classification.types';
+import { resolveCheckMode, type GuardrailCheckMode } from './model-check/check-mode';
+import { hasModelCheckRules, runModelChecks, summarizeChecks } from './model-check/model-check.service';
+import type { ModelCheckStageResult } from './model-check/model-check.types';
+import { ruleMatches } from './rule-match';
 import { evaluateDualCluster } from './topic-gate.service';
 import type { TopicGateRuleConfig } from './topic-gate.service';
-import type { ClassificationResult } from './message-classification.types';
-import { ruleMatches } from './rule-match';
+
+import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('message-classifier');
 
@@ -36,7 +45,7 @@ export interface GuardrailRule {
 }
 
 export interface ClassifyMessageInput {
-  /** All guardrail rules (blocklist, regex_filter, max_length, topic_gate) */
+  /** All guardrail rules (blocklist, regex_filter, max_length, topic_gate, model_check) */
   guardrailRules: GuardrailRule[];
   /** Topic gate rule config (extracted from the topic_gate rule, or null) */
   topicGateRuleConfig: TopicGateRuleConfig | null;
@@ -44,6 +53,10 @@ export interface ClassifyMessageInput {
   domainFilterEnabled: boolean;
   /** Static block message for hard-blocked content */
   blockMessage: string;
+  /** Which rules run: deterministic, model or both. Absent means both. */
+  checkMode?: GuardrailCheckMode;
+  /** Aborted when the visitor leaves: a model check in flight stops */
+  signal?: AbortSignal;
 }
 
 // ============================================================================
@@ -52,7 +65,7 @@ export interface ClassifyMessageInput {
 
 function evaluateHardBlockRules(rules: GuardrailRule[], message: string): boolean {
   const enabledRules = rules
-    .filter((r) => r.enabled && r.type !== 'topic_gate')
+    .filter((r) => r.enabled && r.type !== 'topic_gate' && r.type !== 'model_check')
     .sort((a, b) => a.priority - b.priority);
 
   for (const rule of enabledRules) {
@@ -77,9 +90,13 @@ export async function classifyMessage(
   message: string,
   config: ClassifyMessageInput,
 ): Promise<ClassificationResult> {
+  const checkMode = resolveCheckMode({ checkMode: config.checkMode });
+  const runDeterministic = checkMode !== 'model';
+  const runModel = checkMode !== 'deterministic' && hasModelCheckRules(config.guardrailRules);
+
   // ── Stage 1: Hard-block rules (blocklist, regex, max_length) ───────
   const t0 = performance.now();
-  const blocked = evaluateHardBlockRules(config.guardrailRules, message);
+  const blocked = runDeterministic && evaluateHardBlockRules(config.guardrailRules, message);
   const blocklistCheckMs = performance.now() - t0;
 
   if (blocked) {
@@ -87,9 +104,11 @@ export async function classifyMessage(
     return {
       classification: 'blocked',
       blockMessage: config.blockMessage,
+      blockReason: 'blocklist',
       debug: {
         greetingRegexMatched: false,
         domainFilterEnabled: config.domainFilterEnabled,
+        checkMode,
         stageTimings: { blocklistCheckMs },
       },
     };
@@ -107,21 +126,67 @@ export async function classifyMessage(
       debug: {
         greetingRegexMatched: true,
         domainFilterEnabled: config.domainFilterEnabled,
+        checkMode,
         stageTimings: { blocklistCheckMs, greetingDetectionMs },
       },
     };
   }
 
-  // ── Stage 3: Domain filter (optional) ──────────────────────────────
-  if (config.domainFilterEnabled && config.topicGateRuleConfig) {
-    const t2 = performance.now();
-    const dualResult = await evaluateDualCluster(
-      experienceId,
-      message,
-      config.topicGateRuleConfig,
-    );
-    const domainFilterMs = performance.now() - t2;
+  // ── Stage 3: Model checks and domain filter, side by side ──────────
+  const runDomain = runDeterministic && config.domainFilterEnabled && !!config.topicGateRuleConfig;
+  let modelCheckMs: number | undefined;
+  let domainFilterMs: number | undefined;
 
+  const modelPromise: Promise<ModelCheckStageResult | null> = runModel
+    ? (async () => {
+      const t = performance.now();
+      try {
+        return await runModelChecks('input', message, config.guardrailRules, {
+          experienceId,
+          signal: config.signal,
+        });
+      } finally {
+        modelCheckMs = performance.now() - t;
+      }
+    })()
+    : Promise.resolve(null);
+
+  const domainPromise = runDomain
+    ? (async () => {
+      const t = performance.now();
+      try {
+        return await evaluateDualCluster(experienceId, message, config.topicGateRuleConfig!);
+      } finally {
+        domainFilterMs = performance.now() - t;
+      }
+    })()
+    : Promise.resolve(null);
+
+  const [modelResult, dualResult] = await Promise.all([modelPromise, domainPromise]);
+  const modelCheck = summarizeChecks(modelResult);
+  const stageTimings = { blocklistCheckMs, greetingDetectionMs, domainFilterMs, modelCheckMs };
+
+  if (modelResult?.outcome === 'blocked') {
+    logger.info('Message blocked by model check', { experienceId, rules: modelResult.firedRules });
+    return {
+      classification: 'blocked',
+      blockMessage: modelResult.blockMessage ?? config.blockMessage,
+      blockReason: 'model_check',
+      debug: {
+        greetingRegexMatched: false,
+        domainFilterEnabled: config.domainFilterEnabled,
+        checkMode,
+        modelCheck,
+        domainSimilarity: dualResult?.domainSimilarity,
+        generalSimilarity: dualResult?.generalSimilarity,
+        closestDomainTerm: dualResult?.closestDomainTerm,
+        closestGeneralTerm: dualResult?.closestGeneralTerm,
+        stageTimings,
+      },
+    };
+  }
+
+  if (dualResult) {
     logger.info('Message classified by domain filter', {
       experienceId,
       classification: dualResult.classification,
@@ -136,7 +201,9 @@ export async function classifyMessage(
         closestDomainTerm: dualResult.closestDomainTerm,
         closestGeneralTerm: dualResult.closestGeneralTerm,
         domainFilterEnabled: true,
-        stageTimings: { blocklistCheckMs, greetingDetectionMs, domainFilterMs },
+        checkMode,
+        modelCheck,
+        stageTimings,
       },
     };
   }
@@ -148,7 +215,9 @@ export async function classifyMessage(
     debug: {
       greetingRegexMatched: false,
       domainFilterEnabled: config.domainFilterEnabled,
-      stageTimings: { blocklistCheckMs, greetingDetectionMs },
+      checkMode,
+      modelCheck,
+      stageTimings,
     },
   };
 }

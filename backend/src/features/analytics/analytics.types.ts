@@ -88,6 +88,7 @@ export type AIFeature =
   | 'ai_responder_tool'
   | 'conversation_summary'
   | 'topic_gate' // the topic guardrail
+  | 'guardrail_model_check' // a model_check guardrail rule asking a guard model
   | 'topic-gate-expansion'
   | 'topic-gate-general-expansion'
   | 'session_message' // saving chat messages for recall (the trace view matches this name)
