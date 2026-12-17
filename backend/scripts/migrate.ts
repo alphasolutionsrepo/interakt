@@ -6,7 +6,7 @@ import postgres from "postgres";
 import { parse } from "pg-connection-string";
 
 // Load environment variables
-config({ path: ".env" });
+config({ path: ".env", quiet: true });
 
 /** Whether a connection string asks for TLS (managed Postgres requires it). */
 const requiresSsl = (connectionString: string): boolean =>

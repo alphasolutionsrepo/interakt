@@ -16,7 +16,7 @@ import { migrate } from 'drizzle-orm/postgres-js/migrator';
 import postgres from 'postgres';
 
 // Load environment variables
-config({ path: '.env' });
+config({ path: '.env', quiet: true });
 
 const connectionString = process.env.ANALYTICS_POSTGRES_URL;
 
