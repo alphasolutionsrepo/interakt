@@ -14,7 +14,7 @@
 //
 // Cleans up everything it created at the end.
 
-import 'dotenv/config';
+import './load-env';
 import { db } from '../db/index';
 import { aiExperiences, mcpConnections, aiExperienceMcpConnections } from '../db/schema';
 import { eq } from 'drizzle-orm';
