@@ -10,7 +10,7 @@ import { config } from 'dotenv';
 import { resolve } from 'path';
 
 // Auto-load .env file
-config({ path: resolve(process.cwd(), '.env') });
+config({ path: resolve(process.cwd(), '.env'), quiet: true });
 
 async function runTests() {
   console.log('==========================================================');

@@ -6,13 +6,10 @@
  * Uses Pino for high-performance structured logging with:
  * - Pretty console output in development
  * - JSON output in production
- * - Optional Axiom cloud logging for log aggregation
  *
  * Environment Variables:
  * - LOG_LEVEL: 'debug' | 'info' | 'warn' | 'error' (default: 'info')
  * - NODE_ENV: 'development' | 'production'
- * - AXIOM_TOKEN: Axiom API token (optional, enables cloud logging)
- * - AXIOM_DATASET: Axiom dataset name (default: 'interakt-logs')
  *
  * Usage:
  *   import { createLogger } from '@/shared/logger/logger';

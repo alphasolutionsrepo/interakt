@@ -82,7 +82,7 @@ export class AzureSearchProvider implements SearchProvider {
      * Azure handles all search types in a single request:
      * - Lexical: searchText only
      * - Semantic: searchText + queryType: 'semantic'
-     * - Hybrid: searchText + vectorQueries + queryType: 'semantic' (native RRF)
+     * - Hybrid: searchText + vectorSearchOptions.queries + queryType: 'semantic' (native RRF)
      */
     async search(request: ProviderSearchRequest): Promise<ProviderSearchResponse> {
         const { context, request: searchRequest, searchType, queryEmbedding } = request;
