@@ -2,10 +2,17 @@
 
 'use client';
 
-import { useEffect , useState } from 'react';
-import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { z } from '@/shared/validation/zod';
+
+import { Loader2, Eye, EyeOff, ShieldAlert } from 'lucide-react';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { useQuery } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
+import { useForm } from 'react-hook-form';
+import { chosenSecretOf, initialKeySource, keyFieldsToSend, providerEditLock, typedKeyMissing } from '../_lib/key-source';
+
+import { secretsApi } from '@/app/secrets/_lib/api-client';
+import { Button } from '@/components/ui/button';
 import {
     Dialog,
     DialogContent,
@@ -24,8 +31,6 @@ import {
     FormMessage,
 } from '@/components/ui/form';
 import { Input } from '@/components/ui/input';
-import { Textarea } from '@/components/ui/textarea';
-import { Button } from '@/components/ui/button';
 import {
     Select,
     SelectContent,
@@ -34,15 +39,13 @@ import {
     SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
-import { Loader2, Eye, EyeOff, ShieldAlert } from 'lucide-react';
-import { Alert, AlertDescription } from '@/components/ui/alert';
-import { useQuery } from '@tanstack/react-query';
-import { chosenSecretOf, initialKeySource, keyFieldsToSend, providerEditLock, typedKeyMissing } from '../_lib/key-source';
-import { secretsApi } from '@/app/secrets/_lib/api-client';
+import { Textarea } from '@/components/ui/textarea';
 import type { AIProviderWithModelsResponse } from '@/features/ai-providers';
-import { useInlineError } from '@/shared/activity/useInlineError';
+import { isOpenAIHost } from '@/features/ai-providers/ai-providers.types';
 import { useAccess } from '@/shared/access/useAccess';
+import { useInlineError } from '@/shared/activity/useInlineError';
 import { ProblemAlert } from '@/shared/ui/custom/ProblemAlert';
+import { z } from '@/shared/validation/zod';
 
 // ============================================================================
 // Form Schema
@@ -73,6 +76,8 @@ const providerFormSchema = z.object({
         .nullable(),
     apiKeySecret: z.string().optional().nullable(),
     isEnabled: z.boolean().default(false),
+    // The guardrails may moderate on the provider's moderations endpoint (OpenAI-compatible only)
+    offersModeration: z.boolean().default(false),
 }).refine(
     (d) => d.authType !== 'api_key' || d.keySource !== 'secret' || !!d.apiKeySecret,
     { message: 'Choose a secret from the vault', path: ['apiKeySecret'] },
@@ -80,7 +85,11 @@ const providerFormSchema = z.object({
 
 type ProviderFormData = z.output<typeof providerFormSchema>;
 /** What the form sends: the key as keyFieldsToSend decides, never both a key and a secret */
-export type ProviderFormPayload = Omit<ProviderFormData, 'keySource' | 'apiKey' | 'apiKeySecret'> & { apiKey?: string; apiKeySecret?: string };
+export type ProviderFormPayload = Omit<ProviderFormData, 'keySource' | 'apiKey' | 'apiKeySecret' | 'offersModeration'> & {
+  apiKey?: string;
+  apiKeySecret?: string;
+  settings: AIProviderWithModelsResponse['settings'];
+};
 type ProviderFormInput = z.input<typeof providerFormSchema>;
 type ConnectionType = ProviderFormData['connectionType'];
 
@@ -145,12 +154,17 @@ export function ProviderFormDialog({
             apiKey: '',
             apiKeySecret: '',
             isEnabled: false,
+            offersModeration: false,
         },
     });
+    // Until the administrator touches the moderation switch, it follows the base URL
+    const moderationTouched = useRef(false);
 
     // Reset form when provider changes
     useEffect(() => {
+        moderationTouched.current = false;
         if (provider && mode === 'edit') {
+            moderationTouched.current = typeof provider.settings?.offersModeration === 'boolean';
             form.reset({
                 providerKey: provider.providerKey,
                 displayName: provider.displayName,
@@ -163,6 +177,7 @@ export function ProviderFormDialog({
                 apiKey: '', // Don't prefill API key for security
                 apiKeySecret: chosenSecretOf(provider),
                 isEnabled: provider.isEnabled,
+                offersModeration: provider.settings?.offersModeration ?? isOpenAIHost(provider.baseUrl),
             });
         } else if (mode === 'create') {
             form.reset({
@@ -177,6 +192,7 @@ export function ProviderFormDialog({
                 apiKey: '',
                 apiKeySecret: '',
                 isEnabled: false,
+                offersModeration: false,
             });
         }
     }, [provider, mode, form]);
@@ -190,8 +206,10 @@ export function ProviderFormDialog({
     const handleSubmit = async (data: ProviderFormData) => {
         inline.clear();
         try {
-            const { keySource, apiKey, apiKeySecret, ...rest } = data;
+            const { keySource, apiKey, apiKeySecret, offersModeration, ...rest } = data;
             const saved = mode === 'edit' ? provider : null;
+            // The other settings (timeouts, retries) are kept as they are
+            const settings = { ...(saved?.settings ?? {}), offersModeration: rest.connectionType === 'openai_compatible' && offersModeration };
             if (rest.authType === 'api_key' && typedKeyMissing({ source: keySource, apiKey, provider: saved })) {
                 form.setError('apiKey', { message: `Enter the key to use instead of the vault secret ${chosenSecretOf(saved)}` });
                 return;
@@ -199,7 +217,7 @@ export function ProviderFormDialog({
             const key = rest.authType === 'api_key'
                 ? keyFieldsToSend({ source: keySource, apiKey, apiKeySecret, baseUrl: rest.baseUrl, provider: mode === 'edit' ? provider : null })
                 : {};
-            await onSubmit({ ...rest, ...key });
+            await onSubmit({ ...rest, ...key, settings });
             onOpenChange(false);
         } catch (err) {
             inline.capture(mode === 'create' ? 'Create provider' : 'Update provider', err, form);
@@ -207,6 +225,10 @@ export function ProviderFormDialog({
     };
 
     const connectionType = form.watch('connectionType');
+    const baseUrl = form.watch('baseUrl');
+    useEffect(() => {
+        if (!moderationTouched.current) form.setValue('offersModeration', isOpenAIHost(baseUrl));
+    }, [baseUrl, form]);
     const authType = form.watch('authType');
     const keySource = form.watch('keySource');
     const providerKey = form.watch('providerKey');
@@ -409,6 +431,34 @@ export function ProviderFormDialog({
                                 </FormItem>
                             )}
                         />
+
+                        {/* OpenAI's moderations endpoint comes with the provider: the guardrails may use it */}
+                        {connectionType === 'openai_compatible' && (
+                            <FormField
+                                control={form.control}
+                                name="offersModeration"
+                                render={({ field }) => (
+                                    <FormItem className="flex items-center justify-between rounded-lg border p-3">
+                                        <div className="space-y-0.5">
+                                            <FormLabel>Offers OpenAI moderation</FormLabel>
+                                            <FormDescription>
+                                                The guardrails may check content safety on this provider&apos;s moderations endpoint, with no model to register.
+                                                On for api.openai.com; switch it on for a gateway in front of OpenAI.
+                                            </FormDescription>
+                                        </div>
+                                        <FormControl>
+                                            <Switch
+                                                checked={field.value}
+                                                onCheckedChange={(v) => {
+                                                    moderationTouched.current = true;
+                                                    field.onChange(v);
+                                                }}
+                                            />
+                                        </FormControl>
+                                    </FormItem>
+                                )}
+                            />
+                        )}
 
                         {/* API Key: typed (saved in the Secrets Vault) or a vault secret */}
                         {authType === 'api_key' && (

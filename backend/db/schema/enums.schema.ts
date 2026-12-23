@@ -87,7 +87,9 @@ export const aiModelTypeEnum = pgEnum('ai_model_type', [
   'text',
   'embedding',
   'chat',
-  'vision'
+  'vision',
+  // A model an administrator makes available to the guardrail model checks
+  'guard'
 ]);
 
 export const aiAuthTypeEnum = pgEnum('ai_auth_type', [

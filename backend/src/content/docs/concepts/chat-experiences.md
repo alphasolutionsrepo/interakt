@@ -77,19 +77,20 @@ A working chat panel embedded right in the admin. Type messages, get streaming r
 A read-only walkthrough of the pipeline every experience uses. It is a description, not a
 form — the settings behind it live on the Edit page.
 
-1. **Input guardrail** — blocklist, greeting detection, topic gate. Skipped if nothing is configured and the rules are not locked.
+1. **Input guardrail** — blocklist, greeting detection, topic gate, and the model checks (prompt injection, content safety, personal data). Skipped if nothing is configured and the rules are not locked.
 2. **Context assembly** — session history, and what the planner is told about your data.
 3. **Turn planner** — decides which tools to call, and why.
 4. **Execution loop** — extracts each action's arguments, runs it, and re-plans only if the [turn budget](pipeline-modes) allows.
 5. **Response synthesis** — writes the answer from what the tools returned.
-6. **Output guardrail** — checks the reply before the user sees it.
+6. **Output guardrail** — checks the reply before the user sees it: the deterministic rules, then the model checks.
 
 The prompt template used at each step lives in [Prompt templates](prompts).
 
 ### Guardrails
 
 Configured on the Edit page, section 3. [See Guardrails](guardrails) — a lock, then **Incoming
-messages** and **Outgoing replies**, each with topic gating and a blocklist.
+messages** and **Outgoing replies**, each with topic gating, a blocklist and model checks, and a
+choice of which of those run.
 
 ### Assigned Tools card
 

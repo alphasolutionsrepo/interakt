@@ -19,14 +19,16 @@
 import 'server-only';
 
 import { eq, and, gte, lte, desc, sql } from 'drizzle-orm';
-import { ATTR } from '@/features/telemetry/attribute-keys';
-import { createLogger } from '@/shared/logger/logger';
-import { SetupRequiredError } from '@/shared/errors/app-error';
+
 import { getDateRange, inExperienceTrace, isAbandonedTurn, notTestTraffic, type TimeRange } from './analytics-query.service';
 import { textAvailability } from './insight-text';
 import { clusterIntents, type IntentClusteringResult } from './intent-clustering';
 import { detectProactiveInsights } from './proactive-insights.service';
+
 import type { ProcessingStep } from '@/db/analytics-schema/analytics-insights.schema';
+import { ATTR } from '@/features/telemetry/attribute-keys';
+import { SetupRequiredError } from '@/shared/errors/app-error';
+import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('analytics-processing');
 
@@ -335,7 +337,7 @@ export async function runAnalyticsProcessing(
       const guardrailStart = Date.now();
       // Guardrail data is on pipeline.v2.input_guardrail spans — need to fetch those
       const guardrailSpans = await fetchSpansByOperation(analyticsDB!, range, 'pipeline.v2.input_guardrail', options.experienceId);
-      const guardrailResult = processGuardrailAnalytics(guardrailSpans);
+      const guardrailResult = processGuardrailAnalytics(guardrailSpans, spans);
       guardrailStep.durationMs = Date.now() - guardrailStart;
       guardrailStep.status = 'completed';
       await updateRunSteps();
@@ -939,12 +941,17 @@ function processCostAnalysis(spans: SpanData[]): Record<string, unknown> {
 
 // --- Guardrail Analytics ---
 
-function processGuardrailAnalytics(spans: SpanData[]): Record<string, unknown> {
+function processGuardrailAnalytics(spans: SpanData[], turnSpans: SpanData[] = []): Record<string, unknown> {
   const classifications = new Map<string, number>();
+  // The provider's own content filter stops a turn past the input guardrail: it is on the turn span
+  const providerFiltered = turnSpans.filter((s) => getAttrStr(s, 'alpha.v2.guardrail.block_reason') === 'provider_filter').length;
   const domainSimilarities: number[] = [];
   let blockedCount = 0;
   let shortCircuited = 0;
   let blocklistMatched = 0;
+  let modelCheckBlocked = 0;
+  let modelChecked = 0;
+  let modelCheckFailed = 0;
 
   for (const span of spans) {
     const classification = getAttrStr(span, 'alpha.v2.guardrail.classification');
@@ -952,8 +959,13 @@ function processGuardrailAnalytics(spans: SpanData[]): Record<string, unknown> {
       classifications.set(classification, (classifications.get(classification) || 0) + 1);
       if (classification === 'blocked') {
         blockedCount++;
+        if (getAttrStr(span, 'alpha.v2.guardrail.block_reason') === 'model_check') modelCheckBlocked++;
       }
     }
+    // The input side's model checks as a whole: ran, and whether they all failed
+    const modelOutcome = getAttrStr(span, 'alpha.v2.guardrail.input_model_outcome');
+    if (modelOutcome) modelChecked++;
+    if (getAttrNum(span, 'alpha.v2.guardrail.input_model_failed') > 0) modelCheckFailed++;
 
     const domainSim = getAttrNum(span, 'alpha.v2.guardrail.domain_similarity');
     if (domainSim > 0) {
@@ -988,6 +1000,10 @@ function processGuardrailAnalytics(spans: SpanData[]): Record<string, unknown> {
     blockedRate: spans.length > 0 ? blockedCount / spans.length : 0,
     shortCircuited,
     blocklistMatched,
+    modelCheckBlocked,
+    modelChecked,
+    modelCheckFailed,
+    providerFiltered,
     avgDomainSimilarity,
     domainSimilarityP50: percentile(domainSimilarities, 50),
   };

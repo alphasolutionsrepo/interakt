@@ -3,10 +3,18 @@
 import { Lock, ShieldAlert } from 'lucide-react';
 
 import { GuardrailRulesEditor } from './pipeline/GuardrailRulesEditor';
+import { guardrailPayload } from './pipeline/pipeline-payloads';
 
 import { Badge } from '@/components/ui/badge';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
+import {
+  activeRules,
+  GUARDRAIL_CHECK_MODE_LABELS,
+  GUARDRAIL_CHECK_MODES,
+  resolveCheckMode,
+  type GuardrailCheckMode,
+} from '@/features/guardrails/model-check/check-mode';
 
 /**
  * What the assistant is not allowed to do.
@@ -28,13 +36,23 @@ import { Switch } from '@/components/ui/switch';
 
 interface GuardrailSide {
   enabled?: boolean;
-  rules?: unknown[];
+  /** Which rules run: deterministic, model or both (absent: both) */
+  checkMode?: string;
+  rules?: Array<{ type: string; enabled?: boolean }>;
 }
 
 interface Props {
   guardrailConfig: Record<string, unknown> | null;
+  /** For the model check test box */
+  experienceId?: string;
   onUpdate: (payload: { guardrailConfig: Record<string, unknown> }) => Promise<void>;
 }
+
+const MODE_HELP: Record<GuardrailCheckMode, string> = {
+  deterministic: 'Only the blocklist, topic gate and pattern rules run. No model is asked.',
+  model: 'Only the model checks run. The blocklist and topic gate stay configured but do not run.',
+  both: 'The deterministic rules run first; what they let through goes to the model checks.',
+};
 
 function sideOf(config: Record<string, unknown> | null, key: string): GuardrailSide | undefined {
   return config?.[key] as GuardrailSide | undefined;
@@ -45,6 +63,7 @@ function GuardrailSideBlock({
   sideKey,
   side,
   enforced,
+  experienceId,
   guardrailConfig,
   onUpdate,
 }: {
@@ -52,19 +71,35 @@ function GuardrailSideBlock({
   sideKey: 'inputGuardrail' | 'outputGuardrail';
   side: GuardrailSide | undefined;
   enforced: boolean;
+  experienceId?: string;
   guardrailConfig: Record<string, unknown> | null;
   onUpdate: Props['onUpdate'];
 }) {
-  const ruleCount = side?.rules?.length ?? 0;
+  // Only the rules the check mode lets run count: a model-only side with nothing but a
+  // blocklist checks nothing, and the lock can enforce nothing
+  const ruleCount = activeRules(side).length;
+  const checkMode = resolveCheckMode(side);
   const enabled = !!side?.enabled;
   // Rules that do not exist cannot be enforced, so a lock over an empty list decides
   // nothing — the switch stays live there and the misconfiguration is called out instead.
   const locked = enforced && ruleCount > 0;
 
-  async function setEnabled(next: boolean) {
+  // An experience that never had guardrails stores no config at all. The server wants both
+  // sides complete on every save, so the patch goes through the shared payload builder, which
+  // fills the missing side and the missing fields; the lock flag lives beside the sides.
+  async function saveSide(patch: Record<string, unknown>) {
     const base = (guardrailConfig ?? {}) as Record<string, unknown>;
-    const current = (base[sideKey] ?? {}) as Record<string, unknown>;
-    await onUpdate({ guardrailConfig: { ...base, [sideKey]: { ...current, enabled: next } } });
+    const built = guardrailPayload(guardrailConfig, sideKey, patch).guardrailConfig as Record<string, unknown>;
+    await onUpdate({ guardrailConfig: { ...base, ...built } });
+  }
+
+  async function setEnabled(next: boolean) {
+    await saveSide({ enabled: next });
+  }
+
+  async function setCheckMode(next: GuardrailCheckMode) {
+    if (next === checkMode) return;
+    await saveSide({ checkMode: next });
   }
 
   return (
@@ -87,18 +122,39 @@ function GuardrailSideBlock({
         />
       </div>
 
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="inline-flex rounded-md border border-border/60 p-0.5" role="radiogroup" aria-label={`${label}: which rules run`}>
+          {GUARDRAIL_CHECK_MODES.map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              role="radio"
+              aria-checked={checkMode === mode}
+              onClick={() => setCheckMode(mode)}
+              className={`h-6 rounded px-2.5 text-[11px] font-medium transition-colors ${
+                checkMode === mode ? 'bg-primary text-primary-foreground' : 'text-muted-foreground hover:text-foreground'
+              }`}
+            >
+              {GUARDRAIL_CHECK_MODE_LABELS[mode]}
+            </button>
+          ))}
+        </div>
+        <span className="text-[11px] text-muted-foreground">{MODE_HELP[checkMode]}</span>
+      </div>
+
       {enabled && ruleCount === 0 && (
         <p className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/5 px-3 py-2 text-xs leading-relaxed text-amber-700 dark:text-amber-500">
           <ShieldAlert className="size-3.5 shrink-0 mt-0.5" />
           <span>
             <strong className="font-semibold">On, but nothing is checked.</strong> Add at least
-            one rule below — a stage with no rules is skipped.
+            one {checkMode === 'model' ? 'model check' : checkMode === 'deterministic' ? 'deterministic rule' : 'rule'} below — a stage with no rules to run is skipped.
           </span>
         </p>
       )}
 
       <GuardrailRulesEditor
         side={sideKey}
+        experienceId={experienceId}
         guardrailConfig={guardrailConfig}
         onUpdate={async (payload) => { await onUpdate(payload as { guardrailConfig: Record<string, unknown> }); }}
       />
@@ -106,7 +162,7 @@ function GuardrailSideBlock({
   );
 }
 
-export function GuardrailsSection({ guardrailConfig, onUpdate }: Props) {
+export function GuardrailsSection({ guardrailConfig, experienceId, onUpdate }: Props) {
   const enforced = guardrailConfig?.enforced === true;
   const input = sideOf(guardrailConfig, 'inputGuardrail');
   const output = sideOf(guardrailConfig, 'outputGuardrail');
@@ -140,6 +196,7 @@ export function GuardrailsSection({ guardrailConfig, onUpdate }: Props) {
         sideKey="inputGuardrail"
         side={input}
         enforced={enforced}
+        experienceId={experienceId}
         guardrailConfig={guardrailConfig}
         onUpdate={onUpdate}
       />
@@ -149,6 +206,7 @@ export function GuardrailsSection({ guardrailConfig, onUpdate }: Props) {
         sideKey="outputGuardrail"
         side={output}
         enforced={enforced}
+        experienceId={experienceId}
         guardrailConfig={guardrailConfig}
         onUpdate={onUpdate}
       />

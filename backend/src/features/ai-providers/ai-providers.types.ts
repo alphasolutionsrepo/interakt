@@ -87,7 +87,6 @@ export type {
 // API RESPONSE TYPES (Domain-specific)
 // ============================================================================
 
-import type { AIProviderSettings, AIModelCapabilities } from '@/db/schema/ai-providers.schema';
 import type { AIModelType, AIAuthType, AIProviderType, AIConnectionType, AIDefaultPurpose } from './ai-providers.validation';
 
 /**
@@ -315,6 +314,11 @@ export const AI_MODEL_TYPE_INFO: Record<AIModelType, {
     description: 'Image understanding models',
     icon: 'eye',
   },
+  guard: {
+    label: 'Guard',
+    description: 'Checks messages and replies for the guardrails: a guard model, or a chat model used as a judge',
+    icon: 'shield-check',
+  },
 };
 
 /**
@@ -393,6 +397,8 @@ export const AI_AUTH_TYPE_INFO: Record<AIAuthType, {
 
 import { AI_MODEL_TYPES, AI_AUTH_TYPES, AI_PROVIDER_TYPES } from './ai-providers.validation';
 
+import type { AIProviderSettings, AIModelCapabilities } from '@/db/schema/ai-providers.schema';
+
 export function isValidModelType(type: string): type is AIModelType {
   return AI_MODEL_TYPES.includes(type as AIModelType);
 }
@@ -409,8 +415,43 @@ export function isEmbeddingModel(model: AIProviderModelResponse): boolean {
   return model.modelType === 'embedding';
 }
 
+/** Answers through the chat API: chat and text models, and guard models (a judge is a chat call) */
 export function isChatModel(model: AIProviderModelResponse): boolean {
-  return model.modelType === 'chat' || model.modelType === 'text';
+  return model.modelType === 'chat' || model.modelType === 'text' || model.modelType === 'guard';
+}
+
+/**
+ * What the guardrails may check with: a model of type guard, or a chat model an
+ * administrator marked as available to them. Shared by the server and the pickers.
+ */
+export function isGuardModel(model: { modelType?: string; type?: string; capabilities?: unknown; guard?: boolean }): boolean {
+  const type = model.modelType ?? model.type;
+  if (type === 'guard') return true;
+  if (model.guard === true) return true;
+  const capabilities = model.capabilities as { guard?: unknown } | null | undefined;
+  return capabilities?.guard === true;
+}
+
+/** Whether a base URL is OpenAI's own API, the one host that serves the moderations endpoint */
+export function isOpenAIHost(baseUrl: string | null | undefined): boolean {
+  try {
+    return new URL(baseUrl ?? '').hostname.toLowerCase() === 'api.openai.com';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the guardrails may moderate on this provider: OpenAI's moderations endpoint comes
+ * with the provider, no model to register. OpenAI itself offers it unless switched off; a
+ * gateway in front of OpenAI offers it when the administrator says so. Shared by the
+ * server and the pickers.
+ */
+export function offersModeration(provider: { connectionType?: string | null; baseUrl?: string | null; settings?: unknown }): boolean {
+  if ((provider.connectionType ?? 'openai_compatible') !== 'openai_compatible') return false;
+  const setting = (provider.settings as { offersModeration?: unknown } | null | undefined)?.offersModeration;
+  if (typeof setting === 'boolean') return setting;
+  return isOpenAIHost(provider.baseUrl);
 }
 
 export function requiresApiKey(provider: AIProviderResponse): boolean {

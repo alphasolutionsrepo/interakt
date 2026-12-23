@@ -52,10 +52,25 @@ interface AssistantMessage {
   pipelineStep?: string;
   /** Classification result from input guardrail */
   classification?: string;
+  /** What blocked the message: blocklist or model_check */
+  blockReason?: string;
   /** Whether the message was short-circuited (didn't go through full pipeline) */
   shortCircuited?: boolean;
+  /** The model checks of the turn, input and output side */
+  guardrailChecks?: GuardrailCheckEntry[];
   /** Visual preset data from pipeline response synthesis */
   presetData?: PresetData;
+}
+
+interface GuardrailCheckEntry {
+  stage: string;
+  rule: string;
+  model: string;
+  outcome: 'passed' | 'flagged' | 'error';
+  action: string;
+  flagged: string[];
+  durationMs: number;
+  error?: string;
 }
 
 interface UserMessage {
@@ -67,7 +82,7 @@ interface UserMessage {
 type ChatMessage = UserMessage | AssistantMessage;
 
 interface SSEEvent {
-  type: 'content' | 'tool_call' | 'tool_result' | 'done' | 'error' | 'step_start' | 'step_complete' | 'preset' | 'sources' | 'classification';
+  type: 'content' | 'tool_call' | 'tool_result' | 'done' | 'error' | 'step_start' | 'step_complete' | 'preset' | 'sources' | 'classification' | 'guardrail_check';
   text?: string;
   content?: string;
   // tool_call / tool_result fields
@@ -91,7 +106,15 @@ interface SSEEvent {
   data?: unknown;
   // classification fields
   classification?: string;
-  debug?: { shortCircuited?: boolean; [key: string]: unknown };
+  debug?: { shortCircuited?: boolean; blockReason?: string; [key: string]: unknown };
+  // guardrail_check fields
+  stage?: string;
+  rule?: string;
+  model?: string;
+  outcome?: 'passed' | 'flagged' | 'error';
+  action?: string;
+  flagged?: string[];
+  error?: string;
 }
 
 // ============================================================================
@@ -151,14 +174,46 @@ const CLASSIFICATION_BADGE_STYLES: Record<string, { bg: string; text: string; do
   domain: { bg: 'bg-violet-500/10 border-violet-500/20', text: 'text-violet-700 dark:text-violet-300', dot: 'bg-violet-500' },
 };
 
-function ClassificationBadge({ classification, shortCircuited }: { classification: string; shortCircuited?: boolean }) {
+function ClassificationBadge({ classification, shortCircuited, blockReason }: { classification: string; shortCircuited?: boolean; blockReason?: string }) {
   const style = CLASSIFICATION_BADGE_STYLES[classification] ?? CLASSIFICATION_BADGE_STYLES.domain;
   const routing = shortCircuited ? 'Lightweight' : 'Full Pipeline';
+  const reasonLabel: Record<string, string> = { model_check: 'model check', provider_filter: "provider's filter", blocklist: 'blocklist' };
+  const reason = classification === 'blocked' && blockReason ? ` by ${reasonLabel[blockReason] ?? blockReason}` : '';
   return (
     <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium border ${style.bg} ${style.text}`}>
       <span className={`size-1.5 rounded-full ${style.dot}`} />
-      {classification} → {routing}
+      {classification}{reason} → {routing}
     </span>
+  );
+}
+
+const CHECK_STYLES: Record<GuardrailCheckEntry['outcome'], string> = {
+  passed: 'bg-emerald-500/10 border-emerald-500/20 text-emerald-700 dark:text-emerald-300',
+  flagged: 'bg-red-500/10 border-red-500/20 text-red-700 dark:text-red-300',
+  error: 'bg-amber-500/10 border-amber-500/20 text-amber-700 dark:text-amber-300',
+};
+
+/** One chip per model check of the turn: side, rule, verdict, model and latency */
+function GuardrailCheckChips({ checks }: { checks: GuardrailCheckEntry[] }) {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {checks.map((c, i) => {
+        const verdict = c.outcome === 'flagged'
+          ? `flagged${c.flagged.length ? ` (${c.flagged.join(', ')})` : ''} → ${c.action}`
+          : c.outcome === 'error'
+            ? `failed → ${c.action === 'block' ? 'blocked' : 'let through'}`
+            : 'passed';
+        return (
+          <span
+            key={`${c.stage}-${c.rule}-${i}`}
+            title={c.error ?? undefined}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border ${CHECK_STYLES[c.outcome]}`}
+          >
+            {c.stage} · {c.rule}: {verdict} · {c.model} · {Math.round(c.durationMs)} ms
+          </span>
+        );
+      })}
+    </div>
   );
 }
 
@@ -346,7 +401,10 @@ function MessageBubble({ message }: { message: ChatMessage }) {
           </div>
         )}
         {message.classification && (
-          <ClassificationBadge classification={message.classification} shortCircuited={message.shortCircuited} />
+          <ClassificationBadge classification={message.classification} shortCircuited={message.shortCircuited} blockReason={message.blockReason} />
+        )}
+        {message.guardrailChecks && message.guardrailChecks.length > 0 && (
+          <GuardrailCheckChips checks={message.guardrailChecks} />
         )}
         {message.content && (
           <div className="rounded-2xl rounded-tl-sm bg-muted/50 border border-border/40 px-4 py-2.5 text-sm whitespace-pre-wrap">
@@ -531,7 +589,25 @@ export function ChatTestPanel({ experienceSlug, experienceName, isBuiltIn = fals
           setMessages((prev) =>
             prev.map((m) =>
               m.id === assistantMsgId && m.role === 'assistant'
-                ? { ...m, classification: event.classification, shortCircuited: event.debug?.shortCircuited === true }
+                ? { ...m, classification: event.classification, shortCircuited: event.debug?.shortCircuited === true, blockReason: event.debug?.blockReason }
+                : m,
+            ),
+          );
+        } else if (event.type === 'guardrail_check' && event.rule) {
+          const entry: GuardrailCheckEntry = {
+            stage: event.stage ?? 'input',
+            rule: event.rule,
+            model: event.model ?? 'model',
+            outcome: event.outcome ?? 'passed',
+            action: event.action ?? 'none',
+            flagged: event.flagged ?? [],
+            durationMs: event.durationMs ?? 0,
+            error: event.error,
+          };
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === assistantMsgId && m.role === 'assistant'
+                ? { ...m, guardrailChecks: [...(m.guardrailChecks ?? []), entry] }
                 : m,
             ),
           );

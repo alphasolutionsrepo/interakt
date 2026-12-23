@@ -2,9 +2,10 @@
 
 import { describe, expect, it } from 'vitest';
 
+import { formValuesOf, modelFormSchema, modelUpdateInput, optionalNumber } from './model-form';
+
 import type { AIProviderModelResponse } from '@/features/ai-providers';
 
-import { formValuesOf, modelFormSchema, modelUpdateInput, optionalNumber } from './model-form';
 
 const base = {
   modelKey: 'gpt-4o-mini',

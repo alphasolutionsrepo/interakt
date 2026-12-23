@@ -2,17 +2,7 @@
 
 'use client';
 
-import { useState } from 'react';
-import { Button } from '@/components/ui/button';
-import { Badge } from '@/components/ui/badge';
-import { Switch } from '@/components/ui/switch';
-import {
-    DropdownMenu,
-    DropdownMenuContent,
-    DropdownMenuItem,
-    DropdownMenuSeparator,
-    DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { formatDistanceToNow } from 'date-fns';
 import {
     MoreHorizontal,
     Plug,
@@ -26,10 +16,23 @@ import {
     ExternalLink,
     Database,
 } from 'lucide-react';
-import { formatDistanceToNow } from 'date-fns';
+import { useState } from 'react';
+
+import { keyLocation } from '../_lib/key-source';
+
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+    DropdownMenu,
+    DropdownMenuContent,
+    DropdownMenuItem,
+    DropdownMenuSeparator,
+    DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
+import { Switch } from '@/components/ui/switch';
 import type { AIProviderWithModelsResponse } from '@/features/ai-providers';
 import { cn } from '@/lib/utils';
-import { keyLocation } from '../_lib/key-source';
+
 
 interface ProviderCardProps {
     provider: AIProviderWithModelsResponse;

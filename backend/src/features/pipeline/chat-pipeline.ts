@@ -18,26 +18,25 @@ import type {
   PipelineMode,
   PipelineStreamEvent,
 } from './pipeline.types';
+import { chatUntilAbandoned, stopIfAbandoned } from './turn-abandoned';
 import { runV2Pipeline, createProductionV2Deps } from './v2';
 import { synthesizeLightweightResponse, createProductionSynthesisDeps } from './v2/response-synthesis';
-import { chatUntilAbandoned, stopIfAbandoned } from './turn-abandoned';
 
 import type { SessionConfig, PersonaConfig, GuardrailConfig } from '@/db/schema';
 import type { AIExperienceWithTools } from '@/features/ai-experience/ai-experience.types';
 import { guardrailDecision, resolveExecutionPolicy, type ExecutionPolicy } from '@/features/ai-experience/execution-policy';
-import type { ClassificationResult } from '@/features/guardrails/message-classification.types';
-import { classifyMessage } from '@/features/guardrails/message-classifier';
 import { withAnalyticsSource } from '@/features/analytics/analytics-source-context';
 import type { AnalyticsSource } from '@/features/analytics/analytics.types';
+import type { ClassificationResult } from '@/features/guardrails/message-classification.types';
+import { classifyMessage } from '@/features/guardrails/message-classifier';
+import { resolveCheckMode } from '@/features/guardrails/model-check/check-mode';
+import { summarizeChecks, type ModelCheckSummary } from '@/features/guardrails/model-check/model-check.service';
+import { applyOutputGuardrail, DEFAULT_OUTPUT_BLOCK_MESSAGE, outputGuardrailDecision } from '@/features/guardrails/output-guardrail';
+import type { TopicGateRuleConfig } from '@/features/guardrails/topic-gate.service';
+import * as sessionsService from '@/features/sessions/sessions.service';
 import { withSpan } from '@/features/telemetry';
 import { ATTR } from '@/features/telemetry/attribute-keys';
 import { runWithVisitorInputs } from '@/features/telemetry/redact-visitor-text';
-import { applyOutputGuardrail, DEFAULT_OUTPUT_BLOCK_MESSAGE, outputGuardrailDecision } from '@/features/guardrails/output-guardrail';
-
-import * as sessionsService from '@/features/sessions/sessions.service';
-import type { TopicGateRuleConfig } from '@/features/guardrails/topic-gate.service';
-
-
 import { createLogger } from '@/shared/logger/logger';
 
 const logger = createLogger('chat-pipeline');
@@ -183,10 +182,19 @@ async function _runUnifiedPipeline(input: ChatPipelineInput): Promise<ChatPipeli
         attributes: { [ATTR.PIPELINE_PHASE]: 'output_guardrail' },
       },
       async (span) => {
-        const result = applyOutputGuardrail(guardrailConfig, text);
-        span.setAttribute('alpha.v2.guardrail.output_outcome', result.outcome);
-        span.setAttribute('alpha.v2.guardrail.output_fired_rules', result.firedRules.join(', '));
+        const result = await applyOutputGuardrail(guardrailConfig, text, {
+          experienceId: experience.id,
+          signal: input.signal,
+        });
+        span.setAttribute(ATTR.V2_GUARDRAIL_OUTPUT_OUTCOME, result.outcome);
+        span.setAttribute(ATTR.V2_GUARDRAIL_OUTPUT_FIRED_RULES, result.firedRules.join(', '));
         span.setAttribute('alpha.v2.guardrail.forced_by_policy', result.forcedByPolicy);
+        span.setAttribute(ATTR.V2_GUARDRAIL_MODE, result.checkMode);
+        if (result.modelCheck) {
+          span.setAttribute(ATTR.V2_GUARDRAIL_OUTPUT_MODEL_OUTCOME, result.modelCheck.outcome);
+          span.setAttribute(ATTR.V2_GUARDRAIL_OUTPUT_MODEL_FAILED, result.modelCheck.checks.filter((c) => c.outcome === 'error').length);
+          for (const check of summarizeChecks(result.modelCheck)?.checks ?? []) onEvent(guardrailCheckEvent(check));
+        }
         return result.text;
       },
     );
@@ -233,12 +241,16 @@ async function _runUnifiedPipeline(input: ChatPipelineInput): Promise<ChatPipeli
           : null;
         const domainFilterEnabled = topicGateRuleConfig?.domainFilterEnabled ?? false;
 
+        const checkMode = resolveCheckMode(guardrailConfig!.inputGuardrail);
+        span.setAttribute(ATTR.V2_GUARDRAIL_MODE, checkMode);
         const result = await classifyMessage(experience.id, message, {
           guardrailRules: rules,
           topicGateRuleConfig,
           domainFilterEnabled,
           blockMessage: guardrailConfig!.inputGuardrail.onBlock?.message
             ?? 'Your message was blocked by content policy.',
+          checkMode,
+          signal: input.signal,
         });
 
         // ── Child spans for each sub-stage (retroactive, using stageTimings) ──
@@ -249,7 +261,7 @@ async function _runUnifiedPipeline(input: ChatPipelineInput): Promise<ChatPipeli
             {
               name: 'pipeline.v2.guardrail.blocklist_check',
               attributes: {
-                [ATTR.V2_GUARDRAIL_BLOCKLIST_MATCHED]: result.classification === 'blocked',
+                [ATTR.V2_GUARDRAIL_BLOCKLIST_MATCHED]: result.classification === 'blocked' && result.blockReason !== 'model_check',
                 'alpha.v2.guardrail.duration_ms': timings.blocklistCheckMs,
               },
             },
@@ -296,7 +308,13 @@ async function _runUnifiedPipeline(input: ChatPipelineInput): Promise<ChatPipeli
         span.setAttribute(ATTR.V2_GUARDRAIL_GREETING_REGEX, result.debug.greetingRegexMatched);
         span.setAttribute(ATTR.V2_GUARDRAIL_DOMAIN_FILTER_ENABLED, result.debug.domainFilterEnabled);
         span.setAttribute(ATTR.V2_GUARDRAIL_SHORT_CIRCUITED, result.classification !== 'domain');
-        span.setAttribute(ATTR.V2_GUARDRAIL_BLOCKLIST_MATCHED, result.classification === 'blocked');
+        span.setAttribute(ATTR.V2_GUARDRAIL_BLOCKLIST_MATCHED, result.classification === 'blocked' && result.blockReason !== 'model_check');
+        if (result.blockReason) span.setAttribute(ATTR.V2_GUARDRAIL_BLOCK_REASON, result.blockReason);
+        if (result.debug.modelCheck) {
+          span.setAttribute(ATTR.V2_GUARDRAIL_INPUT_MODEL_OUTCOME, result.debug.modelCheck.outcome);
+          span.setAttribute(ATTR.V2_GUARDRAIL_INPUT_MODEL_FAILED, result.debug.modelCheck.checks.filter((c) => c.outcome === 'error').length);
+          for (const check of result.debug.modelCheck.checks) onEvent(guardrailCheckEvent(check));
+        }
         if (result.debug.domainSimilarity !== undefined) {
           span.setAttribute(ATTR.V2_GUARDRAIL_DOMAIN_SIMILARITY, Math.round(result.debug.domainSimilarity * 1000) / 1000);
         }
@@ -342,6 +360,9 @@ async function _runUnifiedPipeline(input: ChatPipelineInput): Promise<ChatPipeli
         closestDomainTerm: classification.debug.closestDomainTerm,
         closestGeneralTerm: classification.debug.closestGeneralTerm,
         shortCircuited: isShortCircuit,
+        checkMode: classification.debug.checkMode,
+        blockReason: classification.blockReason,
+        modelCheck: classification.debug.modelCheck,
       },
     });
 
@@ -515,6 +536,21 @@ async function _runUnifiedPipeline(input: ChatPipelineInput): Promise<ChatPipeli
     sessionId: result.sessionId,
     responseText: result.responseText,
     usage: result.usage,
+  };
+}
+
+/** One model check as the playground sees it */
+function guardrailCheckEvent(check: ModelCheckSummary['checks'][number]): PipelineStreamEvent {
+  return {
+    type: 'guardrail_check',
+    stage: check.stage,
+    rule: check.rule,
+    model: check.model,
+    outcome: check.outcome,
+    action: check.action,
+    flagged: check.flagged,
+    durationMs: check.durationMs,
+    error: check.error,
   };
 }
 

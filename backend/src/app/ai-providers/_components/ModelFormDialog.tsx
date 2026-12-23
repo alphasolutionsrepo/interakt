@@ -3,15 +3,13 @@
 'use client';
 
 import { zodResolver } from '@hookform/resolvers/zod';
-
-import { Loader2, Sparkles, MessageSquare, FileText, Database, Eye } from 'lucide-react';
+import { Loader2, Sparkles, MessageSquare, FileText, Database, Eye, ShieldCheck } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import { useForm } from 'react-hook-form';
-import { cn } from '@/lib/utils';
-import { ProblemAlert } from '@/shared/ui/custom/ProblemAlert';
-import { ActionSwitch } from '@/shared/access/ActionControls';
+
 import { REASONING_CHOICES, REASONING_LABELS } from '../_lib/model-capabilities';
 import { formValuesOf, modelFormSchema, optionalNumber, shortenSwitchFor, type ModelFormData } from '../_lib/model-form';
+
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -33,7 +31,10 @@ import {
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import type { AIProviderModelResponse } from '@/features/ai-providers';
+import { cn } from '@/lib/utils';
+import { ActionSwitch } from '@/shared/access/ActionControls';
 import { useInlineError } from '@/shared/activity/useInlineError';
+import { ProblemAlert } from '@/shared/ui/custom/ProblemAlert';
 import type { z } from '@/shared/validation/zod';
 
 // ============================================================================
@@ -45,6 +46,7 @@ const MODEL_TYPE_CONFIG = {
     embedding: { label: 'Embedding', icon: Database },
     chat: { label: 'Chat', icon: MessageSquare },
     vision: { label: 'Vision', icon: Eye },
+    guard: { label: 'Guard', icon: ShieldCheck },
 } as const;
 
 /** What the form fields hold (schema input: defaulted fields may be unset) */
@@ -64,6 +66,7 @@ const EMPTY_MODEL_FORM: ModelFormInput = {
     usesCompletionTokens: false,
     noTemperature: false,
     reasoningEffort: 'default',
+    guard: false,
 };
 
 // ============================================================================
@@ -392,8 +395,8 @@ export function ModelFormDialog({
                         </div>
                     </div>
 
-                    {/* OpenAI Capabilities Section (only for chat/text models) */}
-                    {(modelType === 'chat' || modelType === 'text') && (
+                    {/* OpenAI Capabilities Section (chat, text and guard models: all answer through the chat API) */}
+                    {(modelType === 'chat' || modelType === 'text' || modelType === 'guard') && (
                         <div className="space-y-3 rounded-lg border p-3 bg-blue-50/50 dark:bg-blue-950/40">
                             <div>
                                 <Label className="text-sm font-medium">Model Options</Label>
@@ -417,6 +420,24 @@ export function ModelFormDialog({
                                     onCheckedChange={(checked) => setValue('usesCompletionTokens', checked)}
                                 />
                             </div>
+
+                            {modelType !== 'guard' && (
+                                <div className="flex items-center justify-between">
+                                    <div>
+                                        <Label htmlFor="guard" className="text-sm">
+                                            Available to guardrails
+                                        </Label>
+                                        <p className="text-xs text-slate-500">
+                                            Lets a guardrail model check use this model as a judge, beside the dedicated guard models
+                                        </p>
+                                    </div>
+                                    <Switch
+                                        id="guard"
+                                        checked={watch('guard')}
+                                        onCheckedChange={(checked) => setValue('guard', checked)}
+                                    />
+                                </div>
+                            )}
 
                             <div className="flex items-center justify-between">
                                 <div>

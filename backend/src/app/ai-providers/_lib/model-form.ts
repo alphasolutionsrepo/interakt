@@ -3,7 +3,7 @@
 import { capabilitiesFromForm, REASONING_CHOICES, reasoningChoiceOf, type ReasoningChoice } from './model-capabilities';
 
 import type { AIProviderModelResponse, UpdateAIModelInput } from '@/features/ai-providers';
-import { modelFieldRules, modelTypeSchema } from '@/features/ai-providers/ai-providers.validation';
+import { modelFieldRules, modelTypeSchema, type AIModelType } from '@/features/ai-providers/ai-providers.validation';
 import { canShortenVectorsByDefault } from '@/features/ai-providers/shortenable-embeddings';
 import { z } from '@/shared/validation/zod';
 
@@ -20,6 +20,8 @@ export const modelFormSchema = z.object({
     usesCompletionTokens: z.boolean().default(false),
     noTemperature: z.boolean().default(false),
     reasoningEffort: z.enum(REASONING_CHOICES).default('default'),
+    // A chat model the guardrails may also use as a judge
+    guard: z.boolean().default(false),
 }).refine(
     (data) => {
         // Dimensions required for embedding models
@@ -62,6 +64,7 @@ export function formValuesOf(model: AIProviderModelResponse): ModelFormData {
         usesCompletionTokens: capabilities.usesCompletionTokens === true,
         noTemperature: capabilities.noTemperature === true,
         reasoningEffort: reasoningChoiceOf(capabilities),
+        guard: capabilities.guard === true,
     };
 }
 
@@ -70,7 +73,7 @@ export interface ModelFormSubmission {
     modelKey: string;
     displayName: string;
     description?: string | null;
-    modelType: 'text' | 'chat' | 'embedding' | 'vision';
+    modelType: AIModelType;
     dimensions?: number | null;
     canShortenVectors?: boolean;
     isAvailable: boolean;
@@ -79,6 +82,7 @@ export interface ModelFormSubmission {
     usesCompletionTokens?: boolean;
     noTemperature?: boolean;
     reasoningEffort?: ReasoningChoice;
+    guard?: boolean;
 }
 
 /**

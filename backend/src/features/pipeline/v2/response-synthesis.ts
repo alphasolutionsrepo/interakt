@@ -12,7 +12,9 @@
  * See: docs/platform-evolution/DETERMINISTIC-PIPELINE-V2.md § D3
  */
 
-import { classifyLlmFailure } from '../fallback-messages';
+import { trace } from '@opentelemetry/api';
+
+import { classifyLlmFailure, providerFilterEvent } from '../fallback-messages';
 import type { PipelineStreamEvent } from '../pipeline.types';
 import { stepFailure } from '../turn-abandoned';
 
@@ -27,8 +29,10 @@ import type {
 } from './v2.types';
 
 import type { ToolDisplayConfig } from '@/db/schema/tools.schema';
+import { contentFilteredCompletion , isContentFilterRefusal } from '@/features/ai-service/adapters/types';
 import type { ChatMessage } from '@/features/ai-service/ai-service.types';
 import { renderStepPrompt, promptUse } from '@/features/prompt-templates/prompt-template.step-prompt';
+import { ATTR } from '@/features/telemetry';
 import { createLogger } from '@/shared/logger/logger';
 
 
@@ -138,6 +142,13 @@ export async function synthesizeResponse(
     // A turn nobody waits for any more stops here instead (TurnAbandonedError)
     const { err, durationMs } = stepFailure(error, startTime);
     logger.error('Synthesis failed', err);
+
+    // The provider's own content filter is a guardrail block, not a failure: the visitor
+    // sees the block message, the turn says why, and the playground shows the check
+    if (isContentFilterRefusal(err)) {
+      emit(providerFilterEvent('output', err));
+      trace.getActiveSpan()?.setAttribute(ATTR.V2_GUARDRAIL_BLOCK_REASON, 'provider_filter');
+    }
 
     // Fallback: prefer a provider-error-aware message (TPM, context length) when
     // the failure was an LLM call; otherwise fall back to the result-aware default.
@@ -511,6 +522,7 @@ async function synthesizeFromResults(
     feature: 'response-synthesis',
     prompts: [promptUse('response_synthesis', promptSource)],
   });
+  if (aiResult.finishReason === 'content_filter') throw contentFilteredCompletion(aiResult.metadata?.providerKey ?? 'provider');
 
   return typeof aiResult.message.content === 'string'
     ? aiResult.message.content
@@ -543,6 +555,7 @@ async function synthesizeDirectResponse(
     feature: 'response-synthesis',
     prompts: [promptUse('response_synthesis_direct', promptSource)],
   });
+  if (aiResult.finishReason === 'content_filter') throw contentFilteredCompletion(aiResult.metadata?.providerKey ?? 'provider');
 
   return typeof aiResult.message.content === 'string'
     ? aiResult.message.content

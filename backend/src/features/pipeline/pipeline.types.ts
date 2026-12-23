@@ -1,5 +1,7 @@
 import type { Span } from '@opentelemetry/api';
 
+import type { ModelCheckSummary } from '@/features/guardrails/model-check/model-check.service';
+
 // ============================================================================
 // PIPELINE STEP TYPES (extensible registry of known step types)
 // ============================================================================
@@ -125,7 +127,16 @@ export type PipelineStreamEvent =
       closestDomainTerm?: string;
       closestGeneralTerm?: string;
       shortCircuited: boolean;
-    }};
+      /** Which rules the input side ran: deterministic, model or both */
+      checkMode?: string;
+      /** What blocked the message, when it was blocked */
+      blockReason?: string;
+      modelCheck?: ModelCheckSummary;
+    }}
+  // One model check (a model_check rule) on the input or output side, for the playground
+  | { type: 'guardrail_check'; stage: 'input' | 'output' | 'context'; rule: string; model: string;
+      outcome: 'passed' | 'flagged' | 'error'; action: 'none' | 'warn' | 'block'; flagged: string[];
+      durationMs: number; error?: string };
 
 /** Sub-steps within the execution loop, emitted as action_step events */
 export type ActionSubStep =
