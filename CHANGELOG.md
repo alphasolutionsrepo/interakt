@@ -151,6 +151,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Dependencies were updated for security fixes: Next.js, next-auth, axios, DOMPurify and the Elasticsearch client, with other updates from `npm audit fix`.
 - The docs preview server (`npm start` in `docs-site`) uses websocket-driver 0.8.1 or later, for a security fix in a dependency of its dev server. The published docs and Interakt itself are not affected.
 - The docs site's API reference uses DOMPurify 3.5.0 or later, for a security fix in the sanitizer its viewer depends on.
+- The widgets' dev tools use domutils 4.1.2 or later, and the docs site build uses parse5 8.1.1 or later, for security fixes in HTML document handling and parsing.
 - The docs site build and the widgets' dev tools use css-what 8.1.0 or later, and the docs site build uses semver 6.3.2 or later, for security fixes in the CSS selector parser and in version-range parsing. Building the docs site needs Node 20.19, 22.12 or later.
 
 [Unreleased]: https://github.com/alphasolutionsrepo/interakt/commits/main
