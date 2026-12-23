@@ -1816,7 +1816,7 @@ function PipelineOverview({
   return (
     <div className="shrink-0 border-b bg-muted/10 px-4 py-3">
       <p className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground mb-2.5">Pipeline</p>
-      <div className="flex items-stretch gap-0.5 overflow-x-auto">
+      <div className="flex items-stretch gap-0.5 overflow-x-auto pb-1">
         {steps.map((step, i) => {
           const status = getPhaseStatus(step);
           const summary = getPhaseSummary(step);
@@ -1855,7 +1855,7 @@ function PipelineOverview({
             : 'bg-green-500';
 
           return (
-            <div key={i} className="flex items-center gap-0.5 min-w-0">
+            <div key={i} className="flex items-center gap-0.5 shrink-0">
               {/* Connector line */}
               {i > 0 && (
                 <div className={cn(
