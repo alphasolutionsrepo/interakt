@@ -18,13 +18,13 @@
   },
   "dependencies": {
     "@preact/signals": "^2.12.0",
-    "dompurify": "^3.5.1",
-    "marked": "^18.4.1",
+    "dompurify": "^3.5.2",
+    "marked": "^18.4.5",
     "preact": "^11.3.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "@playwright/test": "^1.66.0",
+    "@playwright/test": "^1.66.1",
     "@preact/preset-vite": "^2.10.5",
     "@testing-library/preact": "^3.2.6",
     "@types/dompurify": "^3.2.0",
@@ -34,8 +34,8 @@
     "jsdom": "^31.3.0",
     "terser": "^5.51.4",
     "typescript": "^5.7.3",
-    "typescript-eslint": "^8.75.0",
-    "vite": "^8.4.2",
+    "typescript-eslint": "^8.79.0",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   },
   "overrides": {
